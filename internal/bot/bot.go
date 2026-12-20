@@ -126,6 +126,10 @@ func (s *Service) isAIEnabled() bool {
 	return true
 }
 
+func (s *Service) isWebCaptchaEnabled() bool {
+	return s.cfg != nil && s.cfg.WebCaptcha.Enabled
+}
+
 // GetGroupTitle returns a cached best-effort title for chatID.
 func (s *Service) GetGroupTitle(ctx context.Context, chatID int64) string {
 	if s.bot == nil {

@@ -22,7 +22,7 @@ flowchart TD
     EV --> POL["Policy Engine\n(Per-dimension Thresholds + Weighted Risk)"]
     POL -->|"Approve"| OK["Approve / Unrestrict"]
     POL -->|"Reject"| REJ["Decline / Kick / Ban / Mute"]
-    POL -->|"Borderline / Error / Timeout"| FB["FallbackHandler Hook\n(Default: Keep Pending + DB Record)"]
+    POL -->|"Borderline / Error / Timeout"| FB["FallbackHandler\n(Web Captcha Mini App / Keep Pending)"]
 
     ADM --> STORE["SQLite Store\n(group_configs / decision_cache / pending_verifications / audit_logs)"]
     JR --> STORE
@@ -37,8 +37,8 @@ Every group stores exactly one `VerificationMode` value in `group_configs.mode`:
 | Mode | Trigger Update | Other Trigger | Default Uncertain / Error Behavior |
 | :--- | :--- | :--- | :--- |
 | `off` | Ignored | Ignored | N/A |
-| `join_request` | `chat_join_request` | `chat_member` ignored | Leave Telegram join request pending + persist `pending_verifications` |
-| `post_join` | `chat_member` (new join) | `chat_join_request` ignored | Keep user restricted/muted + persist `pending_verifications` |
+| `join_request` | `chat_join_request` | `chat_member` ignored | Prompt Web Captcha Mini App (DM WebApp or Guard Bot) when enabled; otherwise leave join request pending |
+| `post_join` | `chat_member` (new join) | `chat_join_request` ignored | Prompt Web Captcha Mini App (`startapp` direct link) while muted when enabled; otherwise keep user restricted/muted |
 
 In `post_join` mode, users approved by an admin manually adding them (`From.ID != user.ID` and `From` is a group admin) are skipped so normal admin invites are never interrupted. Immediately upon detecting a new self-join, the bot calls `RestrictChatMember` before invoking the AI API to prevent spam bursts during evaluation latency.
 
@@ -88,8 +88,9 @@ type FallbackHandler interface {
 }
 ```
 
-- Default implementation (`KeepPendingFallbackHandler`) leaves the request pending / user restricted without calling any extra Telegram APIs.
-- Optional `WebCaptchaFallbackHandler` (enabled via `web_captcha.enabled: true`) pairs with `internal/webcaptcha.Server` (HTTP or direct TLS 1.2+):
+- At least one of `ai.enabled` (default `true`) or `web_captcha.enabled` (default `false`) must be enabled at startup. When `ai.enabled: false`, incoming joins bypass AI evaluation and route directly to Web Captcha (`status = "pending"`, reason `direct_captcha`).
+- When `web_captcha.enabled: false`, `KeepPendingFallbackHandler` leaves the request pending / user restricted without calling any extra Telegram APIs.
+- When `web_captcha.enabled: true`, `WebCaptchaFallbackHandler` pairs with `internal/webcaptcha.Server` (HTTP or direct TLS 1.2+), and Bot panels (`/settings`, `/status`, `/check`) dynamically display `pending` policies as Web Captcha verification:
   - **`join_request` (standard)**: pre-persists SHA-256 `external_ref` (`"wc:" + sha256(token)`) and sends a DM `WebApp` button to `user_chat_id`.
   - **`join_request` (Guard Bot mode, `web_captcha.guard_bot_mode: true`)**: when `chat_join_request.query_id` is present, persists `status = "evaluating"` and immediately calls `sendChatJoinRequestWebApp`. Mini App polls `/api/session` and displays live review state (`evaluating` / `approved` / `rejected` / `expired` / `challenge`). Cloudflare Turnstile is rendered only when AI returns `borderline`, `api_error`, or `timeout` with policy `pending`.
   - **`post_join`**: sends a group message with a `startapp` direct link (`https://t.me/<bot>/<short_name>?startapp=<token>` or Main Mini App `https://t.me/<bot>?startapp=<token>`).

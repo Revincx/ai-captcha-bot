@@ -121,9 +121,9 @@ defaults:
   borderline_threshold: 0.45
   # post_join rejection action: kick | ban | mute
   fail_action: kick
-  # borderline action: pending (default, reserved for future fallback/Mini App) | reject | approve
+  # borderline action: pending (Web Captcha when web_captcha.enabled is true; otherwise keep pending) | reject | approve
   borderline_action: pending
-  # AI error/timeout policy: pending (default, reserved for future fallback/Mini App) | fail_open | fail_closed
+  # AI error/timeout policy: pending (Web Captcha when web_captcha.enabled is true; otherwise keep pending) | fail_open | fail_closed
   error_policy: pending
   allowed_languages: []
   # Bot UI display language default: auto (follow Telegram user language_code) | zh-hans | zh-hant | en

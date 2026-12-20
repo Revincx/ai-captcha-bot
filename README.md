@@ -19,7 +19,7 @@
   - `avatar_risk`（头像二维码 / 广告 / 异常风险概率）
   - `overall_risk`（综合定性档位）
 - **二级 TTL 缓存与并发去重**：L1 内存 + L2 嵌入式纯 Go SQLite（`modernc.org/sqlite`，零 CGO）持久化缓存，配合 `singleflight` 防止并发重复请求 AI API。支持 `user_group`（默认）与 `profile_aware` 两种缓存键策略。
-- **待审 / 回退扩展接口**：针对难以确定（`borderline`）、AI 报错（`api_error`）与 AI 超时（`timeout`）场景，默认保持待审并持久化到 `pending_verifications` 表，预留 `FallbackHandler` 与 `ResolvePending` 接口用于后续接入 Telegram Mini App CAPTCHA。
+- **可选 Web Captcha 回退与直连验证**：针对 AI 难以确定（`borderline`）、报错（`api_error`）与超时（`timeout`）场景，开启 `web_captcha` 后自动转为 **Telegram Mini App + Cloudflare Turnstile** 服务端人机验证（支持 Guard Bot 即时弹窗、`post_join` `startapp` 直链、直连 TLS 与超时自动拒绝不封禁）；也可关闭 `ai.enabled` 纯 Web Captcha 运行（二者至少开启其一）；未开启 `web_captcha` 时默认保留待审并持久化到 `pending_verifications`。
 - **管理员命令与交互按钮面板**：提供完整斜杠命令与多级 Inline Keyboard 配置菜单（支持群内直接展开或深链跳转私聊配置），所有操作严格校验群管理员权限。
 
 ## 快速开始
@@ -28,7 +28,7 @@
 
 - Go 1.26+（使用纯 Go SQLite，无需 CGO / gcc）
 - Telegram Bot Token（向 [@BotFather](https://t.me/BotFather) 申请）
-- 至少一个 Gemini Decisions 2 Provider 凭据（AI Studio / GCP Agent Platform / OpenRouter）
+- 至少一个 Gemini Decisions 2 Provider 凭据（启用 `ai.enabled` 时），或 Cloudflare Turnstile 凭据（仅启用 `web_captcha.enabled` 时），二者至少开启一项
 
 ### 2. 配置与运行
 
@@ -86,7 +86,7 @@ make build
 - **模式切换**：`关闭` / `入群申请` / `加入后验证`（互斥单选）
 - **阈值与预设**：一键切换 `宽松 / 标准 / 严格` 预设，并支持微调 Spam、Crawling Bot、综合拒绝、灰区与语言不匹配阈值（±0.05）
 - **维度开关**：独立开关 Spamming、Crawling Bot、语言匹配、资料真实度、头像图片检测
-- **处置策略**：配置 `post_join` 拒绝动作（`kick` / `ban` / `mute`）、灰区策略（`pending` / `reject` / `approve`）、异常策略（`pending` / `fail_open` / `fail_closed`）
+- **处置策略**：配置 `post_join` 拒绝动作（`kick` / `ban` / `mute`）、待定策略（`pending`：开启 Web Captcha 时显示并执行「网页人机验证」，未开启时「暂不处理」 / `reject` / `approve`）、异常策略（`pending` / `fail_open` / `fail_closed`）
 - **用户语言与缓存**：12 种常用允许用户语言多选切换按钮（匹配任意一种即放行，并支持清空不限语言；其他自定义语种可在 `config.yaml` 的 `defaults.allowed_languages` 中配置）、缓存开关、TTL 档位（`10m` / `1h` / `6h` / `24h` / `7d`）与清空本群缓存
 - **Bot 界面语言**：`自动跟随 Telegram` / `简体中文` / `繁體中文` / `English`
 

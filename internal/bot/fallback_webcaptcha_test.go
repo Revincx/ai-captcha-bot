@@ -17,6 +17,7 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
 	"github.com/revincx/ai-captcha-bot/internal/evaluator"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/provider"
 	"github.com/revincx/ai-captcha-bot/internal/store"
 )
@@ -459,5 +460,62 @@ func TestAIDisabled_RoutesDirectlyToWebCaptcha(t *testing.T) {
 	rawKB, _ := json.Marshal(sends[0].body["reply_markup"])
 	if !strings.Contains(string(rawKB), `"web_app"`) {
 		t.Fatalf("expected web_app button in DM, got %s", rawKB)
+	}
+}
+
+func TestBotPanelAndReports_WebCaptchaAwareWording(t *testing.T) {
+	groupCfg := domain.GroupConfig{
+		ChatID:           -1001,
+		Mode:             domain.ModeJoinRequest,
+		BorderlineAction: domain.BorderlinePending,
+		ErrorPolicy:      domain.ErrorPolicyPending,
+		FailAction:       domain.FailActionKick,
+		BotLanguage:      "zh-hans",
+	}
+
+	// Disabled: shows "暂不处理"
+	svcOff := &Service{cfg: &config.Config{}, logger: slog.Default()}
+	homeOff, _ := svcOff.renderMenuPage(context.Background(), groupCfg, "home", false, i18n.LocaleZhHans)
+	actOff, kbOff := svcOff.renderMenuPage(context.Background(), groupCfg, "act", false, i18n.LocaleZhHans)
+	if !strings.Contains(homeOff, "暂不处理") || !strings.Contains(actOff, "暂不处理") {
+		t.Fatalf("expected keep-pending wording when web_captcha disabled:\nhome=%s\nact=%s", homeOff, actOff)
+	}
+	if !strings.Contains(kbOff.InlineKeyboard[1][0].Text, "暂不处理") {
+		t.Fatalf("expected pending button text when disabled, got %q", kbOff.InlineKeyboard[1][0].Text)
+	}
+
+	// Enabled: switches consistently to "网页人机验证" / "人机验证" / "Web Captcha"
+	svcOn := &Service{cfg: &config.Config{WebCaptcha: config.WebCaptchaConfig{Enabled: true}}, logger: slog.Default()}
+	homeOn, _ := svcOn.renderMenuPage(context.Background(), groupCfg, "home", false, i18n.LocaleZhHans)
+	actOn, kbOn := svcOn.renderMenuPage(context.Background(), groupCfg, "act", false, i18n.LocaleZhHans)
+	if !strings.Contains(homeOn, "网页人机验证") || strings.Contains(homeOn, "暂不处理") {
+		t.Fatalf("expected web captcha wording in home menu:\n%s", homeOn)
+	}
+	if !strings.Contains(actOn, "网页人机验证") || strings.Contains(actOn, "暂不处理") || strings.Contains(actOn, "后续接入") {
+		t.Fatalf("expected web captcha wording in act menu:\n%s", actOn)
+	}
+	if !strings.Contains(kbOn.InlineKeyboard[1][0].Text, "人机验证") || !strings.Contains(kbOn.InlineKeyboard[2][0].Text, "人机验证") {
+		t.Fatalf("expected captcha button labels when enabled, got %q / %q", kbOn.InlineKeyboard[1][0].Text, kbOn.InlineKeyboard[2][0].Text)
+	}
+
+	toast, changed := svcOn.applyMenuOp(context.Background(), &groupCfg, "act", "bp", i18n.LocaleZhHans, "zh-CN")
+	if !changed || !strings.Contains(toast, "网页人机验证") {
+		t.Fatalf("expected web captcha toast, got changed=%v toast=%q", changed, toast)
+	}
+
+	statusOn := FormatStatusReportWithFallback(i18n.LocaleZhHans, groupCfg, 0, 2, store.AuditStats{}, nil, true)
+	if !strings.Contains(statusOn, "进行中的人机验证: 2") || !strings.Contains(statusOn, "网页人机验证") {
+		t.Fatalf("expected web captcha wording in status report:\n%s", statusOn)
+	}
+	statusEN := FormatStatusReportWithFallback(i18n.LocaleEN, groupCfg, 0, 2, store.AuditStats{}, nil, true)
+	if !strings.Contains(statusEN, "Active Web Captcha verifications: 2") || !strings.Contains(statusEN, "Web Captcha") {
+		t.Fatalf("expected EN web captcha wording in status report:\n%s", statusEN)
+	}
+
+	evalOn := FormatEvaluationReportWithFallback(i18n.LocaleZhHans, domain.UserProfile{UserID: 1, FirstName: "Test"}, &domain.EvaluationResult{
+		Verdict: domain.VerdictBorderline,
+	}, true)
+	if !strings.Contains(evalOn, "需人机验证") {
+		t.Fatalf("expected borderline verdict to show 需人机验证 when web captcha enabled:\n%s", evalOn)
 	}
 }

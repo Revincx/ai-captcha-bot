@@ -36,9 +36,12 @@ func formatFailAction(loc i18n.Locale, a domain.FailAction) string {
 	}
 }
 
-func formatBorderlineAction(loc i18n.Locale, a domain.BorderlineAction) string {
+func formatBorderlineAction(loc i18n.Locale, a domain.BorderlineAction, webCaptcha bool) string {
 	switch a {
 	case domain.BorderlinePending:
+		if webCaptcha {
+			return i18n.T(loc, i18n.KeyBorderlinePendingWebCaptcha)
+		}
 		return i18n.T(loc, i18n.KeyBorderlinePending)
 	case domain.BorderlineReject:
 		return i18n.T(loc, i18n.KeyBorderlineReject)
@@ -49,9 +52,12 @@ func formatBorderlineAction(loc i18n.Locale, a domain.BorderlineAction) string {
 	}
 }
 
-func formatErrorPolicy(loc i18n.Locale, p domain.ErrorPolicy) string {
+func formatErrorPolicy(loc i18n.Locale, p domain.ErrorPolicy, webCaptcha bool) string {
 	switch p {
 	case domain.ErrorPolicyPending:
+		if webCaptcha {
+			return i18n.T(loc, i18n.KeyErrorPendingWebCaptcha)
+		}
 		return i18n.T(loc, i18n.KeyErrorPending)
 	case domain.ErrorPolicyFailOpen:
 		return i18n.T(loc, i18n.KeyErrorFailOpen)
@@ -123,11 +129,14 @@ func formatLangs(loc i18n.Locale, langs []string) string {
 	return html.EscapeString(strings.Join(labels, sep))
 }
 
-func formatVerdictBadge(loc i18n.Locale, v domain.Verdict) string {
+func formatVerdictBadge(loc i18n.Locale, v domain.Verdict, webCaptcha bool) string {
 	switch v {
 	case domain.VerdictApprove:
 		return i18n.T(loc, i18n.KeyVerdictApprove)
 	case domain.VerdictBorderline:
+		if webCaptcha {
+			return i18n.T(loc, i18n.KeyVerdictBorderlineWebCaptcha)
+		}
 		return i18n.T(loc, i18n.KeyVerdictBorderline)
 	case domain.VerdictReject:
 		return i18n.T(loc, i18n.KeyVerdictReject)
@@ -152,6 +161,11 @@ func scoreBar(v float64) string {
 
 // FormatEvaluationReport renders a localized evaluation report without exposing AI provider or model details.
 func FormatEvaluationReport(loc i18n.Locale, profile domain.UserProfile, res *domain.EvaluationResult) string {
+	return FormatEvaluationReportWithFallback(loc, profile, res, false)
+}
+
+// FormatEvaluationReportWithFallback renders a localized evaluation report reflecting whether Web Captcha fallback is enabled.
+func FormatEvaluationReportWithFallback(loc i18n.Locale, profile domain.UserProfile, res *domain.EvaluationResult, webCaptcha bool) string {
 	var sb strings.Builder
 	sb.WriteString(i18n.T(loc, i18n.KeyReportEvalTitle))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalUser), html.EscapeString(profile.DisplayName()), profile.UserID)
@@ -171,7 +185,7 @@ func FormatEvaluationReport(loc i18n.Locale, profile domain.UserProfile, res *do
 	}
 	sb.WriteString("\n\n")
 
-	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalVerdict), formatVerdictBadge(loc, res.Verdict))
+	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalVerdict), formatVerdictBadge(loc, res.Verdict, webCaptcha))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalComp), scoreBar(res.CompositeRisk), res.CompositeRisk)
 
 	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled {
@@ -215,6 +229,11 @@ func FormatEvaluationReport(loc i18n.Locale, profile domain.UserProfile, res *do
 
 // FormatStatusReport renders a localized group status summary without exposing AI provider or model details.
 func FormatStatusReport(loc i18n.Locale, cfg domain.GroupConfig, cacheCount, pendingCount int, stats store.AuditStats, permWarnings []string) string {
+	return FormatStatusReportWithFallback(loc, cfg, cacheCount, pendingCount, stats, permWarnings, false)
+}
+
+// FormatStatusReportWithFallback renders a localized group status summary reflecting whether Web Captcha fallback is enabled.
+func FormatStatusReportWithFallback(loc i18n.Locale, cfg domain.GroupConfig, cacheCount, pendingCount int, stats store.AuditStats, permWarnings []string, webCaptcha bool) string {
 	var sb strings.Builder
 	sb.WriteString(i18n.T(loc, i18n.KeyReportStatusTitle))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusChatID), cfg.ChatID)
@@ -222,8 +241,12 @@ func FormatStatusReport(loc i18n.Locale, cfg domain.GroupConfig, cacheCount, pen
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusBotLn), formatBotLangSetting(loc, cfg.BotLanguage, loc))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusUsrLn), formatLangs(loc, cfg.AllowedLanguages))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusCache), formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec), cacheCount)
-	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusPend), pendingCount)
-	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusPolicy), formatBorderlineAction(loc, cfg.BorderlineAction), formatErrorPolicy(loc, cfg.ErrorPolicy))
+	if webCaptcha {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusPendWebCaptcha), pendingCount)
+	} else {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusPend), pendingCount)
+	}
+	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusPolicy), formatBorderlineAction(loc, cfg.BorderlineAction, webCaptcha), formatErrorPolicy(loc, cfg.ErrorPolicy, webCaptcha))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusFailA), formatFailAction(loc, cfg.FailAction))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusThresh),
 		cfg.SpamRejectThreshold, cfg.CrawlingBotRejectThreshold, cfg.LanguageMismatchThreshold,

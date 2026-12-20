@@ -218,22 +218,22 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 			return i18n.T(loc, i18n.KeyToastFailAction, formatFailAction(loc, cfg.FailAction)), true
 		case "bp":
 			cfg.BorderlineAction = domain.BorderlinePending
-			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction)), true
+			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction, s.isWebCaptchaEnabled())), true
 		case "br":
 			cfg.BorderlineAction = domain.BorderlineReject
-			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction)), true
+			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction, s.isWebCaptchaEnabled())), true
 		case "ba":
 			cfg.BorderlineAction = domain.BorderlineApprove
-			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction)), true
+			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction, s.isWebCaptchaEnabled())), true
 		case "ep":
 			cfg.ErrorPolicy = domain.ErrorPolicyPending
-			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy)), true
+			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy, s.isWebCaptchaEnabled())), true
 		case "eo":
 			cfg.ErrorPolicy = domain.ErrorPolicyFailOpen
-			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy)), true
+			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy, s.isWebCaptchaEnabled())), true
 		case "ec":
 			cfg.ErrorPolicy = domain.ErrorPolicyFailClosed
-			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy)), true
+			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy, s.isWebCaptchaEnabled())), true
 		}
 	case "lang":
 		if strings.HasPrefix(op, "t_") {
@@ -362,10 +362,20 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		return text, kb
 
 	case "act":
+		webCap := s.isWebCaptchaEnabled()
+		noteKey := i18n.KeyMenuActNotePending
+		bPendKey := i18n.KeyMenuActBPend
+		ePendKey := i18n.KeyMenuActEPend
+		if webCap {
+			noteKey = i18n.KeyMenuActNoteWebCaptcha
+			bPendKey = i18n.KeyMenuActBPendWebCaptcha
+			ePendKey = i18n.KeyMenuActEPendWebCaptcha
+		}
 		text := i18n.T(loc, i18n.KeyMenuActText,
 			formatFailAction(loc, cfg.FailAction),
-			formatBorderlineAction(loc, cfg.BorderlineAction),
-			formatErrorPolicy(loc, cfg.ErrorPolicy),
+			formatBorderlineAction(loc, cfg.BorderlineAction, webCap),
+			formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
+			i18n.T(loc, noteKey),
 		)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
@@ -374,12 +384,12 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionMute, i18n.T(loc, i18n.KeyMenuActFailMute))).WithCallbackData(encodeMenuCB(id, "act", "fm")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlinePending, i18n.T(loc, i18n.KeyMenuActBPend))).WithCallbackData(encodeMenuCB(id, "act", "bp")),
+				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlinePending, i18n.T(loc, bPendKey))).WithCallbackData(encodeMenuCB(id, "act", "bp")),
 				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlineReject, i18n.T(loc, i18n.KeyMenuActBRej))).WithCallbackData(encodeMenuCB(id, "act", "br")),
 				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlineApprove, i18n.T(loc, i18n.KeyMenuActBApp))).WithCallbackData(encodeMenuCB(id, "act", "ba")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyPending, i18n.T(loc, i18n.KeyMenuActEPend))).WithCallbackData(encodeMenuCB(id, "act", "ep")),
+				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyPending, i18n.T(loc, ePendKey))).WithCallbackData(encodeMenuCB(id, "act", "ep")),
 				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyFailOpen, i18n.T(loc, i18n.KeyMenuActEOpen))).WithCallbackData(encodeMenuCB(id, "act", "eo")),
 				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyFailClosed, i18n.T(loc, i18n.KeyMenuActEClose))).WithCallbackData(encodeMenuCB(id, "act", "ec")),
 			),
@@ -467,14 +477,15 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 
 	default: // home
+		webCap := s.isWebCaptchaEnabled()
 		text := i18n.T(loc, i18n.KeyMenuHomeText,
 			id,
 			formatModeShort(loc, cfg.Mode),
 			formatBotLangSetting(loc, cfg.BotLanguage, loc),
 			formatLangs(loc, cfg.AllowedLanguages),
 			formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec),
-			formatBorderlineAction(loc, cfg.BorderlineAction),
-			formatErrorPolicy(loc, cfg.ErrorPolicy),
+			formatBorderlineAction(loc, cfg.BorderlineAction, webCap),
+			formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
 		)
 		lastRow := []telego.InlineKeyboardButton{
 			tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotLang)).WithCallbackData(encodeMenuCB(id, "nav", "blang")),

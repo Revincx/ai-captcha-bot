@@ -20,7 +20,8 @@ AI Coding Agent 开发与协作规范（`ai-captcha-bot`）。
 | `prompts` | 独立结构化提示词配置 `decisions_prompt.json` 及 `//go:embed` 嵌入入口 `embed.go` |
 | `scripts` | 离线评分与准确率评测 Python 脚本 `eval_benchmark.py`、标注示例数据集与自动化测试 |
 | `internal/i18n` | Bot 用户交互文案国际化（`zh-hans` / `zh-hant` / `en`）、Telegram `language_code` 自动检测与格式一致性校验 |
-| `internal/bot` | Telego v1 接入、全量信息与头像采集、管理员鉴权、双互斥模式执行、命令与按钮菜单、`FallbackHandler` 扩展接口 |
+| `internal/webcaptcha` | 可选 Telegram Mini App + Cloudflare Turnstile 服务端人机验证 HTTP/TLS 服务、`initData` 验签、防绕过校验与嵌入式页面 |
+| `internal/bot` | Telego v1 接入、全量信息与头像采集、管理员鉴权、双互斥模式执行、命令与按钮菜单、`FallbackHandler` / Guard Bot 与超时扫描器 |
 
 ## 三大 Provider 协议差异备忘
 
@@ -52,12 +53,14 @@ AI Coding Agent 开发与协作规范（`ai-captcha-bot`）。
 - Inline Keyboard 的 `callback_data` 必须严格控制在 **64 字节**以内（包含负 64 位 supergroup ID）。
 - 所有发送给 Telegram 的 `HTML` 文本必须使用 `html.EscapeString` 转义用户/群组不可信字符串。
 
-## 双互斥模式与待审/回退扩展点
+## 双互斥模式与 Web Captcha / Fallback 机制
 
 - `GroupConfig.Mode` 为单一强类型枚举：`off` | `join_request` | `post_join`，同一群绝不允许同时执行两种验证模式。
+- `ai.enabled`（默认 `true`）与 `web_captcha.enabled`（默认 `false`）至少需开启一项；禁用 AI 时所有入群直接走 Web Captcha。
 - 本版本**不包含日志群与人工审核机制**（无 `/setlog`、无 `LogChatID`、无人工审批按钮）。
-- 对于 **难以确定 (`borderline`) / AI 报错 (`api_error`) / AI 超时 (`timeout`)**，统一通过 `internal/bot/fallback.go` 的 `FallbackHandler` 与 `Service.ResolvePending(...)` 接口处理：
-  - 默认实现 `KeepPendingFallbackHandler` 保持待审（`join_request` 不批准不拒绝；`post_join` 保持禁言），并将记录持久化到 `pending_verifications`（预留 `user_chat_id` 与 `external_ref` 字段供未来接入 Telegram Mini App CAPTCHA）。
+- 对于 **难以确定 (`borderline`) / AI 报错 (`api_error`) / AI 超时 (`timeout`)**（策略为 `pending`）或禁用 AI 直连场景，统一通过 `internal/bot/fallback.go` 的 `FallbackHandler` 与 `Service.ResolvePending(...)` 处理：
+  - 未开启 `web_captcha` 时使用 `KeepPendingFallbackHandler` 保持待审并持久化到 `pending_verifications`。
+  - 开启 `web_captcha` 时使用 `WebCaptchaFallbackHandler` + `internal/webcaptcha.Server`（支持直连 TLS、Guard Bot 模式、`post_join` `startapp` 直链、重试与超时自动拒绝不封禁），同时 Bot 面板与报告将 `pending` 策略动态展示为「网页人机验证 / Web Captcha」。
 
 ## 安全红线
 

@@ -145,7 +145,7 @@ func (s *Service) handleStatusCommand(ctx *th.Context, msg telego.Message) error
 	warnings := s.checkBotPermissions(ctx, msg.Chat.ID, cfg.Mode, loc)
 
 	s.logger.InfoContext(ctx, "admin checked group status", "chat_id", msg.Chat.ID, "actor_id", msgActorID(msg))
-	s.replyHTML(ctx, msg, FormatStatusReport(loc, cfg, cacheCount, pendingCount, stats, warnings))
+	s.replyHTML(ctx, msg, FormatStatusReportWithFallback(loc, cfg, cacheCount, pendingCount, stats, warnings, s.isWebCaptchaEnabled()))
 	return nil
 }
 
@@ -212,7 +212,7 @@ func (s *Service) handleCheckCommand(ctx *th.Context, msg telego.Message) error 
 		"composite_risk", res.CompositeRisk,
 		"from_cache", res.FromCache,
 	)
-	s.replyHTML(ctx, msg, FormatEvaluationReport(loc, profile, res))
+	s.replyHTML(ctx, msg, FormatEvaluationReportWithFallback(loc, profile, res, s.isWebCaptchaEnabled()))
 	return nil
 }
 

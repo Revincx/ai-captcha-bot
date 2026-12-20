@@ -17,8 +17,8 @@ const (
 	FallbackReasonDirectCaptcha FallbackReason = "direct_captcha"
 )
 
-// FallbackRequest carries all information needed by a future fallback verification flow
-// (for example, prompting the user to open a Telegram Mini App CAPTCHA).
+// FallbackRequest carries all information needed by a fallback verification flow
+// (such as the Telegram Mini App Cloudflare Turnstile Web Captcha handler).
 type FallbackRequest struct {
 	PendingID   string
 	ChatID      int64
@@ -46,7 +46,7 @@ type FallbackHandler interface {
 	Handle(ctx context.Context, req FallbackRequest) (FallbackOutcome, error)
 }
 
-// KeepPendingFallbackHandler is the default implementation for this version:
+// KeepPendingFallbackHandler is the fallback implementation used when web_captcha is disabled:
 // it takes no extra Telegram action so join requests remain pending and post_join users
 // remain muted/restricted while a pending_verifications record is kept in SQLite.
 type KeepPendingFallbackHandler struct{}
