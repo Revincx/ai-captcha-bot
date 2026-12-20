@@ -24,10 +24,11 @@ type DimensionScore struct {
 type EvaluationResult struct {
 	Spam                       DimensionScore  `json:"spam"`
 	CrawlingBot                DimensionScore  `json:"crawling_bot"`
-	LanguageMatch              DimensionScore  `json:"language_match"`
-	DetectedLanguage           string          `json:"detected_language,omitempty"`
-	DetectedLanguageConfidence float64         `json:"detected_language_confidence,omitempty"`
-	ProfileAuthenticity        DimensionScore  `json:"profile_authenticity"`
+	LanguageMatch                 DimensionScore     `json:"language_match"`
+	DetectedLanguage              string             `json:"detected_language,omitempty"`
+	DetectedLanguageConfidence    float64            `json:"detected_language_confidence,omitempty"`
+	DetectedLanguageProbabilities map[string]float64 `json:"detected_language_probabilities,omitempty"`
+	ProfileAuthenticity           DimensionScore     `json:"profile_authenticity"`
 	AvatarRisk                 *DimensionScore `json:"avatar_risk,omitempty"`
 
 	OverallRiskChoice     string  `json:"overall_risk_choice,omitempty"`

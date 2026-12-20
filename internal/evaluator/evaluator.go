@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/revincx/ai-captcha-bot/internal/cache"
@@ -231,8 +232,19 @@ func mapAnswersToResult(
 		}
 	}
 	if a, exists := resp.Answers[qDetectedLanguage]; exists {
-		res.DetectedLanguage = a.Choice
+		if norm := domain.NormalizeLanguageCode(a.Choice); norm != "" {
+			res.DetectedLanguage = norm
+		} else {
+			res.DetectedLanguage = a.Choice
+		}
 		res.DetectedLanguageConfidence = a.Confidence
+		if len(a.Probabilities) > 0 {
+			probs := make(map[string]float64, len(a.Probabilities))
+			for k, v := range a.Probabilities {
+				probs[k] = v
+			}
+			res.DetectedLanguageProbabilities = probs
+		}
 	}
 	if q, ok := req.Questions[qAuthenticityScore]; ok {
 		if a, exists := resp.Answers[qAuthenticityScore]; exists {
@@ -290,8 +302,12 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		weightedSum += res.CrawlingBot.Score * cfg.WeightCrawlingBot
 		weightTotal += cfg.WeightCrawlingBot
 	}
-	if res.LanguageMatch.Enabled && cfg.EnableLanguage && len(normalizeLangs(cfg.AllowedLanguages)) > 0 {
-		langRisk := clamp01(1.0 - res.LanguageMatch.Score)
+	allowed := domain.NormalizeLanguages(cfg.AllowedLanguages)
+	langActive := res.LanguageMatch.Enabled && cfg.EnableLanguage && len(allowed) > 0
+	var langRisk float64
+	if langActive {
+		effectiveMatch := computeEffectiveLanguageMatch(res, allowed)
+		langRisk = clamp01(1.0 - effectiveMatch)
 		weightedSum += langRisk * cfg.WeightLanguage
 		weightTotal += cfg.WeightLanguage
 	}
@@ -317,12 +333,10 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		hardReject = true
 		reasons = append(reasons, fmt.Sprintf("crawling_bot_score=%.2f >= %.2f", res.CrawlingBot.Score, cfg.CrawlingBotRejectThreshold))
 	}
-	if res.LanguageMatch.Enabled && cfg.EnableLanguage && len(normalizeLangs(cfg.AllowedLanguages)) > 0 {
-		langRisk := clamp01(1.0 - res.LanguageMatch.Score)
-		if langRisk >= cfg.LanguageMismatchThreshold {
-			hardReject = true
-			reasons = append(reasons, fmt.Sprintf("language_mismatch=%.2f >= %.2f (detected=%s)", langRisk, cfg.LanguageMismatchThreshold, res.DetectedLanguage))
-		}
+	if langActive && langRisk >= cfg.LanguageMismatchThreshold {
+		hardReject = true
+		reasons = append(reasons, fmt.Sprintf("language_mismatch=%.2f >= %.2f (detected=%s, allowed=%s)",
+			langRisk, cfg.LanguageMismatchThreshold, res.DetectedLanguage, strings.Join(allowed, ",")))
 	}
 	if res.AvatarRisk != nil && res.AvatarRisk.Enabled && cfg.EnableAvatarImage {
 		if res.AvatarRisk.Score >= 0.85 {
@@ -353,6 +367,26 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		res.Verdict = domain.VerdictApprove
 	}
 	res.Reasons = reasons
+}
+
+func computeEffectiveLanguageMatch(res *domain.EvaluationResult, allowed []string) float64 {
+	effective := clamp01(res.LanguageMatch.Score)
+	if len(res.DetectedLanguageProbabilities) > 0 {
+		var allowedProb float64
+		for code, p := range res.DetectedLanguageProbabilities {
+			if domain.HasAllowedLanguage(allowed, code) {
+				allowedProb += p
+			}
+		}
+		if allowedProb = clamp01(allowedProb); allowedProb > effective {
+			effective = allowedProb
+		}
+	} else if res.DetectedLanguage != "" && domain.HasAllowedLanguage(allowed, res.DetectedLanguage) {
+		if conf := clamp01(res.DetectedLanguageConfidence); conf > effective {
+			effective = conf
+		}
+	}
+	return effective
 }
 
 func clamp01(v float64) float64 {

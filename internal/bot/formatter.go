@@ -75,10 +75,15 @@ func formatTTL(sec int) string {
 }
 
 func formatLangs(langs []string) string {
-	if len(langs) == 0 {
+	norm := domain.NormalizeLanguages(langs)
+	if len(norm) == 0 {
 		return "不限"
 	}
-	return html.EscapeString(strings.Join(langs, ", "))
+	labels := make([]string, 0, len(norm))
+	for _, code := range norm {
+		labels = append(labels, domain.LanguageLabel(code))
+	}
+	return html.EscapeString(strings.Join(labels, ", "))
 }
 
 func formatVerdictBadge(v domain.Verdict) string {

@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 )
@@ -160,8 +159,7 @@ type GroupDefaults struct {
 
 // DefaultGroupConfig constructs a GroupConfig initialized from GroupDefaults.
 func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
-	langs := make([]string, len(d.AllowedLanguages))
-	copy(langs, d.AllowedLanguages)
+	langs := NormalizeLanguages(d.AllowedLanguages)
 	return GroupConfig{
 		ChatID:                     chatID,
 		Mode:                       d.Mode,
@@ -220,14 +218,7 @@ func (g *GroupConfig) ApplyPreset(preset string) error {
 // Threshold adjustments alone do not invalidate cached AI scores since scores are re-evaluated
 // deterministically against current thresholds.
 func (g GroupConfig) PolicyFingerprint() string {
-	langs := make([]string, 0, len(g.AllowedLanguages))
-	for _, l := range g.AllowedLanguages {
-		n := strings.ToLower(strings.TrimSpace(l))
-		if n != "" {
-			langs = append(langs, n)
-		}
-	}
-	sort.Strings(langs)
+	langs := NormalizeLanguages(g.AllowedLanguages)
 
 	payload := struct {
 		EnableSpam         bool     `json:"es"`

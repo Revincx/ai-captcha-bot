@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -22,6 +23,10 @@ func TestMenuCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
 		{"dims", "av"},
 		{"act", "ep"},
 		{"lc", "clr"},
+		{"lc", "t_zh"},
+		{"lc", "t_en"},
+		{"thresh", "lg-"},
+		{"thresh", "lg+"},
 		{"prov", "openrouter_prod"},
 	}
 	for _, tc := range cases {
@@ -128,5 +133,32 @@ func TestFormatEvaluationReport_EscapesHTML(t *testing.T) {
 	}
 	if !strings.Contains(out, "命中缓存") {
 		t.Fatal("expected cache hit indicator in report")
+	}
+}
+
+func TestMenu_MultiLanguageToggle(t *testing.T) {
+	svc := &Service{logger: slog.Default()}
+	cfg := domain.GroupConfig{ChatID: -1001}
+
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_zh"); !changed {
+		t.Fatal("expected changed=true adding zh")
+	}
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en"); !changed {
+		t.Fatal("expected changed=true adding en")
+	}
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_ja"); !changed {
+		t.Fatal("expected changed=true adding ja")
+	}
+	if want := []string{"en", "ja", "zh"}; !reflect.DeepEqual(cfg.AllowedLanguages, want) {
+		t.Fatalf("got %v, want %v", cfg.AllowedLanguages, want)
+	}
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en"); !changed {
+		t.Fatal("expected changed=true removing en")
+	}
+	if want := []string{"ja", "zh"}; !reflect.DeepEqual(cfg.AllowedLanguages, want) {
+		t.Fatalf("got %v, want %v", cfg.AllowedLanguages, want)
+	}
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "l_off"); !changed || cfg.AllowedLanguages != nil {
+		t.Fatalf("expected cleared languages, got %v (changed=%v)", cfg.AllowedLanguages, changed)
 	}
 }

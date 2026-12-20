@@ -77,7 +77,7 @@ make build
 | `/status` | 查看当前群模式、阈值、Provider、缓存统计、待审数量与近 24h 审核统计 |
 | `/check [user_id]` | 回复某用户消息或指定 `user_id` 试运行多维度打分（显示缓存命中与耗时） |
 | `/cache [stats\|clear [user_id]]` | 查看缓存状态或清除指定用户/本群缓存 |
-| `/setlang <zh,en,...\|off>` | 设置本群允许的目标语言列表，或关闭语言匹配评分 |
+| `/setlang <zh,en,ja\|add ...\|del ...\|off>` | 设置允许的多语言列表（匹配其一即放行），支持覆盖、`add`/`+` 增量添加、`del`/`-` 增量移除或 `off` 清空 |
 | `/setprompt <规则文本\|clear>` | 设置或清除本群自定义补充规则/群主题描述 |
 
 ## Inline Keyboard 配置菜单
@@ -86,7 +86,7 @@ make build
 - **阈值与预设**：一键切换 `宽松 / 标准 / 严格` 预设，并支持微调 Spam、Crawling Bot、综合拒绝与灰区阈值（±0.05）
 - **维度开关**：独立开关 Spamming、Crawling Bot、语言匹配、资料真实度、头像图片检测
 - **处置策略**：配置 `post_join` 拒绝动作（`kick` / `ban` / `mute`）、灰区策略（`pending` / `reject` / `approve`）、AI 异常策略（`pending` / `fail_open` / `fail_closed`）
-- **语言与缓存**：常用语种快捷选择、缓存开关、TTL 档位（`10m` / `1h` / `6h` / `24h` / `7d`）与清空本群缓存
+- **语言与缓存**：12 种常用语言多选切换按钮（匹配任意一种即放行，并支持清空不限语言）、缓存开关、TTL 档位（`10m` / `1h` / `6h` / `24h` / `7d`）与清空本群缓存
 - **Provider 选择**：当开启 `allow_group_provider_override` 且配置了多个 Provider 时，支持按群切换命名实例
 
 ## 日志级别说明

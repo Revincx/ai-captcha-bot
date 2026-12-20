@@ -55,7 +55,7 @@ func (s *Service) handleHelpCommand(ctx *th.Context, msg telego.Message) error {
 			"/status — 查看当前群配置、Provider、缓存与近 24h 统计\n"+
 			"/check [user_id] — 回复用户消息或指定 ID 试运行多维度打分\n"+
 			"/cache [stats|clear [user_id]] — 查看或清空本群/指定用户缓存\n"+
-			"/setlang &lt;zh,en|off&gt; — 设置允许语言或关闭语言匹配评分\n"+
+			"/setlang &lt;zh,en,ja|add ...|del ...|off&gt; — 设置允许的多语言列表（匹配其一即放行）\n"+
 			"/setprompt &lt;规则文本|clear&gt; — 设置本群自定义补充规则\n\n"+
 			"<b>所需管理员权限</b>\n"+
 			"• <code>join_request</code>: 邀请用户 (Invite Users)\n"+
@@ -295,19 +295,68 @@ func (s *Service) handleSetLangCommand(ctx *th.Context, msg telego.Message) erro
 	}
 	_, _, args := tu.ParseCommand(msg.Text)
 	if len(args) == 0 {
-		s.replyHTML(ctx, msg, fmt.Sprintf("当前允许语言: %s\n用法: <code>/setlang zh,en</code> 或 <code>/setlang off</code>", formatLangs(cfg.AllowedLanguages)))
+		s.replyHTML(ctx, msg, fmt.Sprintf(
+			"当前允许语言: %s\n\n用法（匹配任意一种即放行）:\n"+
+				"• <code>/setlang zh,en,ja</code> 或 <code>/setlang zh en ja</code>（覆盖设置）\n"+
+				"• <code>/setlang add ko,fr</code> 或 <code>/setlang +ko</code>（增量添加）\n"+
+				"• <code>/setlang del ru</code> 或 <code>/setlang -ru</code>（增量移除）\n"+
+				"• <code>/setlang off</code>（清空，不限语言）",
+			formatLangs(cfg.AllowedLanguages),
+		))
 		return nil
 	}
-	raw := strings.ToLower(strings.TrimSpace(args[0]))
-	if raw == "off" || raw == "clear" || raw == "none" {
+
+	joined := strings.TrimSpace(strings.Join(args, " "))
+	lowerJoined := strings.ToLower(joined)
+	first := strings.ToLower(strings.TrimSpace(args[0]))
+
+	switch {
+	case lowerJoined == "off" || lowerJoined == "clear" || lowerJoined == "none" || lowerJoined == "all":
 		cfg.AllowedLanguages = nil
-	} else {
-		parts := strings.Split(raw, ",")
-		langs := make([]string, 0, len(parts))
-		for _, p := range parts {
-			if t := strings.TrimSpace(p); t != "" {
-				langs = append(langs, t)
+	case first == "add" && len(args) >= 2:
+		toAdd := domain.ParseLanguageInput(strings.Join(args[1:], " "))
+		if len(toAdd) == 0 {
+			s.replyHTML(ctx, msg, "未能识别有效的语言代码，例如: <code>/setlang add ja,ko</code>")
+			return nil
+		}
+		cfg.AllowedLanguages = domain.AddAllowedLanguages(cfg.AllowedLanguages, toAdd)
+	case (first == "del" || first == "remove" || first == "rm") && len(args) >= 2:
+		toDel := domain.ParseLanguageInput(strings.Join(args[1:], " "))
+		if len(toDel) == 0 {
+			s.replyHTML(ctx, msg, "未能识别有效的语言代码，例如: <code>/setlang del ru</code>")
+			return nil
+		}
+		cfg.AllowedLanguages = domain.RemoveAllowedLanguages(cfg.AllowedLanguages, toDel)
+	case hasSignedLangTokens(args):
+		updated := cfg.AllowedLanguages
+		var matchedAny bool
+		for _, tok := range args {
+			t := strings.TrimSpace(tok)
+			switch {
+			case strings.HasPrefix(t, "+"):
+				codes := domain.ParseLanguageInput(strings.TrimPrefix(t, "+"))
+				if len(codes) > 0 {
+					updated = domain.AddAllowedLanguages(updated, codes)
+					matchedAny = true
+				}
+			case strings.HasPrefix(t, "-"):
+				codes := domain.ParseLanguageInput(strings.TrimPrefix(t, "-"))
+				if len(codes) > 0 {
+					updated = domain.RemoveAllowedLanguages(updated, codes)
+					matchedAny = true
+				}
 			}
+		}
+		if !matchedAny {
+			s.replyHTML(ctx, msg, "未能识别有效的语言代码，例如: <code>/setlang +ja -ru</code>")
+			return nil
+		}
+		cfg.AllowedLanguages = updated
+	default:
+		langs := domain.ParseLanguageInput(joined)
+		if len(langs) == 0 {
+			s.replyHTML(ctx, msg, "未能识别有效的语言代码，示例: <code>/setlang zh,en,ja</code> 或 <code>/setlang off</code>")
+			return nil
 		}
 		cfg.AllowedLanguages = langs
 	}
@@ -392,6 +441,16 @@ func (s *Service) requireGroupAdmin(ctx context.Context, msg telego.Message) boo
 		return false
 	}
 	return true
+}
+
+func hasSignedLangTokens(args []string) bool {
+	for _, tok := range args {
+		t := strings.TrimSpace(tok)
+		if !strings.HasPrefix(t, "+") && !strings.HasPrefix(t, "-") {
+			return false
+		}
+	}
+	return len(args) > 0
 }
 
 func msgActorID(msg telego.Message) int64 {

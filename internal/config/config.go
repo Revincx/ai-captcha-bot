@@ -213,6 +213,7 @@ func (c *Config) applyDefaults() {
 	if c.Defaults.ErrorPolicy == "" {
 		c.Defaults.ErrorPolicy = string(domain.ErrorPolicyPending)
 	}
+	c.Defaults.AllowedLanguages = domain.NormalizeLanguages(c.Defaults.AllowedLanguages)
 
 	if c.Log.Level == "" {
 		c.Log.Level = "info"

@@ -67,7 +67,7 @@ func BuildDecisionRequest(groupCfg domain.GroupConfig, profile domain.UserProfil
 	gCtx := groupContextPayload{
 		ChatTitle:        strings.TrimSpace(profile.ChatTitle),
 		ChatDescription:  firstNonEmpty(strings.TrimSpace(groupCfg.GroupDescription), strings.TrimSpace(profile.ChatDescription)),
-		AllowedLanguages: normalizeLangs(groupCfg.AllowedLanguages),
+		AllowedLanguages: domain.NormalizeLanguages(groupCfg.AllowedLanguages),
 		CustomRules:      strings.TrimSpace(groupCfg.CustomRules),
 	}
 	gCtxJSON, _ := json.MarshalIndent(gCtx, "", "  ")
@@ -167,33 +167,37 @@ func BuildDecisionRequest(groupCfg domain.GroupConfig, profile domain.UserProfil
 	if groupCfg.EnableLanguage && len(gCtx.AllowedLanguages) > 0 {
 		questions[qLanguageMatchScore] = provider.QuestionSpec{
 			Type: provider.QuestionScore,
-			Instructions: "Rate how well the user's apparent primary language (from first_name, last_name, bio, business_intro, personal_chat, " +
-				"and language_code) matches the group's allowed languages: " + strings.Join(gCtx.AllowedLanguages, ", ") + ". " +
-				"If there is very little text evidence (e.g., short Latin nickname or empty bio), do NOT overly penalize—score neutrally (level 2 or 3).",
+			Instructions: "Rate whether the user's apparent language (from first_name, last_name, bio, business_intro, personal_chat, and language_code) " +
+				"matches ANY ONE (or more) of the group's allowed languages: " + strings.Join(gCtx.AllowedLanguages, ", ") + ". " +
+				"IMPORTANT: Matching ANY SINGLE language in the allowed list is a FULL match (highest level 4). " +
+				"A user does NOT need to use multiple or all allowed languages. Bilingual/multilingual profiles mixing allowed languages are also a full match. " +
+				"If there is very little text evidence (e.g., short Latin nickname, numbers, emoji, or empty bio), do NOT penalize—score neutrally (level 2 or 3).",
 			ScoreCriteria: []string{
-				"Clearly mismatched: strong text evidence exclusively in an unrelated disallowed language.",
-				"Mostly mismatched: primary bio/name signals suggest a disallowed language.",
+				"Clearly mismatched: strong text evidence exclusively in a language NOT in the allowed list.",
+				"Mostly mismatched: primary bio/name signals suggest a disallowed language outside the allowed list.",
 				"Ambiguous / insufficient signal: minimal text, neutral symbols, emoji, or short name.",
-				"Likely matches: name, bio, or language_code aligns reasonably with allowed languages.",
-				"Clearly matches: strong direct text evidence in the allowed languages.",
+				"Likely matches: name, bio, or language_code aligns reasonably with at least one allowed language.",
+				"Clearly matches: strong direct text evidence in one or more of the allowed languages.",
 			},
 		}
 	}
 
+	langChoices := make(map[string]string, len(domain.CommonLanguages)+len(gCtx.AllowedLanguages)+2)
+	for _, opt := range domain.CommonLanguages {
+		langChoices[opt.Code] = opt.PromptDesc
+	}
+	for _, code := range gCtx.AllowedLanguages {
+		if _, exists := langChoices[code]; !exists {
+			langChoices[code] = domain.LanguagePromptDesc(code)
+		}
+	}
+	langChoices["other"] = "Another identifiable language"
+	langChoices["unknown"] = "Insufficient text to determine language"
+
 	questions[qDetectedLanguage] = provider.QuestionSpec{
-		Type:         provider.QuestionChoice,
-		Instructions: "Identify the primary language represented by the user's profile text and language_code.",
-		ChoiceCriteria: map[string]string{
-			"zh":      "Chinese (Simplified or Traditional)",
-			"en":      "English",
-			"ja":      "Japanese",
-			"ko":      "Korean",
-			"ru":      "Russian / Cyrillic",
-			"es":      "Spanish",
-			"ar":      "Arabic",
-			"other":   "Another identifiable language",
-			"unknown": "Insufficient text to determine language",
-		},
+		Type:           provider.QuestionChoice,
+		Instructions:   "Identify the primary language represented by the user's profile text and language_code.",
+		ChoiceCriteria: langChoices,
 	}
 
 	if groupCfg.EnableAuthenticity {
@@ -233,17 +237,6 @@ func BuildDecisionRequest(groupCfg domain.GroupConfig, profile domain.UserProfil
 		Input:     input,
 		Questions: questions,
 	}
-}
-
-func normalizeLangs(langs []string) []string {
-	out := make([]string, 0, len(langs))
-	for _, l := range langs {
-		trimmed := strings.ToLower(strings.TrimSpace(l))
-		if trimmed != "" {
-			out = append(out, trimmed)
-		}
-	}
-	return out
 }
 
 func firstNonEmpty(values ...string) string {

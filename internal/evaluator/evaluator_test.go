@@ -295,3 +295,101 @@ func TestEvaluator_DebugAndInfoLogging(t *testing.T) {
 		t.Fatalf("API key leaked into logs:\n%s", logs)
 	}
 }
+
+func TestBuildDecisionRequest_MultiLanguageDynamicChoices(t *testing.T) {
+	cfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode:             domain.ModeJoinRequest,
+		EnableLanguage:   true,
+		AllowedLanguages: []string{"zh-CN", "en", "uk"},
+	})
+	req := BuildDecisionRequest(cfg, domain.UserProfile{UserID: 1, FirstName: "Test"}, "gemini-decision-2")
+
+	langQ, ok := req.Questions[qLanguageMatchScore]
+	if !ok {
+		t.Fatal("expected language_match_score question")
+	}
+	if !strings.Contains(langQ.Instructions, "ANY ONE (or more)") || !strings.Contains(langQ.Instructions, "en, uk, zh") {
+		t.Fatalf("unexpected multi-language instructions: %s", langQ.Instructions)
+	}
+	detectQ, ok := req.Questions[qDetectedLanguage]
+	if !ok {
+		t.Fatal("expected detected_language question")
+	}
+	if _, exists := detectQ.ChoiceCriteria["uk"]; !exists {
+		t.Fatalf("expected custom allowed language 'uk' in detected_language choices: %+v", detectQ.ChoiceCriteria)
+	}
+}
+
+func TestApplyPolicy_MultiLanguage(t *testing.T) {
+	cfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode:                       domain.ModeJoinRequest,
+		EnableSpam:                 true,
+		EnableCrawlingBot:          true,
+		EnableLanguage:             true,
+		EnableAuthenticity:         true,
+		WeightSpam:                 0.45,
+		WeightCrawlingBot:          0.35,
+		WeightLanguage:             0.10,
+		WeightAuthenticity:         0.10,
+		SpamRejectThreshold:        0.75,
+		CrawlingBotRejectThreshold: 0.75,
+		LanguageMismatchThreshold:  0.85,
+		CompositeRejectThreshold:   0.70,
+		BorderlineThreshold:        0.45,
+		AllowedLanguages:           []string{"zh", "en", "ja"},
+	})
+
+	t.Run("single allowed language (en) passes", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:                          domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:                   domain.DimensionScore{Enabled: true, Score: 0.05},
+			LanguageMatch:                 domain.DimensionScore{Enabled: true, Score: 0.95},
+			DetectedLanguage:              "en",
+			DetectedLanguageConfidence:    0.97,
+			DetectedLanguageProbabilities: map[string]float64{"en": 0.97, "zh": 0.02, "ru": 0.01},
+			ProfileAuthenticity:           domain.DimensionScore{Enabled: true, Score: 0.90},
+			OverallRiskChoice:             "safe",
+		}
+		ApplyPolicy(cfg, res)
+		if res.Verdict != domain.VerdictApprove {
+			t.Fatalf("expected approve, got %s (reasons=%v)", res.Verdict, res.Reasons)
+		}
+	})
+
+	t.Run("bilingual zh+en passes via summed allowed probabilities", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:                          domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:                   domain.DimensionScore{Enabled: true, Score: 0.05},
+			LanguageMatch:                 domain.DimensionScore{Enabled: true, Score: 0.10}, // overly conservative rubric score
+			DetectedLanguage:              "en",
+			DetectedLanguageConfidence:    0.49,
+			DetectedLanguageProbabilities: map[string]float64{"zh": 0.48, "en": 0.49, "ru": 0.03},
+			ProfileAuthenticity:           domain.DimensionScore{Enabled: true, Score: 0.90},
+			OverallRiskChoice:             "safe",
+		}
+		ApplyPolicy(cfg, res)
+		if res.Verdict != domain.VerdictApprove {
+			t.Fatalf("expected approve via summed allowed probabilities, got %s (risk=%.2f reasons=%v)", res.Verdict, res.CompositeRisk, res.Reasons)
+		}
+	})
+
+	t.Run("disallowed language (ru) rejected with allowed list in reason", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:                          domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:                   domain.DimensionScore{Enabled: true, Score: 0.05},
+			LanguageMatch:                 domain.DimensionScore{Enabled: true, Score: 0.05},
+			DetectedLanguage:              "ru",
+			DetectedLanguageConfidence:    0.95,
+			DetectedLanguageProbabilities: map[string]float64{"ru": 0.95, "en": 0.03, "zh": 0.02},
+			ProfileAuthenticity:           domain.DimensionScore{Enabled: true, Score: 0.90},
+			OverallRiskChoice:             "safe",
+		}
+		ApplyPolicy(cfg, res)
+		if res.Verdict != domain.VerdictReject {
+			t.Fatalf("expected reject, got %s", res.Verdict)
+		}
+		if len(res.Reasons) == 0 || !strings.Contains(res.Reasons[0], "detected=ru, allowed=en,ja,zh") {
+			t.Fatalf("expected reason with detected and allowed languages, got %v", res.Reasons)
+		}
+	})
+}

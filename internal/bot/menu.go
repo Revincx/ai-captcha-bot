@@ -166,6 +166,12 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 		case "bl+":
 			cfg.BorderlineThreshold = domain.ClampThreshold(cfg.BorderlineThreshold + 0.05)
 			return fmt.Sprintf("灰区阈值 %.2f", cfg.BorderlineThreshold), true
+		case "lg-":
+			cfg.LanguageMismatchThreshold = domain.ClampThreshold(cfg.LanguageMismatchThreshold - 0.05)
+			return fmt.Sprintf("语言不匹配 %.2f", cfg.LanguageMismatchThreshold), true
+		case "lg+":
+			cfg.LanguageMismatchThreshold = domain.ClampThreshold(cfg.LanguageMismatchThreshold + 0.05)
+			return fmt.Sprintf("语言不匹配 %.2f", cfg.LanguageMismatchThreshold), true
 		}
 	case "dims":
 		switch op {
@@ -216,22 +222,22 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 			return "异常: fail_closed", true
 		}
 	case "lc":
+		if strings.HasPrefix(op, "t_") {
+			code := strings.TrimPrefix(op, "t_")
+			if norm := domain.NormalizeLanguageCode(code); norm != "" {
+				updated, added := domain.ToggleAllowedLanguage(cfg.AllowedLanguages, norm)
+				cfg.AllowedLanguages = updated
+				if added {
+					return "已添加语言: " + domain.LanguageLabel(norm), true
+				}
+				return "已移除语言: " + domain.LanguageLabel(norm), true
+			}
+			return "无效语言代码", false
+		}
 		switch op {
-		case "l_zh":
-			cfg.AllowedLanguages = []string{"zh"}
-			return "语言: 中文", true
-		case "l_en":
-			cfg.AllowedLanguages = []string{"en"}
-			return "语言: 英文", true
-		case "l_ze":
-			cfg.AllowedLanguages = []string{"zh", "en"}
-			return "语言: 中英", true
-		case "l_ja":
-			cfg.AllowedLanguages = []string{"ja"}
-			return "语言: 日语", true
 		case "l_off":
 			cfg.AllowedLanguages = nil
-			return "语言: 不限", true
+			return "语言限制: 不限", true
 		case "ct":
 			cfg.CacheEnabled = !cfg.CacheEnabled
 			return "已切换缓存开关", true
@@ -326,6 +332,10 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 				tu.InlineKeyboardButton("灰区 -").WithCallbackData(encodeMenuCB(id, "thresh", "bl-")),
 				tu.InlineKeyboardButton("灰区 +").WithCallbackData(encodeMenuCB(id, "thresh", "bl+")),
 			),
+			tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton("语言不匹配 -").WithCallbackData(encodeMenuCB(id, "thresh", "lg-")),
+				tu.InlineKeyboardButton("语言不匹配 +").WithCallbackData(encodeMenuCB(id, "thresh", "lg+")),
+			),
 			backRow,
 		)
 		return text, kb
@@ -384,21 +394,37 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		if s.cache != nil {
 			cacheCount, _ = s.cache.GroupEntryCount(ctx, id)
 		}
+		langHint := ""
+		if len(cfg.AllowedLanguages) > 0 && !cfg.EnableLanguage {
+			langHint = "\n<i>⚠️ 当前「语言匹配」维度已关闭，请前往「评分维度」开启后生效。</i>"
+		}
 		text := fmt.Sprintf(
 			"<b>🌐 语言与缓存设置</b>\n"+
-				"• 允许语言: %s\n"+
+				"• 允许语言（可多选，匹配其一即放行）: %s\n"+
+				"• 语言匹配开关: <b>%s</b>%s\n"+
 				"• 缓存开关: <b>%s</b>\n"+
 				"• 缓存 TTL: <code>%s</code>\n"+
-				"• 本群活跃缓存: <b>%d</b> 条",
-			formatLangs(cfg.AllowedLanguages), boolCN(cfg.CacheEnabled), formatTTL(cfg.CacheTTLSec), cacheCount,
+				"• 本群活跃缓存: <b>%d</b> 条\n\n"+
+				"<i>其他语种可用命令设置：<code>/setlang zh,en,uk</code> 或 <code>/setlang add nl</code></i>",
+			formatLangs(cfg.AllowedLanguages), boolCN(cfg.EnableLanguage), langHint,
+			boolCN(cfg.CacheEnabled), formatTTL(cfg.CacheTTLSec), cacheCount,
 		)
-		kb := tu.InlineKeyboard(
+		rows := make([][]telego.InlineKeyboardButton, 0, 7)
+		for i := 0; i < len(domain.CommonLanguages); i += 4 {
+			end := i + 4
+			if end > len(domain.CommonLanguages) {
+				end = len(domain.CommonLanguages)
+			}
+			row := make([]telego.InlineKeyboardButton, 0, end-i)
+			for _, lang := range domain.CommonLanguages[i:end] {
+				active := domain.HasAllowedLanguage(cfg.AllowedLanguages, lang.Code)
+				row = append(row, tu.InlineKeyboardButton(toggle(active, lang.Label)).WithCallbackData(encodeMenuCB(id, "lc", "t_"+lang.Code)))
+			}
+			rows = append(rows, row)
+		}
+		rows = append(rows,
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("中文").WithCallbackData(encodeMenuCB(id, "lc", "l_zh")),
-				tu.InlineKeyboardButton("英文").WithCallbackData(encodeMenuCB(id, "lc", "l_en")),
-				tu.InlineKeyboardButton("中英").WithCallbackData(encodeMenuCB(id, "lc", "l_ze")),
-				tu.InlineKeyboardButton("日语").WithCallbackData(encodeMenuCB(id, "lc", "l_ja")),
-				tu.InlineKeyboardButton("不限").WithCallbackData(encodeMenuCB(id, "lc", "l_off")),
+				tu.InlineKeyboardButton("🌐 不限语言 (清空)").WithCallbackData(encodeMenuCB(id, "lc", "l_off")),
 			),
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(toggle(cfg.CacheEnabled, "启用缓存")).WithCallbackData(encodeMenuCB(id, "lc", "ct")),
@@ -409,7 +435,7 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			),
 			backRow,
 		)
-		return text, kb
+		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 
 	case "prov":
 		text := fmt.Sprintf(
