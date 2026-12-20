@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -26,6 +27,7 @@ type GCPAgentPlatformProvider struct {
 	tokenSource oauth2.TokenSource
 	httpClient  *http.Client
 	maxRetries  int
+	logger      *slog.Logger
 }
 
 func NewGCPAgentPlatformProvider(ctx context.Context, name string, cfg config.ProviderConfig, client *http.Client, maxRetries int) (*GCPAgentPlatformProvider, error) {
@@ -50,6 +52,7 @@ func NewGCPAgentPlatformProvider(ctx context.Context, name string, cfg config.Pr
 		apiKey:      strings.TrimSpace(cfg.APIKey),
 		httpClient:  client,
 		maxRetries:  maxRetries,
+		logger:      slog.Default(),
 	}
 
 	// Auth precedence: credentials_json -> credentials_file -> access_token -> api_key -> ADC
@@ -83,6 +86,12 @@ func NewGCPAgentPlatformProvider(ctx context.Context, name string, cfg config.Pr
 	return p, nil
 }
 
+func (p *GCPAgentPlatformProvider) SetLogger(l *slog.Logger) {
+	if l != nil {
+		p.logger = l
+	}
+}
+
 func resolveGCPEndpoint(cfg config.ProviderConfig) (string, error) {
 	if base := strings.TrimSpace(cfg.BaseURL); base != "" {
 		return base, nil
@@ -111,6 +120,19 @@ func (p *GCPAgentPlatformProvider) Decide(ctx context.Context, req *DecisionRequ
 	if err != nil {
 		return nil, err
 	}
+	qCount, hasImg, imgBytes := countRequestStats(req)
+	if p.logger.Enabled(ctx, slog.LevelDebug) {
+		if debugPayload, dErr := encodeGoogleRequestWithOptions(model, req, true); dErr == nil {
+			p.logger.DebugContext(ctx, "ai decisions request",
+				"model", model,
+				"endpoint", p.endpoint,
+				"question_count", qCount,
+				"has_image", hasImg,
+				"image_bytes", imgBytes,
+				"request_json", string(debugPayload),
+			)
+		}
+	}
 	body, latencyMs, err := doJSONPostWithRetry(
 		ctx,
 		p.httpClient,
@@ -136,9 +158,33 @@ func (p *GCPAgentPlatformProvider) Decide(ctx context.Context, req *DecisionRequ
 			return nil
 		},
 		p.maxRetries,
+		p.logger,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return decodeGoogleResponse(body, model, latencyMs)
+	resp, err := decodeGoogleResponse(body, model, latencyMs)
+	if err != nil {
+		return nil, err
+	}
+	if p.logger.Enabled(ctx, slog.LevelDebug) {
+		p.logger.DebugContext(ctx, "ai decisions response",
+			"model", resp.Model,
+			"endpoint", p.endpoint,
+			"latency_ms", resp.LatencyMs,
+			"input_tokens", resp.Usage.InputTokens,
+			"output_tokens", resp.Usage.OutputTokens,
+			"total_tokens", resp.Usage.TotalTokens,
+			"response_json", string(body),
+		)
+	}
+	p.logger.InfoContext(ctx, "ai decisions call completed",
+		"model", resp.Model,
+		"latency_ms", resp.LatencyMs,
+		"input_tokens", resp.Usage.InputTokens,
+		"output_tokens", resp.Usage.OutputTokens,
+		"question_count", qCount,
+		"has_image", hasImg,
+	)
+	return resp, nil
 }

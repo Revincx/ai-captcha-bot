@@ -89,6 +89,13 @@ make build
 - **语言与缓存**：常用语种快捷选择、缓存开关、TTL 档位（`10m` / `1h` / `6h` / `24h` / `7d`）与清空本群缓存
 - **Provider 选择**：当开启 `allow_group_provider_override` 且配置了多个 Provider 时，支持按群切换命名实例
 
+## 日志级别说明
+
+在 `config.yaml` 中通过 `log.level`（`debug` / `info` / `warn` / `error`）与 `log.format`（`text` / `json`）控制结构化日志：
+
+- **`info`**：输出启动配置摘要、Bot 群身份变更（`my_chat_member`）、入群申请与新成员加入事件、AI 调用耗时与 Token 消耗、用户评估结论及各维度分数、待审/回退与解禁处置、缓存清理以及管理员命令/菜单配置变更。
+- **`debug`**：额外输出完整的 AI Decisions 2 请求 JSON（`request_json`）与原始响应 JSON（`response_json`）、采集到的用户资料（`profile_json`）、完整评分明细与概率分布（`scores_json`）、当前生效阈值与权重（`thresholds_json`）、L1/L2 缓存命中与 `singleflight` 去重记录。所有密钥、Token、HTTP 请求头以及图片原始二进制/base64 字节均会自动脱敏省略。
+
 ## 后续扩展：Mini App / 回退验证流程
 
 对于 **难以确定 (`borderline`) / AI 报错 (`api_error`) / AI 超时 (`timeout`)** 情况，本版本默认保持待审并写入 `pending_verifications` 表。后续只需：

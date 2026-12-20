@@ -19,27 +19,55 @@ func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpda
 	chatID := update.Chat.ID
 	user := update.NewChatMember.MemberUser()
 	if user.ID == s.botID || user.IsBot {
+		s.logger.DebugContext(ctx, "ignoring new member join",
+			"reason", "bot_or_self",
+			"chat_id", chatID,
+			"user_id", user.ID,
+			"is_bot", user.IsBot,
+		)
 		return nil
 	}
 
 	groupCfg, err := s.getGroupConfig(ctx, chatID)
 	if err != nil {
-		s.logger.Error("load group config failed", "chat_id", chatID, "err", err)
+		s.logger.ErrorContext(ctx, "load group config failed", "chat_id", chatID, "err", err)
 		return nil
 	}
 	// Strict mutual exclusion: never run post_join verification on join_request or off groups.
 	if groupCfg.Mode != domain.ModePostJoin {
+		s.logger.DebugContext(ctx, "ignoring new member join",
+			"reason", "group_mode_mismatch",
+			"chat_id", chatID,
+			"user_id", user.ID,
+			"group_mode", string(groupCfg.Mode),
+		)
 		return nil
 	}
 
 	// Skip when an administrator explicitly adds a member into the group.
 	if update.From.ID != user.ID && s.isGroupAdmin(ctx, chatID, update.From.ID, 0) {
+		s.logger.InfoContext(ctx, "skipping post_join check: member added by admin",
+			"chat_id", chatID,
+			"user_id", user.ID,
+			"admin_id", update.From.ID,
+		)
 		return nil
 	}
 
+	s.logger.InfoContext(ctx, "new member joined in post_join mode",
+		"chat_id", chatID,
+		"chat_title", update.Chat.Title,
+		"user_id", user.ID,
+		"username", user.Username,
+		"display_name", user.FirstName,
+		"from_id", update.From.ID,
+	)
+
 	// Restrict immediately to prevent spam bursts during AI evaluation latency.
 	if err := s.restrictMemberAll(ctx, chatID, user.ID); err != nil {
-		s.logger.Warn("pre-restrict new member failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+		s.logger.WarnContext(ctx, "pre-restrict new member failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+	} else {
+		s.logger.DebugContext(ctx, "new member pre-restricted during evaluation", "chat_id", chatID, "user_id", user.ID)
 	}
 
 	profile := s.collectUserProfile(ctx, chatID, user, nil, "post_join", groupCfg.EnableAvatarImage)
@@ -51,7 +79,7 @@ func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpda
 	switch evalRes.Verdict {
 	case domain.VerdictApprove:
 		if err := s.restoreMemberPermissions(ctx, chatID, user.ID); err != nil {
-			s.logger.Warn("restore member permissions failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+			s.logger.WarnContext(ctx, "restore member permissions failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 		}
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 			ChatID:        chatID,
@@ -66,10 +94,21 @@ func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpda
 			Result:        evalRes,
 			CreatedAt:     time.Now().UTC(),
 		})
+		s.logger.InfoContext(ctx, "post_join processed",
+			"chat_id", chatID,
+			"user_id", user.ID,
+			"username", user.Username,
+			"verdict", string(domain.VerdictApprove),
+			"action", "unrestrict",
+			"composite_risk", evalRes.CompositeRisk,
+			"from_cache", evalRes.FromCache,
+			"provider", evalRes.ProviderName,
+			"reasons", evalRes.Reasons,
+		)
 	case domain.VerdictReject:
 		act, err := s.applyPostJoinFailAction(ctx, chatID, user.ID, groupCfg.FailAction)
 		if err != nil {
-			s.logger.Warn("apply post_join fail action failed", "chat_id", chatID, "user_id", user.ID, "action", groupCfg.FailAction, "err", err)
+			s.logger.WarnContext(ctx, "apply post_join fail action failed", "chat_id", chatID, "user_id", user.ID, "action", groupCfg.FailAction, "err", err)
 		}
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 			ChatID:        chatID,
@@ -84,6 +123,17 @@ func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpda
 			Result:        evalRes,
 			CreatedAt:     time.Now().UTC(),
 		})
+		s.logger.InfoContext(ctx, "post_join processed",
+			"chat_id", chatID,
+			"user_id", user.ID,
+			"username", user.Username,
+			"verdict", string(domain.VerdictReject),
+			"action", act,
+			"composite_risk", evalRes.CompositeRisk,
+			"from_cache", evalRes.FromCache,
+			"provider", evalRes.ProviderName,
+			"reasons", evalRes.Reasons,
+		)
 	case domain.VerdictBorderline:
 		s.handlePostJoinBorderline(ctx, groupCfg, user, profile, evalRes)
 	}
@@ -134,6 +184,17 @@ func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.
 		Result:        evalRes,
 		CreatedAt:     time.Now().UTC(),
 	})
+	s.logger.InfoContext(ctx, "post_join processed",
+		"chat_id", chatID,
+		"user_id", user.ID,
+		"username", user.Username,
+		"verdict", string(domain.VerdictBorderline),
+		"action", action,
+		"composite_risk", evalRes.CompositeRisk,
+		"from_cache", evalRes.FromCache,
+		"provider", evalRes.ProviderName,
+		"reasons", evalRes.Reasons,
+	)
 }
 
 func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.GroupConfig, user telego.User, profile domain.UserProfile, evalErr error) error {
@@ -173,6 +234,13 @@ func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.Group
 		Action:    action,
 		CreatedAt: time.Now().UTC(),
 	})
+	s.logger.InfoContext(ctx, "post_join processed",
+		"chat_id", chatID,
+		"user_id", user.ID,
+		"username", user.Username,
+		"verdict", string(reason),
+		"action", action,
+	)
 	return nil
 }
 

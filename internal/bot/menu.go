@@ -38,11 +38,24 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 		return nil
 	}
 	if !s.isGroupAdmin(ctx, chatID, query.From.ID, 0) {
+		s.logger.WarnContext(ctx, "unauthorized menu callback rejected",
+			"chat_id", chatID,
+			"user_id", query.From.ID,
+			"page", page,
+			"op", op,
+		)
 		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("仅群管理员可操作").WithShowAlert())
 		return nil
 	}
 
 	if page == "close" {
+		s.logger.DebugContext(ctx, "menu callback handled",
+			"chat_id", chatID,
+			"actor_id", query.From.ID,
+			"page", page,
+			"op", op,
+			"toast", "已关闭",
+		)
 		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("已关闭"))
 		if msg := query.Message.Message(); msg != nil {
 			_ = s.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
@@ -65,6 +78,22 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("保存失败").WithShowAlert())
 			return nil
 		}
+		s.logger.InfoContext(ctx, "group config updated via menu",
+			"chat_id", chatID,
+			"actor_id", query.From.ID,
+			"page", page,
+			"op", op,
+			"toast", toast,
+			"mode", string(cfg.Mode),
+		)
+	} else {
+		s.logger.DebugContext(ctx, "menu callback handled",
+			"chat_id", chatID,
+			"actor_id", query.From.ID,
+			"page", page,
+			"op", op,
+			"toast", toast,
+		)
 	}
 
 	msg := query.Message.Message()

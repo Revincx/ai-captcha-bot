@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -115,9 +116,12 @@ type Registry struct {
 }
 
 // NewRegistry constructs all configured providers from AIConfig.
-func NewRegistry(ctx context.Context, aiCfg config.AIConfig, httpClient *http.Client) (*Registry, error) {
+func NewRegistry(ctx context.Context, aiCfg config.AIConfig, httpClient *http.Client, logger *slog.Logger) (*Registry, error) {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: aiCfg.Timeout}
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 	r := &Registry{
 		defaultName: aiCfg.DefaultProvider,
@@ -127,6 +131,9 @@ func NewRegistry(ctx context.Context, aiCfg config.AIConfig, httpClient *http.Cl
 		p, err := newProvider(ctx, name, pCfg, httpClient, aiCfg.MaxRetries)
 		if err != nil {
 			return nil, fmt.Errorf("init provider %q: %w", name, err)
+		}
+		if setter, ok := p.(interface{ SetLogger(*slog.Logger) }); ok {
+			setter.SetLogger(logger.With("component", "provider", "provider", name, "provider_type", pCfg.Type))
 		}
 		r.providers[name] = p
 	}
@@ -186,7 +193,22 @@ func (r *Registry) Info(name string) (ProviderInfo, bool) {
 	}, true
 }
 
+func countRequestStats(req *DecisionRequest) (questionCount int, hasImage bool, imageBytes int) {
+	if req == nil {
+		return 0, false, 0
+	}
+	questionCount = len(req.Questions)
+	for _, p := range req.Input {
+		if p.Kind == KindImage {
+			hasImage = true
+			imageBytes += len(p.Data)
+		}
+	}
+	return questionCount, hasImage, imageBytes
+}
+
 // doJSONPostWithRetry sends a JSON POST request and retries transient 429/5xx/network failures.
+// Request headers are intentionally never logged so API keys and Bearer tokens cannot leak.
 func doJSONPostWithRetry(
 	ctx context.Context,
 	client *http.Client,
@@ -195,9 +217,13 @@ func doJSONPostWithRetry(
 	payload []byte,
 	setHeaders func(req *http.Request) error,
 	maxRetries int,
+	logger *slog.Logger,
 ) ([]byte, int64, error) {
 	if maxRetries < 0 {
 		maxRetries = 0
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	var lastErr error
@@ -231,6 +257,17 @@ func doJSONPostWithRetry(
 			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				return nil, time.Since(start).Milliseconds(), ctx.Err()
 			}
+			if attempt < maxRetries {
+				nextBackoff := time.Duration(1<<uint(attempt)) * 300 * time.Millisecond
+				logger.WarnContext(ctx, "ai decisions request retrying",
+					"endpoint", url,
+					"attempt", attempt+1,
+					"max_retries", maxRetries,
+					"backoff_ms", nextBackoff.Milliseconds(),
+					"status_code", 0,
+					"err", err,
+				)
+			}
 			continue
 		}
 
@@ -239,11 +276,31 @@ func doJSONPostWithRetry(
 		latencyMs := time.Since(start).Milliseconds()
 		if readErr != nil {
 			lastErr = readErr
+			if attempt < maxRetries {
+				nextBackoff := time.Duration(1<<uint(attempt)) * 300 * time.Millisecond
+				logger.WarnContext(ctx, "ai decisions request retrying",
+					"endpoint", url,
+					"attempt", attempt+1,
+					"max_retries", maxRetries,
+					"backoff_ms", nextBackoff.Milliseconds(),
+					"status_code", resp.StatusCode,
+					"err", readErr,
+				)
+			}
 			continue
 		}
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			return body, latencyMs, nil
+		}
+
+		if logger.Enabled(ctx, slog.LevelDebug) {
+			logger.DebugContext(ctx, "ai decisions error response",
+				"endpoint", url,
+				"status_code", resp.StatusCode,
+				"latency_ms", latencyMs,
+				"response_body", truncateString(string(body), 4096),
+			)
 		}
 
 		apiErr := &APIError{
@@ -255,6 +312,17 @@ func doJSONPostWithRetry(
 		lastErr = apiErr
 		if !apiErr.Retryable {
 			return nil, latencyMs, apiErr
+		}
+		if attempt < maxRetries {
+			nextBackoff := time.Duration(1<<uint(attempt)) * 300 * time.Millisecond
+			logger.WarnContext(ctx, "ai decisions request retrying",
+				"endpoint", url,
+				"attempt", attempt+1,
+				"max_retries", maxRetries,
+				"backoff_ms", nextBackoff.Milliseconds(),
+				"status_code", resp.StatusCode,
+				"err", apiErr,
+			)
 		}
 	}
 	return nil, 0, lastErr

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -81,6 +82,7 @@ func TestRecordPendingAndInvokeFallback(t *testing.T) {
 	svc := &Service{
 		store:    st,
 		fallback: fb,
+		logger:   slog.Default(),
 	}
 	err = svc.recordPendingAndInvokeFallback(context.Background(), FallbackRequest{
 		PendingID:  makePendingID(-1001, 55, domain.ModeJoinRequest),

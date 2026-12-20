@@ -91,9 +91,11 @@ func (c *DecisionCache) GetOrCompute(
 	computeFn func(ctx context.Context) (*domain.EvaluationResult, error),
 ) (*domain.EvaluationResult, error) {
 	key := c.BuildKey(params)
+	sk := shortKey(key)
 	now := c.nowFn()
 
 	if res, ok := c.getL1(key, now); ok {
+		c.logger.DebugContext(ctx, "decision cache hit", "tier", "L1", "chat_id", params.ChatID, "user_id", params.UserID, "key", sk)
 		res.FromCache = true
 		return &res, nil
 	}
@@ -106,11 +108,14 @@ func (c *DecisionCache) GetOrCompute(
 				expiresAt: entry.ExpiresAt,
 				createdAt: entry.CreatedAt,
 			})
+			c.logger.DebugContext(ctx, "decision cache hit", "tier", "L2", "chat_id", params.ChatID, "user_id", params.UserID, "key", sk)
 			res := entry.Result
 			res.FromCache = true
 			return &res, nil
 		}
 	}
+
+	c.logger.DebugContext(ctx, "decision cache miss", "chat_id", params.ChatID, "user_id", params.UserID, "key", sk, "key_mode", c.keyMode)
 
 	v, err, shared := c.sf.Do(key, func() (any, error) {
 		nowInner := c.nowFn()
@@ -143,9 +148,10 @@ func (c *DecisionCache) GetOrCompute(
 					ExpiresAt:   expires,
 					CreatedAt:   nowInner,
 				}); err != nil {
-					c.logger.Warn("persist decision cache failed", "err", err)
+					c.logger.WarnContext(ctx, "persist decision cache failed", "err", err)
 				}
 			}
+			c.logger.DebugContext(ctx, "decision cache stored", "chat_id", params.ChatID, "user_id", params.UserID, "key", sk, "ttl_sec", int(ttl.Seconds()))
 		}
 		return stored, nil
 	})
@@ -155,6 +161,7 @@ func (c *DecisionCache) GetOrCompute(
 	out := v.(domain.EvaluationResult)
 	if shared && !out.FromCache {
 		// Waiters deduplicated onto the in-flight call count as cache-saved hits.
+		c.logger.DebugContext(ctx, "decision cache singleflight deduplicated", "chat_id", params.ChatID, "user_id", params.UserID, "key", sk)
 		out.FromCache = true
 	}
 	return &out, nil
@@ -172,16 +179,18 @@ func (c *DecisionCache) InvalidateUser(ctx context.Context, chatID, userID int64
 	}
 	c.mu.Unlock()
 
+	removed := memRemoved
 	if c.repo != nil {
 		dbRemoved, err := c.repo.DeleteUser(ctx, chatID, userID)
 		if err != nil {
 			return memRemoved, err
 		}
-		if dbRemoved > memRemoved {
-			return dbRemoved, nil
+		if dbRemoved > removed {
+			removed = dbRemoved
 		}
 	}
-	return memRemoved, nil
+	c.logger.InfoContext(ctx, "decision cache invalidated", "scope", "user", "chat_id", chatID, "user_id", userID, "removed", removed)
+	return removed, nil
 }
 
 // InvalidateGroup removes all cached evaluations for a chat.
@@ -196,16 +205,18 @@ func (c *DecisionCache) InvalidateGroup(ctx context.Context, chatID int64) (int6
 	}
 	c.mu.Unlock()
 
+	removed := memRemoved
 	if c.repo != nil {
 		dbRemoved, err := c.repo.DeleteGroup(ctx, chatID)
 		if err != nil {
 			return memRemoved, err
 		}
-		if dbRemoved > memRemoved {
-			return dbRemoved, nil
+		if dbRemoved > removed {
+			removed = dbRemoved
 		}
 	}
-	return memRemoved, nil
+	c.logger.InfoContext(ctx, "decision cache invalidated", "scope", "group", "chat_id", chatID, "removed", removed)
+	return removed, nil
 }
 
 // GroupEntryCount returns the number of active cached entries for a group.
@@ -246,19 +257,35 @@ func (c *DecisionCache) StartCleaner(ctx context.Context, interval time.Duration
 
 func (c *DecisionCache) prune(ctx context.Context) {
 	now := c.nowFn()
+	var memRemoved int
 	c.mu.Lock()
 	for k, item := range c.mem {
 		if !item.expiresAt.After(now) {
 			delete(c.mem, k)
+			memRemoved++
 		}
 	}
 	c.mu.Unlock()
 
+	var dbRemoved int64
 	if c.repo != nil {
-		if _, err := c.repo.PruneExpired(ctx, now); err != nil {
-			c.logger.Warn("prune decision_cache failed", "err", err)
+		n, err := c.repo.PruneExpired(ctx, now)
+		if err != nil {
+			c.logger.WarnContext(ctx, "prune decision_cache failed", "err", err)
+		} else {
+			dbRemoved = n
 		}
 	}
+	if memRemoved > 0 || dbRemoved > 0 {
+		c.logger.DebugContext(ctx, "decision cache pruned expired", "mem_removed", memRemoved, "db_removed", dbRemoved)
+	}
+}
+
+func shortKey(key string) string {
+	if len(key) <= 12 {
+		return key
+	}
+	return key[:12]
 }
 
 func (c *DecisionCache) getL1(key string, now time.Time) (domain.EvaluationResult, bool) {

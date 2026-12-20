@@ -18,13 +18,29 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 
 	groupCfg, err := s.getGroupConfig(ctx, chatID)
 	if err != nil {
-		s.logger.Error("load group config failed", "chat_id", chatID, "err", err)
+		s.logger.ErrorContext(ctx, "load group config failed", "chat_id", chatID, "err", err)
 		return nil
 	}
 	// Strict mutual exclusion: only handle join requests when group mode is join_request.
 	if groupCfg.Mode != domain.ModeJoinRequest {
+		s.logger.DebugContext(ctx, "ignoring chat_join_request: group mode mismatch",
+			"chat_id", chatID,
+			"user_id", userID,
+			"group_mode", string(groupCfg.Mode),
+		)
 		return nil
 	}
+
+	s.logger.InfoContext(ctx, "received chat_join_request",
+		"chat_id", chatID,
+		"chat_title", req.Chat.Title,
+		"user_id", userID,
+		"username", req.From.Username,
+		"display_name", req.From.FirstName,
+		"user_chat_id", req.UserChatID,
+		"has_bio", req.Bio != "",
+		"has_invite_link", req.InviteLink != nil,
+	)
 
 	profile := s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
 	evalRes, evalErr := s.evaluator.Evaluate(ctx, groupCfg, profile, false)
@@ -38,7 +54,7 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		}); err != nil {
-			s.logger.Warn("approveChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
+			s.logger.WarnContext(ctx, "approveChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 			ChatID:        chatID,
@@ -53,12 +69,23 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			Result:        evalRes,
 			CreatedAt:     time.Now().UTC(),
 		})
+		s.logger.InfoContext(ctx, "join_request processed",
+			"chat_id", chatID,
+			"user_id", userID,
+			"username", req.From.Username,
+			"verdict", string(domain.VerdictApprove),
+			"action", "approve",
+			"composite_risk", evalRes.CompositeRisk,
+			"from_cache", evalRes.FromCache,
+			"provider", evalRes.ProviderName,
+			"reasons", evalRes.Reasons,
+		)
 	case domain.VerdictReject:
 		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		}); err != nil {
-			s.logger.Warn("declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
+			s.logger.WarnContext(ctx, "declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 			ChatID:        chatID,
@@ -73,6 +100,17 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			Result:        evalRes,
 			CreatedAt:     time.Now().UTC(),
 		})
+		s.logger.InfoContext(ctx, "join_request processed",
+			"chat_id", chatID,
+			"user_id", userID,
+			"username", req.From.Username,
+			"verdict", string(domain.VerdictReject),
+			"action", "decline",
+			"composite_risk", evalRes.CompositeRisk,
+			"from_cache", evalRes.FromCache,
+			"provider", evalRes.ProviderName,
+			"reasons", evalRes.Reasons,
+		)
 	case domain.VerdictBorderline:
 		s.handleJoinRequestBorderline(ctx, groupCfg, req, profile, evalRes)
 	}
@@ -130,6 +168,17 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 		Result:        evalRes,
 		CreatedAt:     time.Now().UTC(),
 	})
+	s.logger.InfoContext(ctx, "join_request processed",
+		"chat_id", chatID,
+		"user_id", userID,
+		"username", req.From.Username,
+		"verdict", string(domain.VerdictBorderline),
+		"action", action,
+		"composite_risk", evalRes.CompositeRisk,
+		"from_cache", evalRes.FromCache,
+		"provider", evalRes.ProviderName,
+		"reasons", evalRes.Reasons,
+	)
 }
 
 func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.GroupConfig, req telego.ChatJoinRequest, profile domain.UserProfile, evalErr error) error {
@@ -177,5 +226,12 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		Action:    action,
 		CreatedAt: time.Now().UTC(),
 	})
+	s.logger.InfoContext(ctx, "join_request processed",
+		"chat_id", chatID,
+		"user_id", userID,
+		"username", req.From.Username,
+		"verdict", string(reason),
+		"action", action,
+	)
 	return nil
 }

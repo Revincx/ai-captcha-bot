@@ -2,7 +2,9 @@ package evaluator
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"log/slog"
 	"math"
 	"time"
 
@@ -18,17 +20,22 @@ type Evaluator struct {
 	cache                 *cache.DecisionCache
 	allowProviderOverride bool
 	timeout               time.Duration
+	logger                *slog.Logger
 }
 
-func New(registry *provider.Registry, decisionCache *cache.DecisionCache, allowProviderOverride bool, timeout time.Duration) *Evaluator {
+func New(registry *provider.Registry, decisionCache *cache.DecisionCache, allowProviderOverride bool, timeout time.Duration, logger *slog.Logger) *Evaluator {
 	if timeout <= 0 {
 		timeout = 15 * time.Second
+	}
+	if logger == nil {
+		logger = slog.Default()
 	}
 	return &Evaluator{
 		registry:              registry,
 		cache:                 decisionCache,
 		allowProviderOverride: allowProviderOverride,
 		timeout:               timeout,
+		logger:                logger,
 	}
 }
 
@@ -57,6 +64,25 @@ func (e *Evaluator) Evaluate(
 	}
 
 	profileHash := profile.ProfileHash()
+	policyFP := groupCfg.PolicyFingerprint()
+	if e.logger.Enabled(ctx, slog.LevelDebug) {
+		profileJSON, _ := json.Marshal(profile)
+		e.logger.DebugContext(ctx, "starting user evaluation",
+			"chat_id", groupCfg.ChatID,
+			"user_id", profile.UserID,
+			"username", profile.Username,
+			"display_name", profile.DisplayName(),
+			"join_source", profile.JoinSource,
+			"provider", prov.Name(),
+			"model", prov.Model(),
+			"cache_enabled", groupCfg.CacheEnabled,
+			"bypass_cache", bypassCache,
+			"profile_hash", profileHash,
+			"policy_fingerprint", policyFP,
+			"profile_json", string(profileJSON),
+		)
+	}
+
 	compute := func(c context.Context) (*domain.EvaluationResult, error) {
 		callCtx, cancel := context.WithTimeout(c, e.timeout)
 		defer cancel()
@@ -79,7 +105,7 @@ func (e *Evaluator) Evaluate(
 			UserID:            profile.UserID,
 			ProviderName:      prov.Name(),
 			Model:             prov.Model(),
-			PolicyFingerprint: groupCfg.PolicyFingerprint(),
+			PolicyFingerprint: policyFP,
 			ProfileHash:       profileHash,
 		}
 		res, err = e.cache.GetOrCompute(ctx, params, ttl, compute)
@@ -93,7 +119,82 @@ func (e *Evaluator) Evaluate(
 	// Always recompute deterministic verdict against current group thresholds/weights.
 	evaluated := *res
 	ApplyPolicy(groupCfg, &evaluated)
+	e.logEvaluationResult(ctx, groupCfg, profile, &evaluated)
 	return &evaluated, nil
+}
+
+func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupConfig, profile domain.UserProfile, res *domain.EvaluationResult) {
+	attrs := []any{
+		"chat_id", cfg.ChatID,
+		"user_id", profile.UserID,
+		"username", profile.Username,
+		"join_source", profile.JoinSource,
+		"verdict", string(res.Verdict),
+		"composite_risk", round2(res.CompositeRisk),
+	}
+	if res.Spam.Enabled {
+		attrs = append(attrs, "spam_score", round2(res.Spam.Score))
+	}
+	if res.CrawlingBot.Enabled {
+		attrs = append(attrs, "bot_score", round2(res.CrawlingBot.Score))
+	}
+	if res.LanguageMatch.Enabled {
+		attrs = append(attrs, "lang_match", round2(res.LanguageMatch.Score))
+	}
+	if res.DetectedLanguage != "" {
+		attrs = append(attrs, "detected_lang", res.DetectedLanguage)
+	}
+	if res.ProfileAuthenticity.Enabled {
+		attrs = append(attrs, "auth_score", round2(res.ProfileAuthenticity.Score))
+	}
+	if res.AvatarRisk != nil && res.AvatarRisk.Enabled {
+		attrs = append(attrs, "avatar_risk", round2(res.AvatarRisk.Score))
+	}
+	attrs = append(attrs,
+		"overall_risk", res.OverallRiskChoice,
+		"reasons", res.Reasons,
+		"from_cache", res.FromCache,
+		"provider", res.ProviderName,
+		"model", res.Model,
+		"latency_ms", res.LatencyMs,
+		"input_tokens", res.InputTokens,
+	)
+	e.logger.InfoContext(ctx, "user evaluation completed", attrs...)
+
+	if e.logger.Enabled(ctx, slog.LevelDebug) {
+		scoresJSON, _ := json.Marshal(res)
+		thresholds := struct {
+			SpamReject        float64 `json:"spam_reject"`
+			CrawlingBotReject float64 `json:"crawling_bot_reject"`
+			LanguageMismatch  float64 `json:"language_mismatch"`
+			CompositeReject   float64 `json:"composite_reject"`
+			Borderline        float64 `json:"borderline"`
+			WeightSpam        float64 `json:"weight_spam"`
+			WeightCrawlingBot float64 `json:"weight_crawling_bot"`
+			WeightLanguage    float64 `json:"weight_language"`
+			WeightAuth        float64 `json:"weight_authenticity"`
+		}{
+			SpamReject:        cfg.SpamRejectThreshold,
+			CrawlingBotReject: cfg.CrawlingBotRejectThreshold,
+			LanguageMismatch:  cfg.LanguageMismatchThreshold,
+			CompositeReject:   cfg.CompositeRejectThreshold,
+			Borderline:        cfg.BorderlineThreshold,
+			WeightSpam:        cfg.WeightSpam,
+			WeightCrawlingBot: cfg.WeightCrawlingBot,
+			WeightLanguage:    cfg.WeightLanguage,
+			WeightAuth:        cfg.WeightAuthenticity,
+		}
+		thresholdsJSON, _ := json.Marshal(thresholds)
+		e.logger.DebugContext(ctx, "user evaluation detailed scores",
+			"chat_id", cfg.ChatID,
+			"user_id", profile.UserID,
+			"join_source", profile.JoinSource,
+			"verdict", string(res.Verdict),
+			"from_cache", res.FromCache,
+			"scores_json", string(scoresJSON),
+			"thresholds_json", string(thresholdsJSON),
+		)
+	}
 }
 
 func mapAnswersToResult(

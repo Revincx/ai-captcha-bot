@@ -48,6 +48,12 @@ func (s *Service) isGroupAdmin(ctx context.Context, chatID, userID, senderChatID
 	}
 	status := member.MemberStatus()
 	isAdmin := status == telego.MemberStatusCreator || status == telego.MemberStatusAdministrator
+	s.logger.DebugContext(ctx, "admin status resolved",
+		"chat_id", chatID,
+		"user_id", userID,
+		"status", status,
+		"is_admin", isAdmin,
+	)
 
 	s.adminCacheMu.Lock()
 	s.adminCache[key] = adminCacheEntry{isAdmin: isAdmin, expiresAt: now.Add(adminCacheTTL)}

@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -50,6 +51,10 @@ type googleUsage struct {
 }
 
 func encodeGoogleRequest(model string, req *DecisionRequest) ([]byte, error) {
+	return encodeGoogleRequestWithOptions(model, req, false)
+}
+
+func encodeGoogleRequestWithOptions(model string, req *DecisionRequest, redactImages bool) ([]byte, error) {
 	if model == "" {
 		model = req.Model
 	}
@@ -77,10 +82,14 @@ func encodeGoogleRequest(model string, req *DecisionRequest) ([]byte, error) {
 				if mime == "" {
 					mime = "image/jpeg"
 				}
+				data := base64.StdEncoding.EncodeToString(p.Data)
+				if redactImages {
+					data = fmt.Sprintf("<omitted %s %d bytes>", mime, len(p.Data))
+				}
 				parts = append(parts, googleInputPart{
 					Type:     "image",
 					MIMEType: mime,
-					Data:     base64.StdEncoding.EncodeToString(p.Data),
+					Data:     data,
 				})
 			default:
 				return nil, fmt.Errorf("unsupported input kind %q", p.Kind)
@@ -107,11 +116,25 @@ func encodeGoogleRequest(model string, req *DecisionRequest) ([]byte, error) {
 		questions[key] = gq
 	}
 
-	return json.Marshal(googleDecisionRequest{
+	payload := googleDecisionRequest{
 		Model:     model,
 		Input:     input,
 		Questions: questions,
-	})
+	}
+	if redactImages {
+		return marshalJSONNoEscape(payload)
+	}
+	return json.Marshal(payload)
+}
+
+func marshalJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 func decodeGoogleResponse(body []byte, fallbackModel string, latencyMs int64) (*DecisionResponse, error) {

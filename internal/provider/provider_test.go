@@ -1,10 +1,12 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -287,5 +289,108 @@ func TestProvider_NoRetryOn400(t *testing.T) {
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected no retry on HTTP 400, got %d calls", calls.Load())
+	}
+}
+
+func TestProvider_DebugAndInfoLoggingRedactsSecretsAndImages(t *testing.T) {
+	imgBytes := []byte("super-secret-raw-image-payload")
+	imgB64 := base64.StdEncoding.EncodeToString(imgBytes)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "gemini-decision-2",
+			"answers": {
+				"spam_score": {"type": "score", "score": 1.5, "confidence": 0.88, "probabilities": {"1": 0.5, "2": 0.5}}
+			},
+			"usage": {"total_input_tokens": 111, "total_output_tokens": 0, "total_tokens": 111}
+		}`))
+	}))
+	defer srv.Close()
+
+	req := &DecisionRequest{
+		Input: []InputPart{
+			{Kind: KindText, Text: "prompt-profile-sentinel"},
+			{Kind: KindImage, MIMEType: "image/jpeg", Data: imgBytes},
+		},
+		Questions: map[string]QuestionSpec{
+			"spam_score": testQuestions()["spam_score"],
+		},
+	}
+
+	cases := []struct {
+		name      string
+		aiCfg     config.AIConfig
+		secret    string
+		wantOmit  string
+	}{
+		{
+			name: "aistudio",
+			aiCfg: config.AIConfig{
+				DefaultProvider: "studio",
+				Providers: map[string]config.ProviderConfig{
+					"studio": {Type: config.ProviderAIStudio, APIKey: "studio-top-secret-key", BaseURL: srv.URL},
+				},
+			},
+			secret:   "studio-top-secret-key",
+			wantOmit: "<omitted image/jpeg 30 bytes>",
+		},
+		{
+			name: "gcp_agent_platform",
+			aiCfg: config.AIConfig{
+				DefaultProvider: "gcp",
+				Providers: map[string]config.ProviderConfig{
+					"gcp": {Type: config.ProviderGCPAgentPlatform, ProjectID: "proj-1", AccessToken: "gcp-bearer-top-secret", BaseURL: srv.URL},
+				},
+			},
+			secret:   "gcp-bearer-top-secret",
+			wantOmit: "<omitted image/jpeg 30 bytes>",
+		},
+		{
+			name: "openrouter",
+			aiCfg: config.AIConfig{
+				DefaultProvider: "or",
+				Providers: map[string]config.ProviderConfig{
+					"or": {Type: config.ProviderOpenRouter, APIKey: "or-top-secret-key", BaseURL: srv.URL},
+				},
+			},
+			secret:   "or-top-secret-key",
+			wantOmit: "<omitted image/jpeg 30 bytes>",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			reg, err := NewRegistry(context.Background(), tc.aiCfg, srv.Client(), logger)
+			if err != nil {
+				t.Fatalf("NewRegistry: %v", err)
+			}
+			if _, err := reg.Default().Decide(context.Background(), req); err != nil {
+				t.Fatalf("Decide: %v", err)
+			}
+			logs := buf.String()
+			for _, must := range []string{
+				"ai decisions request",
+				"request_json=",
+				"prompt-profile-sentinel",
+				"Rate spam risk.",
+				tc.wantOmit,
+				"ai decisions response",
+				"response_json=",
+				"ai decisions call completed",
+			} {
+				if !strings.Contains(logs, must) {
+					t.Fatalf("expected logs to contain %q, got:\n%s", must, logs)
+				}
+			}
+			if strings.Contains(logs, tc.secret) {
+				t.Fatalf("secret leaked into logs:\n%s", logs)
+			}
+			if strings.Contains(logs, imgB64) {
+				t.Fatalf("raw base64 image leaked into logs:\n%s", logs)
+			}
+		})
 	}
 }

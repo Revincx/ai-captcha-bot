@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -32,6 +33,20 @@ func main() {
 	logger := newLogger(cfg.Log)
 	slog.SetDefault(logger)
 
+	logger.Info("starting ai-captcha-bot",
+		"config_path", *configPath,
+		"log_level", cfg.Log.Level,
+		"log_format", cfg.Log.Format,
+		"telegram_mode", cfg.Telegram.Mode,
+		"sqlite_path", cfg.Storage.SQLitePath,
+		"cache_key_mode", cfg.Cache.KeyMode,
+		"cache_default_ttl", cfg.Cache.DefaultTTL.String(),
+		"default_provider", cfg.AI.DefaultProvider,
+		"allow_group_provider_override", cfg.AI.AllowGroupProviderOverride,
+		"ai_timeout", cfg.AI.Timeout.String(),
+		"ai_max_retries", cfg.AI.MaxRetries,
+	)
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -40,6 +55,7 @@ func main() {
 		logger.Error("init sqlite store failed", "path", cfg.Storage.SQLitePath, "err", err)
 		os.Exit(1)
 	}
+	logger.Info("sqlite store initialized", "path", cfg.Storage.SQLitePath)
 	defer func() {
 		if closeErr := st.Close(); closeErr != nil {
 			logger.Warn("close sqlite store error", "err", closeErr)
@@ -48,15 +64,26 @@ func main() {
 
 	decCache := cache.NewDecisionCache(st.Cache, cfg.Cache.KeyMode, cfg.Cache.MemoryMaxEntries, logger)
 	decCache.StartCleaner(ctx, cfg.Cache.CleanupInterval)
+	logger.Info("decision cache initialized",
+		"key_mode", cfg.Cache.KeyMode,
+		"max_entries", cfg.Cache.MemoryMaxEntries,
+		"cleanup_interval", cfg.Cache.CleanupInterval.String(),
+	)
 
-	registry, err := provider.NewRegistry(ctx, cfg.AI, nil)
+	registry, err := provider.NewRegistry(ctx, cfg.AI, nil, logger)
 	if err != nil {
 		logger.Error("init AI provider registry failed", "err", err)
 		os.Exit(1)
 	}
-	logger.Info("AI providers initialized", "default", registry.DefaultName(), "providers", registry.Names())
+	summaries := make([]string, 0, len(registry.Names()))
+	for _, name := range registry.Names() {
+		if info, ok := registry.Info(name); ok {
+			summaries = append(summaries, fmt.Sprintf("%s(%s/%s)", info.Name, info.Type, info.Model))
+		}
+	}
+	logger.Info("AI providers initialized", "default", registry.DefaultName(), "providers", summaries)
 
-	eval := evaluator.New(registry, decCache, cfg.AI.AllowGroupProviderOverride, cfg.AI.Timeout)
+	eval := evaluator.New(registry, decCache, cfg.AI.AllowGroupProviderOverride, cfg.AI.Timeout, logger)
 
 	tgBot, err := telego.NewBot(cfg.Telegram.Token)
 	if err != nil {

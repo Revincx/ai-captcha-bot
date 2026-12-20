@@ -24,6 +24,7 @@ func (s *Service) collectUserProfile(
 	joinSource string,
 	fetchAvatar bool,
 ) domain.UserProfile {
+	start := time.Now()
 	profile := domain.UserProfile{
 		UserID:                user.ID,
 		IsBot:                 user.IsBot,
@@ -120,11 +121,32 @@ func (s *Service) collectUserProfile(
 		chosen := selectAvatarSize(photos.Photos[0])
 		img, dlErr := s.downloadAvatar(ctx, chosen)
 		if dlErr != nil {
-			s.logger.Debug("downloadAvatar failed", "user_id", user.ID, "err", dlErr)
+			s.logger.DebugContext(ctx, "downloadAvatar failed", "user_id", user.ID, "err", dlErr)
 		} else {
 			profile.Avatar = img
 		}
 	}
+	avatarBytes := 0
+	if profile.Avatar != nil {
+		avatarBytes = len(profile.Avatar.Bytes)
+	}
+	s.logger.DebugContext(ctx, "user profile collected",
+		"chat_id", chatID,
+		"user_id", user.ID,
+		"username", profile.Username,
+		"display_name", profile.DisplayName(),
+		"join_source", joinSource,
+		"has_bio", profile.Bio != "",
+		"bio_len", len([]rune(profile.Bio)),
+		"profile_photo_count", profile.ProfilePhotoCount,
+		"has_avatar", profile.Avatar != nil,
+		"avatar_bytes", avatarBytes,
+		"has_personal_chat", profile.PersonalChat != nil,
+		"has_business_intro", profile.BusinessIntro != nil,
+		"is_premium", profile.IsPremium,
+		"language_code", profile.LanguageCode,
+		"elapsed_ms", time.Since(start).Milliseconds(),
+	)
 	return profile
 }
 
@@ -165,6 +187,7 @@ func selectAvatarSize(sizes []telego.PhotoSize) telego.PhotoSize {
 }
 
 func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*domain.AvatarImage, error) {
+	start := time.Now()
 	file, err := s.bot.GetFile(ctx, &telego.GetFileParams{FileID: size.FileID})
 	if err != nil {
 		return nil, err
@@ -204,6 +227,14 @@ func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*d
 		return nil, fmt.Errorf("downloaded avatar is empty")
 	}
 	mimeType := http.DetectContentType(data)
+	s.logger.DebugContext(ctx, "avatar downloaded",
+		"file_unique_id", size.FileUniqueID,
+		"width", size.Width,
+		"height", size.Height,
+		"mime_type", mimeType,
+		"bytes", len(data),
+		"elapsed_ms", time.Since(start).Milliseconds(),
+	)
 	return &domain.AvatarImage{
 		FileID:       size.FileID,
 		FileUniqueID: size.FileUniqueID,

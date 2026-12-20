@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -19,6 +20,7 @@ type AIStudioProvider struct {
 	apiKey     string
 	httpClient *http.Client
 	maxRetries int
+	logger     *slog.Logger
 }
 
 func NewAIStudioProvider(name string, cfg config.ProviderConfig, client *http.Client, maxRetries int) (*AIStudioProvider, error) {
@@ -43,7 +45,14 @@ func NewAIStudioProvider(name string, cfg config.ProviderConfig, client *http.Cl
 		apiKey:     cfg.APIKey,
 		httpClient: client,
 		maxRetries: maxRetries,
+		logger:     slog.Default(),
 	}, nil
+}
+
+func (p *AIStudioProvider) SetLogger(l *slog.Logger) {
+	if l != nil {
+		p.logger = l
+	}
 }
 
 func (p *AIStudioProvider) Name() string  { return p.name }
@@ -59,6 +68,19 @@ func (p *AIStudioProvider) Decide(ctx context.Context, req *DecisionRequest) (*D
 	if err != nil {
 		return nil, err
 	}
+	qCount, hasImg, imgBytes := countRequestStats(req)
+	if p.logger.Enabled(ctx, slog.LevelDebug) {
+		if debugPayload, dErr := encodeGoogleRequestWithOptions(model, req, true); dErr == nil {
+			p.logger.DebugContext(ctx, "ai decisions request",
+				"model", model,
+				"endpoint", p.endpoint,
+				"question_count", qCount,
+				"has_image", hasImg,
+				"image_bytes", imgBytes,
+				"request_json", string(debugPayload),
+			)
+		}
+	}
 	body, latencyMs, err := doJSONPostWithRetry(
 		ctx,
 		p.httpClient,
@@ -70,9 +92,33 @@ func (p *AIStudioProvider) Decide(ctx context.Context, req *DecisionRequest) (*D
 			return nil
 		},
 		p.maxRetries,
+		p.logger,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return decodeGoogleResponse(body, model, latencyMs)
+	resp, err := decodeGoogleResponse(body, model, latencyMs)
+	if err != nil {
+		return nil, err
+	}
+	if p.logger.Enabled(ctx, slog.LevelDebug) {
+		p.logger.DebugContext(ctx, "ai decisions response",
+			"model", resp.Model,
+			"endpoint", p.endpoint,
+			"latency_ms", resp.LatencyMs,
+			"input_tokens", resp.Usage.InputTokens,
+			"output_tokens", resp.Usage.OutputTokens,
+			"total_tokens", resp.Usage.TotalTokens,
+			"response_json", string(body),
+		)
+	}
+	p.logger.InfoContext(ctx, "ai decisions call completed",
+		"model", resp.Model,
+		"latency_ms", resp.LatencyMs,
+		"input_tokens", resp.Usage.InputTokens,
+		"output_tokens", resp.Usage.OutputTokens,
+		"question_count", qCount,
+		"has_image", hasImg,
+	)
+	return resp, nil
 }

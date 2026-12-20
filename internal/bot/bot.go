@@ -151,6 +151,7 @@ func (s *Service) Run(ctx context.Context) error {
 			_ = srv.Shutdown(shutdownCtx)
 		}()
 		go func() {
+			s.logger.Info("webhook http server starting", "addr", s.cfg.Telegram.ListenAddr)
 			if serveErr := srv.ListenAndServe(); serveErr != nil && serveErr != http.ErrServerClosed {
 				s.logger.Error("webhook http server failed", "err", serveErr)
 			}
@@ -174,6 +175,7 @@ func (s *Service) Run(ctx context.Context) error {
 
 	select {
 	case <-ctx.Done():
+		s.logger.Info("shutdown signal received, stopping bot handler")
 		stopCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := bh.StopWithContext(stopCtx); err != nil {
@@ -188,6 +190,7 @@ func (s *Service) Run(ctx context.Context) error {
 func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleChatJoinRequest(s.handleChatJoinRequest)
 	bh.HandleChatMember(s.handleChatMember)
+	bh.HandleMyChatMember(s.handleMyChatMember)
 
 	bh.HandleMessage(s.handleStartCommand, th.CommandEqual("start"))
 	bh.HandleMessage(s.handleHelpCommand, th.CommandEqual("help"))
@@ -215,7 +218,30 @@ func (s *Service) registerCommands(ctx context.Context) {
 	}
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: cmds}); err != nil {
 		s.logger.Warn("setMyCommands failed", "err", err)
+	} else {
+		s.logger.Info("bot commands registered", "count", len(cmds))
 	}
+}
+
+func (s *Service) handleMyChatMember(ctx *th.Context, update telego.ChatMemberUpdated) error {
+	oldStatus := ""
+	if update.OldChatMember != nil {
+		oldStatus = update.OldChatMember.MemberStatus()
+	}
+	newStatus := ""
+	if update.NewChatMember != nil {
+		newStatus = update.NewChatMember.MemberStatus()
+	}
+	s.logger.InfoContext(ctx, "bot chat membership changed",
+		"chat_id", update.Chat.ID,
+		"chat_title", update.Chat.Title,
+		"chat_type", update.Chat.Type,
+		"actor_id", update.From.ID,
+		"actor_username", update.From.Username,
+		"old_status", oldStatus,
+		"new_status", newStatus,
+	)
+	return nil
 }
 
 func (s *Service) getGroupConfig(ctx context.Context, chatID int64) (domain.GroupConfig, error) {
@@ -304,6 +330,15 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		Result:    pending.Result,
 		CreatedAt: time.Now().UTC(),
 	})
+	s.logger.InfoContext(ctx, "pending verification resolved",
+		"chat_id", chatID,
+		"user_id", userID,
+		"pending_id", pending.ID,
+		"mode", string(pending.Mode),
+		"approve", approve,
+		"action", action,
+		"external_ref", externalRef,
+	)
 	return nil
 }
 
@@ -320,13 +355,26 @@ func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req Fallba
 	}
 	outcome, fbErr := s.fallback.Handle(ctx, req)
 	if fbErr != nil {
-		s.logger.Warn("fallback handler failed; keeping pending", "chat_id", req.ChatID, "user_id", req.UserID, "reason", req.Reason, "err", fbErr)
+		s.logger.WarnContext(ctx, "fallback handler failed; keeping pending", "chat_id", req.ChatID, "user_id", req.UserID, "reason", req.Reason, "err", fbErr)
 	} else {
 		pending.MessageID = outcome.MessageID
 		pending.ExternalRef = outcome.ExternalRef
 		pending.ExpiresAt = outcome.ExpiresAt
 	}
-	return s.store.Pending.Upsert(ctx, pending)
+	err := s.store.Pending.Upsert(ctx, pending)
+	if err == nil {
+		s.logger.InfoContext(ctx, "verification held pending",
+			"chat_id", req.ChatID,
+			"user_id", req.UserID,
+			"user_chat_id", req.UserChatID,
+			"pending_id", req.PendingID,
+			"mode", string(req.Mode),
+			"reason", string(req.Reason),
+			"fallback_handled", outcome.Handled,
+			"external_ref", pending.ExternalRef,
+		)
+	}
+	return err
 }
 
 func makePendingID(chatID, userID int64, mode domain.VerificationMode) string {

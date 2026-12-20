@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -25,6 +26,7 @@ type OpenRouterProvider struct {
 	appTitle    string
 	httpClient  *http.Client
 	maxRetries  int
+	logger      *slog.Logger
 }
 
 func NewOpenRouterProvider(name string, cfg config.ProviderConfig, client *http.Client, maxRetries int) (*OpenRouterProvider, error) {
@@ -51,7 +53,14 @@ func NewOpenRouterProvider(name string, cfg config.ProviderConfig, client *http.
 		appTitle:    strings.TrimSpace(cfg.AppTitle),
 		httpClient:  client,
 		maxRetries:  maxRetries,
+		logger:      slog.Default(),
 	}, nil
+}
+
+func (p *OpenRouterProvider) SetLogger(l *slog.Logger) {
+	if l != nil {
+		p.logger = l
+	}
 }
 
 func (p *OpenRouterProvider) Name() string  { return p.name }
@@ -151,6 +160,19 @@ func (p *OpenRouterProvider) Decide(ctx context.Context, req *DecisionRequest) (
 	if err != nil {
 		return nil, err
 	}
+	qCount, hasImg, imgBytes := countRequestStats(req)
+	if p.logger.Enabled(ctx, slog.LevelDebug) {
+		if debugPayload, dErr := encodeOpenRouterRequestWithOptions(model, req, true); dErr == nil {
+			p.logger.DebugContext(ctx, "ai decisions request",
+				"model", model,
+				"endpoint", p.endpoint,
+				"question_count", qCount,
+				"has_image", hasImg,
+				"image_bytes", imgBytes,
+				"request_json", string(debugPayload),
+			)
+		}
+	}
 	body, latencyMs, err := doJSONPostWithRetry(
 		ctx,
 		p.httpClient,
@@ -168,14 +190,42 @@ func (p *OpenRouterProvider) Decide(ctx context.Context, req *DecisionRequest) (
 			return nil
 		},
 		p.maxRetries,
+		p.logger,
 	)
 	if err != nil {
 		return nil, err
 	}
-	return decodeOpenRouterResponse(body, model, latencyMs)
+	resp, err := decodeOpenRouterResponse(body, model, latencyMs)
+	if err != nil {
+		return nil, err
+	}
+	if p.logger.Enabled(ctx, slog.LevelDebug) {
+		p.logger.DebugContext(ctx, "ai decisions response",
+			"model", resp.Model,
+			"endpoint", p.endpoint,
+			"latency_ms", resp.LatencyMs,
+			"input_tokens", resp.Usage.InputTokens,
+			"output_tokens", resp.Usage.OutputTokens,
+			"total_tokens", resp.Usage.TotalTokens,
+			"response_json", string(body),
+		)
+	}
+	p.logger.InfoContext(ctx, "ai decisions call completed",
+		"model", resp.Model,
+		"latency_ms", resp.LatencyMs,
+		"input_tokens", resp.Usage.InputTokens,
+		"output_tokens", resp.Usage.OutputTokens,
+		"question_count", qCount,
+		"has_image", hasImg,
+	)
+	return resp, nil
 }
 
 func encodeOpenRouterRequest(model string, req *DecisionRequest) ([]byte, error) {
+	return encodeOpenRouterRequestWithOptions(model, req, false)
+}
+
+func encodeOpenRouterRequestWithOptions(model string, req *DecisionRequest, redactImages bool) ([]byte, error) {
 	if len(req.Input) == 0 {
 		return nil, fmt.Errorf("decision request input cannot be empty")
 	}
@@ -200,7 +250,11 @@ func encodeOpenRouterRequest(model string, req *DecisionRequest) ([]byte, error)
 				}
 				var img openRouterImagePart
 				img.Type = "image_url"
-				img.ImageURL.URL = fmt.Sprintf("data:%s;base64,%s", mime, base64.StdEncoding.EncodeToString(part.Data))
+				if redactImages {
+					img.ImageURL.URL = fmt.Sprintf("<omitted %s %d bytes>", mime, len(part.Data))
+				} else {
+					img.ImageURL.URL = fmt.Sprintf("data:%s;base64,%s", mime, base64.StdEncoding.EncodeToString(part.Data))
+				}
 				items = append(items, img)
 			default:
 				return nil, fmt.Errorf("unsupported input kind %q", part.Kind)
@@ -227,11 +281,15 @@ func encodeOpenRouterRequest(model string, req *DecisionRequest) ([]byte, error)
 		questions[key] = oq
 	}
 
-	return json.Marshal(openRouterDecisionRequest{
+	payload := openRouterDecisionRequest{
 		Model:     model,
 		State:     state,
 		Questions: questions,
-	})
+	}
+	if redactImages {
+		return marshalJSONNoEscape(payload)
+	}
+	return json.Marshal(payload)
 }
 
 func decodeOpenRouterResponse(body []byte, fallbackModel string, latencyMs int64) (*DecisionResponse, error) {

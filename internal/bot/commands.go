@@ -31,6 +31,7 @@ func (s *Service) handleStartCommand(ctx *th.Context, msg telego.Message) error 
 			}
 			text, kb := s.renderMenuPage(ctx, cfg, "home", false)
 			_, _ = s.bot.SendMessage(ctx, tu.Message(tu.ID(msg.Chat.ID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb))
+			s.logger.InfoContext(ctx, "admin opened private settings via deep link", "chat_id", targetID, "actor_id", msg.From.ID)
 			return nil
 		}
 	}
@@ -75,6 +76,7 @@ func (s *Service) handleSettingsCommand(ctx *th.Context, msg telego.Message) err
 	isGroup := msg.Chat.Type != telego.ChatTypePrivate
 	text, kb := s.renderMenuPage(ctx, cfg, "home", isGroup)
 	_, _ = s.bot.SendMessage(ctx, tu.Message(tu.ID(msg.Chat.ID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb))
+	s.logger.InfoContext(ctx, "admin opened settings menu", "chat_id", msg.Chat.ID, "actor_id", msgActorID(msg))
 	return nil
 }
 
@@ -108,14 +110,23 @@ func (s *Service) handleModeCommand(ctx *th.Context, msg telego.Message) error {
 		s.replyHTML(ctx, msg, "无效模式，请使用: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。")
 		return nil
 	}
+	oldMode := cfg.Mode
 	cfg, err = s.store.Groups.SetMode(ctx, cfg, target)
 	if err != nil {
 		s.replyHTML(ctx, msg, "切换模式失败。")
 		return nil
 	}
+	warnings := s.checkBotPermissions(ctx, msg.Chat.ID, cfg.Mode)
+	s.logger.InfoContext(ctx, "group mode changed via command",
+		"chat_id", msg.Chat.ID,
+		"actor_id", msgActorID(msg),
+		"old_mode", string(oldMode),
+		"new_mode", string(cfg.Mode),
+		"perm_warnings", len(warnings),
+	)
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "✅ 已切换本群验证模式为: <b>%s</b>\n", formatModeShort(cfg.Mode))
-	if warnings := s.checkBotPermissions(ctx, msg.Chat.ID, cfg.Mode); len(warnings) > 0 {
+	if len(warnings) > 0 {
 		sb.WriteString("\n<b>⚠️ 权限提醒</b>\n")
 		for _, w := range warnings {
 			fmt.Fprintf(&sb, "- %s\n", html.EscapeString(w))
@@ -143,6 +154,7 @@ func (s *Service) handleStatusCommand(ctx *th.Context, msg telego.Message) error
 	stats, _ := s.store.Audit.StatsSince(ctx, msg.Chat.ID, time.Now().UTC().Add(-24*time.Hour))
 	warnings := s.checkBotPermissions(ctx, msg.Chat.ID, cfg.Mode)
 
+	s.logger.InfoContext(ctx, "admin checked group status", "chat_id", msg.Chat.ID, "actor_id", msgActorID(msg))
 	s.replyHTML(ctx, msg, FormatStatusReport(cfg, prov.Name(), prov.Model(), cacheCount, pendingCount, stats, warnings))
 	return nil
 }
@@ -187,9 +199,23 @@ func (s *Service) handleCheckCommand(ctx *th.Context, msg telego.Message) error 
 	profile := s.collectUserProfile(ctx, msg.Chat.ID, targetUser, nil, "manual_check", cfg.EnableAvatarImage)
 	res, err := s.evaluator.Evaluate(ctx, cfg, profile, false)
 	if err != nil {
+		s.logger.WarnContext(ctx, "manual user check failed",
+			"chat_id", msg.Chat.ID,
+			"actor_id", msgActorID(msg),
+			"target_user_id", targetUser.ID,
+			"err", err,
+		)
 		s.replyHTML(ctx, msg, fmt.Sprintf("⚠️ 评估失败: <code>%s</code>", html.EscapeString(err.Error())))
 		return nil
 	}
+	s.logger.InfoContext(ctx, "admin ran manual user check",
+		"chat_id", msg.Chat.ID,
+		"actor_id", msgActorID(msg),
+		"target_user_id", targetUser.ID,
+		"verdict", string(res.Verdict),
+		"composite_risk", res.CompositeRisk,
+		"from_cache", res.FromCache,
+	)
 	s.replyHTML(ctx, msg, FormatEvaluationReport(profile, res))
 	return nil
 }
@@ -231,6 +257,12 @@ func (s *Service) handleCacheCommand(ctx *th.Context, msg telego.Message) error 
 				s.replyHTML(ctx, msg, "清理缓存失败。")
 				return nil
 			}
+			s.logger.InfoContext(ctx, "admin cleared cache",
+				"chat_id", msg.Chat.ID,
+				"actor_id", msgActorID(msg),
+				"target_user_id", uid,
+				"removed", n,
+			)
 			s.replyHTML(ctx, msg, fmt.Sprintf("✅ 已清理用户 <code>%d</code> 的缓存 (%d 条)。", uid, n))
 			return nil
 		}
@@ -239,6 +271,12 @@ func (s *Service) handleCacheCommand(ctx *th.Context, msg telego.Message) error 
 			s.replyHTML(ctx, msg, "清理缓存失败。")
 			return nil
 		}
+		s.logger.InfoContext(ctx, "admin cleared cache",
+			"chat_id", msg.Chat.ID,
+			"actor_id", msgActorID(msg),
+			"target_user_id", 0,
+			"removed", n,
+		)
 		s.replyHTML(ctx, msg, fmt.Sprintf("✅ 已清空本群缓存 (%d 条)。", n))
 		return nil
 	}
@@ -277,6 +315,11 @@ func (s *Service) handleSetLangCommand(ctx *th.Context, msg telego.Message) erro
 		s.replyHTML(ctx, msg, "保存语言设置失败。")
 		return nil
 	}
+	s.logger.InfoContext(ctx, "group allowed languages updated",
+		"chat_id", msg.Chat.ID,
+		"actor_id", msgActorID(msg),
+		"allowed_languages", cfg.AllowedLanguages,
+	)
 	s.replyHTML(ctx, msg, fmt.Sprintf("✅ 允许语言已更新为: %s", formatLangs(cfg.AllowedLanguages)))
 	return nil
 }
@@ -313,6 +356,11 @@ func (s *Service) handleSetPromptCommand(ctx *th.Context, msg telego.Message) er
 		s.replyHTML(ctx, msg, "保存规则失败。")
 		return nil
 	}
+	s.logger.InfoContext(ctx, "group custom rules updated",
+		"chat_id", msg.Chat.ID,
+		"actor_id", msgActorID(msg),
+		"rules_len", len([]rune(cfg.CustomRules)),
+	)
 	if cfg.CustomRules == "" {
 		s.replyHTML(ctx, msg, "✅ 已清除本群自定义规则。")
 	} else {
@@ -335,10 +383,22 @@ func (s *Service) requireGroupAdmin(ctx context.Context, msg telego.Message) boo
 		senderChatID = msg.SenderChat.ID
 	}
 	if !s.isGroupAdmin(ctx, msg.Chat.ID, userID, senderChatID) {
+		s.logger.WarnContext(ctx, "unauthorized admin command rejected",
+			"chat_id", msg.Chat.ID,
+			"user_id", userID,
+			"text", msg.Text,
+		)
 		s.replyHTML(ctx, msg, "⛔ 仅群管理员可使用此命令。")
 		return false
 	}
 	return true
+}
+
+func msgActorID(msg telego.Message) int64 {
+	if msg.From != nil {
+		return msg.From.ID
+	}
+	return 0
 }
 
 func (s *Service) replyHTML(ctx context.Context, msg telego.Message, text string) {

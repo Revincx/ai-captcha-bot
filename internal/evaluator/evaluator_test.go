@@ -1,7 +1,12 @@
 package evaluator
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -196,5 +201,97 @@ func TestNormalizeAndCacheReevaluation(t *testing.T) {
 	}
 	if res.DetectedLanguage != "en" {
 		t.Fatalf("expected en, got %q", res.DetectedLanguage)
+	}
+}
+
+func TestEvaluator_DebugAndInfoLogging(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "gemini-decision-2",
+			"answers": {
+				"spam_score": {"type": "score", "score": 3.0, "confidence": 0.92, "probabilities": {"3": 0.85, "4": 0.15}},
+				"crawling_bot_score": {"type": "score", "score": 0.4, "confidence": 0.88},
+				"detected_language": {"type": "choice", "choice": "zh", "confidence": 0.97},
+				"profile_authenticity_score": {"type": "score", "score": 2.0, "confidence": 0.75},
+				"overall_risk": {"type": "choice", "choice": "high_risk", "confidence": 0.90}
+			},
+			"usage": {"total_input_tokens": 180, "total_output_tokens": 0, "total_tokens": 180}
+		}`))
+	}))
+	defer srv.Close()
+
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	aiCfg := config.AIConfig{
+		DefaultProvider: "studio",
+		Timeout:         5 * time.Second,
+		Providers: map[string]config.ProviderConfig{
+			"studio": {Type: config.ProviderAIStudio, APIKey: "secret-eval-key", BaseURL: srv.URL},
+		},
+	}
+	reg, err := provider.NewRegistry(context.Background(), aiCfg, srv.Client(), logger)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	eval := New(reg, nil, false, 5*time.Second, logger)
+
+	cfg := domain.DefaultGroupConfig(-10042, domain.GroupDefaults{
+		Mode:                       domain.ModeJoinRequest,
+		EnableSpam:                 true,
+		EnableCrawlingBot:          true,
+		EnableAuthenticity:         true,
+		WeightSpam:                 0.5,
+		WeightCrawlingBot:          0.35,
+		WeightAuthenticity:         0.15,
+		SpamRejectThreshold:        0.75,
+		CrawlingBotRejectThreshold: 0.75,
+		CompositeRejectThreshold:   0.70,
+		BorderlineThreshold:        0.45,
+	})
+	profile := domain.UserProfile{
+		UserID:     42,
+		FirstName:  "Spammer",
+		Username:   "spam_user",
+		JoinSource: "join_request",
+		Avatar: &domain.AvatarImage{
+			FileUniqueID: "uid-42",
+			MIMEType:     "image/jpeg",
+			Bytes:        []byte("RAW_AVATAR_BYTES_DO_NOT_LOG"),
+		},
+	}
+
+	res, err := eval.Evaluate(context.Background(), cfg, profile, false)
+	if err != nil {
+		t.Fatalf("Evaluate: %v", err)
+	}
+	if res.Verdict != domain.VerdictReject {
+		t.Fatalf("expected reject, got %s", res.Verdict)
+	}
+
+	logs := buf.String()
+	for _, must := range []string{
+		"starting user evaluation",
+		"profile_json=",
+		"user evaluation completed",
+		"verdict=reject",
+		"composite_risk=",
+		"spam_score=0.75",
+		"from_cache=false",
+		"user evaluation detailed scores",
+		"scores_json=",
+		"thresholds_json=",
+		"probabilities",
+	} {
+		if !strings.Contains(logs, must) {
+			t.Fatalf("expected logs to contain %q, got:\n%s", must, logs)
+		}
+	}
+	if strings.Contains(logs, "RAW_AVATAR_BYTES_DO_NOT_LOG") {
+		t.Fatalf("raw avatar bytes leaked into logs:\n%s", logs)
+	}
+	if strings.Contains(logs, "secret-eval-key") {
+		t.Fatalf("API key leaked into logs:\n%s", logs)
 	}
 }
