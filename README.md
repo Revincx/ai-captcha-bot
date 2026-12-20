@@ -79,7 +79,7 @@ make build
 | `/check [user_id]` | 回复某用户消息或指定 `user_id` 试运行多维度打分（显示缓存命中与耗时，不暴露底层 Provider/模型） |
 | `/cache [stats\|clear [user_id]]` | 查看缓存状态或清除指定用户/本群缓存 |
 | `/setlang [auto\|zh-hans\|zh-hant\|en]` | 设置 **Bot 界面文案语言**（群内限管理员，私聊可由用户自设；无参数时弹出选择按钮） |
-| `/setprompt <规则文本\|clear>` | 设置或清除本群自定义补充规则/群主题描述 |
+| `/setrules <规则文本\|clear>` | 设置或清除本群自定义审核规则（优先于默认规则生效） |
 
 ## Inline Keyboard 配置菜单
 
@@ -115,10 +115,11 @@ make build
 
 ## 提示词配置（`prompts/decisions_prompt.json`）
 
-所有发送给 Gemini Decisions 2 API 的系统前缀、防注入包裹标签、语言描述映射与 7 个评估维度的问题/评分标准均已抽取到 [prompts/decisions_prompt.json](prompts/decisions_prompt.json)，编译时由 [prompts/embed.go](prompts/embed.go) 通过 `//go:embed` 嵌入二进制中：
+所有发送给 Gemini Decisions 2 API 的系统前缀、`custom_rules` 最高优先级指令、防注入包裹标签、语言描述映射与 8 个评估维度的问题/评分标准（含专用 `custom_rules_violation_score`）均已抽取到 [prompts/decisions_prompt.json](prompts/decisions_prompt.json)，编译时由 [prompts/embed.go](prompts/embed.go) 通过 `//go:embed` 嵌入二进制中：
 
 - 审阅或调整提示词只需编辑 `prompts/decisions_prompt.json` 并重新构建。
-- `internal/evaluator` 在启动与测试时会对 JSON 结构、必填问题、题型及占位符（`{{allowed_languages}}`、`{{code}}`）执行严格校验。
+- 当群组通过 `/setrules` 或配置设置了 `custom_rules` 时，请求会自动注入最高优先级指令并附带 `custom_rules_violation_score` 问题：违背规则会优先触发拒绝或待定（默认拒绝阈值 `custom_rules_reject_threshold: 0.70`），而规则中显式豁免/允许的特征不会被内置启发式误罚；未设置 `custom_rules` 时零额外 Token 开销。
+- `internal/evaluator` 在启动与测试时会对 JSON 结构、必填问题、题型及占位符（`{{allowed_languages}}`、`{{custom_rules}}`、`{{code}}`）执行严格校验。
 - 提示词的规范化 SHA-256 指纹会自动拼入缓存键 `policy_fingerprint`，修改提示词并重启后旧缓存会自动失效，无需手动清库。
 
 ## 离线评分与准确率评测脚本

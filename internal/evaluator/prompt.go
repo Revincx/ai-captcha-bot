@@ -15,8 +15,9 @@ const (
 	qLanguageMatchScore = "language_match_score"
 	qDetectedLanguage   = "detected_language"
 	qAuthenticityScore  = "profile_authenticity_score"
-	qAvatarRisk         = "avatar_risk"
-	qOverallRisk        = "overall_risk"
+	qAvatarRisk           = "avatar_risk"
+	qCustomRulesViolation = "custom_rules_violation_score"
+	qOverallRisk          = "overall_risk"
 )
 
 type untrustedProfilePayload struct {
@@ -123,7 +124,12 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 	sb.WriteString(string(promptCfg.InputTemplate.SystemPreamble))
 	sb.WriteString("\n\n<" + groupTag + ">\n")
 	sb.Write(gCtxJSON)
-	sb.WriteString("\n</" + groupTag + ">\n\n<" + profileTag + ">\n")
+	sb.WriteString("\n</" + groupTag + ">")
+	if gCtx.CustomRules != "" {
+		sb.WriteString("\n\n")
+		sb.WriteString(string(promptCfg.InputTemplate.CustomRulesPriorityNote))
+	}
+	sb.WriteString("\n\n<" + profileTag + ">\n")
 	sb.Write(uJSON)
 	sb.WriteString("\n</" + profileTag + ">\n")
 	if hasAvatar {
@@ -142,7 +148,7 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 		})
 	}
 
-	questions := make(map[string]provider.QuestionSpec, 7)
+	questions := make(map[string]provider.QuestionSpec, 8)
 
 	if groupCfg.EnableSpam {
 		q := promptCfg.Questions[qSpamScore]
@@ -205,6 +211,15 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 		questions[qAvatarRisk] = provider.QuestionSpec{
 			Type:         q.Type,
 			Instructions: string(q.Instructions),
+		}
+	}
+
+	if gCtx.CustomRules != "" {
+		q := promptCfg.Questions[qCustomRulesViolation]
+		questions[qCustomRulesViolation] = provider.QuestionSpec{
+			Type:          q.Type,
+			Instructions:  strings.ReplaceAll(string(q.Instructions), "{{custom_rules}}", gCtx.CustomRules),
+			ScoreCriteria: cloneStringSlice(q.ScoreCriteria),
 		}
 	}
 

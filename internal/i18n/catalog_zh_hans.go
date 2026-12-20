@@ -70,7 +70,7 @@ var catalogZhHans = map[Key]string{
 		"/check [用户ID] — 回复某人消息或输入用户ID，试测一下风险评分\n" +
 		"/cache [stats|clear [用户ID]] — 查看或清空缓存\n" +
 		"/setlang [auto|zh-hans|zh-hant|en] — 设置机器人界面语言\n" +
-		"/setprompt &lt;规则内容|clear&gt; — 给本群添加补充审核规则\n\n" +
+		"/setrules &lt;规则内容|clear&gt; — 设置本群自定义审核规则（优先于默认规则）\n\n" +
 		"<b>需要的管理员权限</b>\n" +
 		"• 审批入群申请：需要「邀请用户」权限\n" +
 		"• 入群后验证：需要「封禁/限制用户」权限\n" +
@@ -92,10 +92,10 @@ var catalogZhHans = map[Key]string{
 	KeyCmdCacheUsage:      "用法: <code>/cache stats</code> | <code>/cache clear [用户ID]</code>",
 	KeyCmdSetLangInvalid:  "不支持这个语言参数。\n用法: <code>/setlang auto</code> | <code>zh-hans</code> | <code>zh-hant</code> | <code>en</code>",
 	KeyCmdSetLangUpdated:  "✅ 界面语言已改为: <b>%s</b>",
-	KeyCmdSetPromptCur:    "当前补充规则: <i>%s</i>\n用法: <code>/setprompt 规则内容</code> 或 <code>/setprompt clear</code> 清除",
-	KeyCmdSetPromptTooLng: "规则内容请控制在 600 字以内。",
-	KeyCmdSetPromptClr:    "✅ 已清除本群补充规则。",
-	KeyCmdSetPromptSet:    "✅ 已更新本群补充规则:\n<i>%s</i>",
+	KeyCmdSetRulesCur:    "当前自定义规则: <i>%s</i>\n用法: <code>/setrules 规则内容</code> 或 <code>/setrules clear</code> 清除\n设置后将优先于默认规则生效。",
+	KeyCmdSetRulesTooLng: "规则内容请控制在 600 字以内。",
+	KeyCmdSetRulesClr:    "✅ 已清除本群自定义规则。",
+	KeyCmdSetRulesSet:    "✅ 已更新本群自定义规则（优先于默认规则生效）:\n<i>%s</i>",
 
 	KeyReportEvalTitle:    "<b>🔍 入群检查报告</b>\n",
 	KeyReportEvalUser:     "用户: <b>%s</b>（<code>%d</code>）\n",
@@ -105,6 +105,7 @@ var catalogZhHans = map[Key]string{
 	KeyReportEvalAvatarIn: "，已分析头像",
 	KeyReportEvalVerdict:  "结论: <b>%s</b>\n",
 	KeyReportEvalComp:     "综合风险: <code>%s</code> <b>%.2f</b>\n\n",
+	KeyReportEvalCustomR:  "• 群规违背风险: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalSpam:     "• 广告/骚扰风险: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalBot:      "• 机器人/采集风险: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalLangMat:  "• 语言匹配度: <code>%s</code> %.2f（可信度 %.2f）\n",
@@ -127,7 +128,7 @@ var catalogZhHans = map[Key]string{
 	KeyReportStatusPolicy: "拿不准时: %s | 出错时: %s\n",
 	KeyReportStatusFailA:  "验证未通过时: %s\n",
 	KeyReportStatusThresh: "拦截标准: 广告 %.2f | 机器人 %.2f | 语言不符 %.2f | 综合 %.2f | 待定 %.2f\n",
-	KeyReportStatusRules:  "补充规则: <i>%s</i>\n",
+	KeyReportStatusRules:  "自定义规则: <i>%s</i>\n",
 	KeyReportStatus24h:    "\n<b>近 24 小时统计</b>\n",
 	KeyReportStatusTotal:  "共处理 %d 次 | ✅ 通过 %d | 🚫 拒绝 %d | 🟡 待定 %d | ⚠️ 出错 %d\n",
 	KeyReportStatusHit:    "缓存命中率: %.1f%%（%d/%d）\n",

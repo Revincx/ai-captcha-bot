@@ -261,7 +261,7 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleMessage(s.handleCheckCommand, th.CommandEqual("check"))
 	bh.HandleMessage(s.handleCacheCommand, th.CommandEqual("cache"))
 	bh.HandleMessage(s.handleSetLangCommand, th.CommandEqual("setlang"))
-	bh.HandleMessage(s.handleSetPromptCommand, th.CommandEqual("setprompt"))
+	bh.HandleMessage(s.handleSetRulesCommand, th.CommandEqual("setrules"))
 
 	bh.HandleCallbackQuery(s.handleMenuCallback, th.CallbackDataPrefix("m:"))
 }
@@ -274,7 +274,7 @@ func (s *Service) registerCommands(ctx context.Context) {
 		{Command: "check", Description: "Dry-run user risk evaluation"},
 		{Command: "cache", Description: "View or clear evaluation cache"},
 		{Command: "setlang", Description: "Set bot display language (auto/zh-hans/zh-hant/en)"},
-		{Command: "setprompt", Description: "Set custom group evaluation rules"},
+		{Command: "setrules", Description: "Set custom group rules (highest priority)"},
 		{Command: "help", Description: "Show help and permissions"},
 	}
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: enCmds}); err != nil {
@@ -290,7 +290,7 @@ func (s *Service) registerCommands(ctx context.Context) {
 		{Command: "check", Description: "测试某个用户的风险评分"},
 		{Command: "cache", Description: "查看或清空缓存"},
 		{Command: "setlang", Description: "设置界面语言"},
-		{Command: "setprompt", Description: "设置本群补充规则"},
+		{Command: "setrules", Description: "设置本群自定义审核规则"},
 		{Command: "help", Description: "查看使用说明"},
 	}
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{

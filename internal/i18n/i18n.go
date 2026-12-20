@@ -100,10 +100,10 @@ const (
 	KeyCmdCacheUsage      Key = "cmd.cache.usage"
 	KeyCmdSetLangInvalid  Key = "cmd.setlang.invalid"
 	KeyCmdSetLangUpdated  Key = "cmd.setlang.updated"
-	KeyCmdSetPromptCur    Key = "cmd.setprompt.current"
-	KeyCmdSetPromptTooLng Key = "cmd.setprompt.too_long"
-	KeyCmdSetPromptClr    Key = "cmd.setprompt.cleared"
-	KeyCmdSetPromptSet    Key = "cmd.setprompt.updated"
+	KeyCmdSetRulesCur    Key = "cmd.setrules.current"
+	KeyCmdSetRulesTooLng Key = "cmd.setrules.too_long"
+	KeyCmdSetRulesClr    Key = "cmd.setrules.cleared"
+	KeyCmdSetRulesSet    Key = "cmd.setrules.updated"
 
 	// Reports
 	KeyReportEvalTitle    Key = "report.eval.title"
@@ -114,6 +114,7 @@ const (
 	KeyReportEvalAvatarIn Key = "report.eval.avatar_sent"
 	KeyReportEvalVerdict  Key = "report.eval.verdict"
 	KeyReportEvalComp     Key = "report.eval.composite"
+	KeyReportEvalCustomR  Key = "report.eval.custom_rules"
 	KeyReportEvalSpam     Key = "report.eval.spam"
 	KeyReportEvalBot      Key = "report.eval.bot"
 	KeyReportEvalLangMat  Key = "report.eval.lang_match"

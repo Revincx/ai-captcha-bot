@@ -70,7 +70,7 @@ var catalogEN = map[Key]string{
 		"/check [user_id] — Reply to a user or pass an ID to dry-run scoring\n" +
 		"/cache [stats|clear [user_id]] — View or clear group/user cache\n" +
 		"/setlang [auto|zh-hans|zh-hant|en] — Set bot display language\n" +
-		"/setprompt &lt;rules|clear&gt; — Set custom group evaluation rules\n\n" +
+		"/setrules &lt;rules|clear&gt; — Set custom group rules (takes priority over built-in rules)\n\n" +
 		"<b>Required Admin Permissions</b>\n" +
 		"• <code>join_request</code>: Invite Users\n" +
 		"• <code>post_join</code>: Restrict Members\n" +
@@ -92,10 +92,10 @@ var catalogEN = map[Key]string{
 	KeyCmdCacheUsage:      "Usage: <code>/cache stats</code> | <code>/cache clear [user_id]</code>",
 	KeyCmdSetLangInvalid:  "Invalid language.\nUsage: <code>/setlang auto</code> | <code>zh-hans</code> | <code>zh-hant</code> | <code>en</code>",
 	KeyCmdSetLangUpdated:  "✅ Bot display language updated to: <b>%s</b>",
-	KeyCmdSetPromptCur:    "Current custom rules: <i>%s</i>\nUsage: <code>/setprompt rules</code> or <code>/setprompt clear</code>",
-	KeyCmdSetPromptTooLng: "Custom rules must be within 600 characters.",
-	KeyCmdSetPromptClr:    "✅ Custom group rules cleared.",
-	KeyCmdSetPromptSet:    "✅ Custom group rules updated:\n<i>%s</i>",
+	KeyCmdSetRulesCur:    "Current custom rules: <i>%s</i>\nUsage: <code>/setrules rules</code> or <code>/setrules clear</code>\nWhen set, these rules take priority over built-in checks.",
+	KeyCmdSetRulesTooLng: "Custom rules must be within 600 characters.",
+	KeyCmdSetRulesClr:    "✅ Custom group rules cleared.",
+	KeyCmdSetRulesSet:    "✅ Custom group rules updated (takes priority over built-in checks):\n<i>%s</i>",
 
 	KeyReportEvalTitle:    "<b>🔍 AI Admission Evaluation Report</b>\n",
 	KeyReportEvalUser:     "User: <b>%s</b> (<code>%d</code>)\n",
@@ -105,6 +105,7 @@ var catalogEN = map[Key]string{
 	KeyReportEvalAvatarIn: " (photo analyzed)",
 	KeyReportEvalVerdict:  "Verdict: <b>%s</b>\n",
 	KeyReportEvalComp:     "Composite risk: <code>%s</code> <b>%.2f</b>\n\n",
+	KeyReportEvalCustomR:  "• Custom rules violation: <code>%s</code> %.2f (conf %.2f)\n",
 	KeyReportEvalSpam:     "• Spam risk: <code>%s</code> %.2f (conf %.2f)\n",
 	KeyReportEvalBot:      "• Crawling/Bot risk: <code>%s</code> %.2f (conf %.2f)\n",
 	KeyReportEvalLangMat:  "• Language match: <code>%s</code> %.2f (conf %.2f)\n",

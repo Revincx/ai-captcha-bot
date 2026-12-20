@@ -54,13 +54,15 @@ A single forward pass to Gemini Decision 2 (`0` output tokens) evaluates:
 | `detected_language` | `choice` | `zh/en/ja/ko/ru/es/ar/other/unknown` | Informational + shown in reports |
 | `profile_authenticity_score` | `score` | 5 levels (`0..4`) | `authRisk = 1 - raw / 4` |
 | `avatar_risk` | `noul` | `[0, 1]` | Included when avatar image is attached; high risk boosts composite score & adds reason |
+| `custom_rules_violation_score` | `score` | 5 levels (`0..4`) | Included only when `custom_rules` is non-empty; highest priority over built-in heuristics (`norm = raw / 4`, elevates `composite_risk`) |
 | `overall_risk` | `choice` | `safe/suspicious/high_risk` | `suspicious` forces at least `borderline` |
 
 ### Deterministic Policy Verdict
 
-1. Hard reject if any enabled dimension meets its reject threshold (`spam`, `crawling_bot`, `language_mismatch`) or `composite_risk >= composite_reject_threshold`.
-2. Else borderline if `composite_risk >= borderline_threshold` or `overall_risk == "suspicious"`.
-3. Else approve.
+1. If `custom_rules` is set, evaluate `custom_rules_violation_score` first (`composite = max(composite, score)`): hard reject if `>= custom_rules_reject_threshold` (default `0.70`), else escalate to at least `borderline` if `>= borderline_threshold`. Prompt-level `custom_rules_priority_note` also instructs the model to honor explicit exemptions in `custom_rules` over built-in heuristics.
+2. Hard reject if any enabled built-in dimension meets its reject threshold (`spam`, `crawling_bot`, `language_mismatch`) or `composite_risk >= composite_reject_threshold`.
+3. Else borderline if `custom_rules_violation` is borderline, `composite_risk >= borderline_threshold`, or `overall_risk == "suspicious"`.
+4. Else approve.
 
 ## Two-Tier Cache & Deduplication
 

@@ -70,7 +70,7 @@ var catalogZhHant = map[Key]string{
 		"/check [使用者ID] — 回覆某人訊息或輸入使用者ID，試測一下風險評分\n" +
 		"/cache [stats|clear [使用者ID]] — 查看或清空快取\n" +
 		"/setlang [auto|zh-hans|zh-hant|en] — 設定機器人介面語言\n" +
-		"/setprompt &lt;規則內容|clear&gt; — 給本群新增補充審核規則\n\n" +
+		"/setrules &lt;規則內容|clear&gt; — 設定本群自訂審核規則（優先於預設規則）\n\n" +
 		"<b>需要的管理員權限</b>\n" +
 		"• 審批入群申請：需要「邀請使用者」權限\n" +
 		"• 入群後驗證：需要「封鎖/限制使用者」權限\n" +
@@ -92,10 +92,10 @@ var catalogZhHant = map[Key]string{
 	KeyCmdCacheUsage:      "用法: <code>/cache stats</code> | <code>/cache clear [使用者ID]</code>",
 	KeyCmdSetLangInvalid:  "不支援這個語言參數。\n用法: <code>/setlang auto</code> | <code>zh-hans</code> | <code>zh-hant</code> | <code>en</code>",
 	KeyCmdSetLangUpdated:  "✅ 介面語言已改為: <b>%s</b>",
-	KeyCmdSetPromptCur:    "目前補充規則: <i>%s</i>\n用法: <code>/setprompt 規則內容</code> 或 <code>/setprompt clear</code> 清除",
-	KeyCmdSetPromptTooLng: "規則內容請控制在 600 字以內。",
-	KeyCmdSetPromptClr:    "✅ 已清除本群補充規則。",
-	KeyCmdSetPromptSet:    "✅ 已更新本群補充規則:\n<i>%s</i>",
+	KeyCmdSetRulesCur:    "目前自訂規則: <i>%s</i>\n用法: <code>/setrules 規則內容</code> 或 <code>/setrules clear</code> 清除\n設定後將優先於預設規則生效。",
+	KeyCmdSetRulesTooLng: "規則內容請控制在 600 字以內。",
+	KeyCmdSetRulesClr:    "✅ 已清除本群自訂規則。",
+	KeyCmdSetRulesSet:    "✅ 已更新本群自訂規則（優先於預設規則生效）:\n<i>%s</i>",
 
 	KeyReportEvalTitle:    "<b>🔍 入群檢查報告</b>\n",
 	KeyReportEvalUser:     "使用者: <b>%s</b>（<code>%d</code>）\n",
@@ -105,6 +105,7 @@ var catalogZhHant = map[Key]string{
 	KeyReportEvalAvatarIn: "，已分析頭像",
 	KeyReportEvalVerdict:  "結論: <b>%s</b>\n",
 	KeyReportEvalComp:     "綜合風險: <code>%s</code> <b>%.2f</b>\n\n",
+	KeyReportEvalCustomR:  "• 群規違背風險: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalSpam:     "• 廣告/騷擾風險: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalBot:      "• 機器人/採集風險: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalLangMat:  "• 語言符合度: <code>%s</code> %.2f（可信度 %.2f）\n",
@@ -127,7 +128,7 @@ var catalogZhHant = map[Key]string{
 	KeyReportStatusPolicy: "拿不準時: %s | 出錯時: %s\n",
 	KeyReportStatusFailA:  "驗證未通過時: %s\n",
 	KeyReportStatusThresh: "攔截標準: 廣告 %.2f | 機器人 %.2f | 語言不符 %.2f | 綜合 %.2f | 待定 %.2f\n",
-	KeyReportStatusRules:  "補充規則: <i>%s</i>\n",
+	KeyReportStatusRules:  "自訂規則: <i>%s</i>\n",
 	KeyReportStatus24h:    "\n<b>近 24 小時統計</b>\n",
 	KeyReportStatusTotal:  "共處理 %d 次 | ✅ 通過 %d | 🚫 拒絕 %d | 🟡 待定 %d | ⚠️ 出錯 %d\n",
 	KeyReportStatusHit:    "快取命中率: %.1f%%（%d/%d）\n",

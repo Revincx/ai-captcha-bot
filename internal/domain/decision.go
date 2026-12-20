@@ -29,7 +29,8 @@ type EvaluationResult struct {
 	DetectedLanguageConfidence    float64            `json:"detected_language_confidence,omitempty"`
 	DetectedLanguageProbabilities map[string]float64 `json:"detected_language_probabilities,omitempty"`
 	ProfileAuthenticity           DimensionScore     `json:"profile_authenticity"`
-	AvatarRisk                 *DimensionScore `json:"avatar_risk,omitempty"`
+	AvatarRisk                    *DimensionScore    `json:"avatar_risk,omitempty"`
+	CustomRulesViolation          *DimensionScore    `json:"custom_rules_violation,omitempty"`
 
 	OverallRiskChoice     string  `json:"overall_risk_choice,omitempty"`
 	OverallRiskConfidence float64 `json:"overall_risk_confidence,omitempty"`

@@ -146,6 +146,7 @@ type DefaultsConfig struct {
 	SpamRejectThreshold        *float64 `yaml:"spam_reject_threshold"`
 	CrawlingBotRejectThreshold *float64 `yaml:"crawling_bot_reject_threshold"`
 	LanguageMismatchThreshold  *float64 `yaml:"language_mismatch_threshold"`
+	CustomRulesRejectThreshold *float64 `yaml:"custom_rules_reject_threshold"`
 	CompositeRejectThreshold   *float64 `yaml:"composite_reject_threshold"`
 	BorderlineThreshold        *float64 `yaml:"borderline_threshold"`
 	FailAction                 string   `yaml:"fail_action"`
@@ -489,6 +490,7 @@ func (c *Config) GroupDefaults() domain.GroupDefaults {
 		SpamRejectThreshold:        floatOr(c.Defaults.SpamRejectThreshold, 0.75),
 		CrawlingBotRejectThreshold: floatOr(c.Defaults.CrawlingBotRejectThreshold, 0.75),
 		LanguageMismatchThreshold:  floatOr(c.Defaults.LanguageMismatchThreshold, 0.85),
+		CustomRulesRejectThreshold: floatOr(c.Defaults.CustomRulesRejectThreshold, domain.DefaultCustomRulesRejectThreshold),
 		CompositeRejectThreshold:   floatOr(c.Defaults.CompositeRejectThreshold, 0.70),
 		BorderlineThreshold:        floatOr(c.Defaults.BorderlineThreshold, 0.45),
 		FailAction:                 domain.FailAction(c.Defaults.FailAction),

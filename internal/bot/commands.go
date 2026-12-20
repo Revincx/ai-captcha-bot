@@ -323,7 +323,7 @@ func (s *Service) handleSetLangCommand(ctx *th.Context, msg telego.Message) erro
 	return nil
 }
 
-func (s *Service) handleSetPromptCommand(ctx *th.Context, msg telego.Message) error {
+func (s *Service) handleSetRulesCommand(ctx *th.Context, msg telego.Message) error {
 	if !s.requireGroupAdmin(ctx, msg) {
 		return nil
 	}
@@ -340,7 +340,7 @@ func (s *Service) handleSetPromptCommand(ctx *th.Context, msg telego.Message) er
 		if cfg.CustomRules != "" {
 			cur = html.EscapeString(cfg.CustomRules)
 		}
-		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetPromptCur, cur))
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetRulesCur, cur))
 		return nil
 	}
 	text := strings.TrimSpace(strings.Join(args, " "))
@@ -348,7 +348,7 @@ func (s *Service) handleSetPromptCommand(ctx *th.Context, msg telego.Message) er
 		cfg.CustomRules = ""
 	} else {
 		if len([]rune(text)) > 600 {
-			s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetPromptTooLng))
+			s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetRulesTooLng))
 			return nil
 		}
 		cfg.CustomRules = text
@@ -363,9 +363,9 @@ func (s *Service) handleSetPromptCommand(ctx *th.Context, msg telego.Message) er
 		"rules_len", len([]rune(cfg.CustomRules)),
 	)
 	if cfg.CustomRules == "" {
-		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetPromptClr))
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetRulesClr))
 	} else {
-		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetPromptSet, html.EscapeString(cfg.CustomRules)))
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdSetRulesSet, html.EscapeString(cfg.CustomRules)))
 	}
 	return nil
 }

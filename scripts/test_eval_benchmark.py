@@ -571,7 +571,7 @@ def test_single_record_json_file_input(
     out_dry = capsys.readouterr().out
     assert "single_zh_dev" in out_dry
     assert "avatar=Y(image/png," in out_dry
-    assert "q=7" in out_dry
+    assert "q=8" in out_dry
 
     # 3) Positional single-user JSON file against mock server with CLI overrides
     seen_requests: List[Dict[str, Any]] = []
@@ -610,10 +610,12 @@ def test_single_record_json_file_input(
         assert "Verdict: APPROVE" in single_out
         assert "match=PASS" in single_out
 
-        # Ensure avatar image and avatar_risk question were sent
+        # Ensure avatar image, avatar_risk, and custom_rules_violation_score questions were sent
         assert isinstance(seen_requests[0]["input"], list)
         assert seen_requests[0]["input"][1]["type"] == "image"
         assert "avatar_risk" in seen_requests[0]["questions"]
+        assert "custom_rules_violation_score" in seen_requests[0]["questions"]
+        assert "PRIORITY RULE" in seen_requests[0]["input"][0]["text"]
 
         # Ensure CLI flags overrode file's group_config and are reflected in meta
         single_report = json.loads(single_report_path.read_text(encoding="utf-8"))
@@ -650,3 +652,118 @@ def test_single_record_json_file_input(
         flat_report = json.loads(flat_report_text)
         assert flat_report["results"][0]["avatar"]["attached"] is True
         assert "base64 omitted" in flat_report["results"][0]["profile"]["avatar_base64"]
+
+
+def test_custom_rules_priority_and_violation_policy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    prompt_cfg = eb.load_prompt_config(REPO_ROOT / "prompts" / "decisions_prompt.json")
+    profile = {"user_id": 1001, "first_name": "Bob", "bio": "Independent consultant"}
+
+    # Without custom_rules -> no priority note, no custom_rules_violation_score
+    cfg_no_rules = eb.GroupConfig(custom_rules="")
+    req_no = eb.build_decision_request(prompt_cfg, cfg_no_rules, profile, "gemini-decision-2")
+    assert "PRIORITY RULE" not in req_no.input_parts[0].text
+    assert "custom_rules_violation_score" not in req_no.questions
+
+    # With custom_rules -> priority note injected + custom_rules_violation_score included
+    rule_text = "No consulting promotions; crypto developers are allowed."
+    cfg_rules = eb.GroupConfig(custom_rules=rule_text)
+    req_yes = eb.build_decision_request(prompt_cfg, cfg_rules, profile, "gemini-decision-2")
+    assert "PRIORITY RULE" in req_yes.input_parts[0].text
+    assert "custom_rules_violation_score" in req_yes.questions
+    assert rule_text in req_yes.questions["custom_rules_violation_score"].instructions
+
+    # High custom_rules_violation overrides benign built-in scores
+    r_high = eb.EvaluationResult(
+        spam=eb.DimensionScore(enabled=True, score=0.05),
+        crawling_bot=eb.DimensionScore(enabled=True, score=0.05),
+        profile_authenticity=eb.DimensionScore(enabled=True, score=0.95),
+        custom_rules_violation=eb.DimensionScore(enabled=True, score=0.75),
+        overall_risk_choice="safe",
+    )
+    eb.apply_policy(cfg_rules, r_high)
+    assert r_high.verdict == "reject"
+    assert r_high.composite_risk >= 0.75
+    assert r_high.reasons[0].startswith("custom_rules_violation=0.75 >= 0.70")
+
+    # Moderate custom_rules_violation triggers borderline despite benign built-in scores
+    r_mid = eb.EvaluationResult(
+        spam=eb.DimensionScore(enabled=True, score=0.05),
+        crawling_bot=eb.DimensionScore(enabled=True, score=0.05),
+        profile_authenticity=eb.DimensionScore(enabled=True, score=0.95),
+        custom_rules_violation=eb.DimensionScore(enabled=True, score=0.50),
+        overall_risk_choice="safe",
+    )
+    eb.apply_policy(cfg_rules, r_mid)
+    assert r_mid.verdict == "borderline"
+    assert r_mid.composite_risk >= 0.50
+
+    # Non-exempt spammer still rejected when custom_rules_violation is low
+    r_spam = eb.EvaluationResult(
+        spam=eb.DimensionScore(enabled=True, score=0.90),
+        crawling_bot=eb.DimensionScore(enabled=True, score=0.10),
+        profile_authenticity=eb.DimensionScore(enabled=True, score=0.20),
+        custom_rules_violation=eb.DimensionScore(enabled=True, score=0.05),
+        overall_risk_choice="high_risk",
+    )
+    eb.apply_policy(cfg_rules, r_spam)
+    assert r_spam.verdict == "reject"
+
+    # End-to-end CLI metric check with is_custom_rules_violation ground truth
+    def cr_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
+        txt = body["input"]
+        start = txt.index("<untrusted_telegram_user_profile>\n") + len("<untrusted_telegram_user_profile>\n")
+        end = txt.rindex("\n</untrusted_telegram_user_profile>")
+        uid = int(json.loads(txt[start:end])["user_id"])
+        cr_raw = 3.5 if uid == 10 else 0.2
+        return 200, {
+            "model": "gemini-decision-2",
+            "answers": {
+                "spam_score": {"type": "score", "score": 0.2, "confidence": 0.9},
+                "crawling_bot_score": {"type": "score", "score": 0.2, "confidence": 0.9},
+                "profile_authenticity_score": {"type": "score", "score": 3.6, "confidence": 0.9},
+                "custom_rules_violation_score": {"type": "score", "score": cr_raw, "confidence": 0.92},
+                "overall_risk": {"type": "choice", "choice": "high_risk" if uid == 10 else "safe", "confidence": 0.9},
+            },
+            "usage": {"total_input_tokens": 120, "total_output_tokens": 0},
+        }
+
+    ds_file = tmp_path / "custom_rules_ds.json"
+    ds_file.write_text(
+        json.dumps({
+            "name": "cr_bench",
+            "group_config": {"custom_rules": rule_text},
+            "samples": [
+                {
+                    "id": "violator",
+                    "profile": {"user_id": 10, "first_name": "ConsultPro", "bio": "DM for consulting"},
+                    "expected": {"is_spam": False, "is_crawling_bot": False, "is_custom_rules_violation": True, "verdict": "reject"},
+                },
+                {
+                    "id": "compliant",
+                    "profile": {"user_id": 11, "first_name": "Dev", "bio": "Crypto Rust dev"},
+                    "expected": {"is_spam": False, "is_crawling_bot": False, "is_custom_rules_violation": False, "verdict": "approve"},
+                },
+            ],
+        }),
+        encoding="utf-8",
+    )
+    rep_file = tmp_path / "cr_report.json"
+    with _MockServerContext(cr_handler) as srv:
+        monkeypatch.setenv("GEMINI_API_KEY", "test-cr-key")
+        rc = eb.main([
+            "--input", str(ds_file),
+            "--provider", "aistudio",
+            "--base-url", srv.base_url + "/v1beta/decisions",
+            "--output", str(rep_file),
+        ])
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "RULE" in out
+        assert "Custom Rules Violation" in out
+        rep = json.loads(rep_file.read_text(encoding="utf-8"))
+        assert rep["summary"]["custom_rules_violation_detection"]["accuracy"] == pytest.approx(1.0)
+        assert rep["summary"]["verdict_exact"]["accuracy"] == pytest.approx(1.0)

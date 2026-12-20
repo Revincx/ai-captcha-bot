@@ -174,6 +174,9 @@ func FormatEvaluationReport(loc i18n.Locale, profile domain.UserProfile, res *do
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalVerdict), formatVerdictBadge(loc, res.Verdict))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalComp), scoreBar(res.CompositeRisk), res.CompositeRisk)
 
+	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalCustomR), scoreBar(res.CustomRulesViolation.Score), res.CustomRulesViolation.Score, res.CustomRulesViolation.Confidence)
+	}
 	if res.Spam.Enabled {
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalSpam), scoreBar(res.Spam.Score), res.Spam.Score, res.Spam.Confidence)
 	}

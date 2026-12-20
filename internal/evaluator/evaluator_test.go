@@ -535,6 +535,34 @@ func TestParsePromptConfig_ValidationErrors(t *testing.T) {
 				return b
 			},
 		},
+		{
+			name: "missing custom_rules_priority_note",
+			mutate: func(doc map[string]any) []byte {
+				tmpl := doc["input_template"].(map[string]any)
+				tmpl["custom_rules_priority_note"] = ""
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+		{
+			name: "missing custom_rules_violation_score question",
+			mutate: func(doc map[string]any) []byte {
+				qs := doc["questions"].(map[string]any)
+				delete(qs, "custom_rules_violation_score")
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+		{
+			name: "missing custom_rules placeholder",
+			mutate: func(doc map[string]any) []byte {
+				qs := doc["questions"].(map[string]any)
+				cr := qs["custom_rules_violation_score"].(map[string]any)
+				cr["instructions"] = "No placeholder here"
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -599,4 +627,126 @@ func TestBuildDecisionRequestWithPrompts_CustomOverride(t *testing.T) {
 	if strings.HasPrefix(string(DefaultPromptConfig().InputTemplate.SystemPreamble), "CUSTOM") {
 		t.Fatalf("DefaultPromptConfig was mutated")
 	}
+}
+
+func TestBuildDecisionRequest_CustomRulesPriorityAndQuestion(t *testing.T) {
+	baseCfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode:               domain.ModeJoinRequest,
+		EnableSpam:         true,
+		EnableCrawlingBot:  true,
+		EnableAuthenticity: true,
+	})
+	profile := domain.UserProfile{UserID: 1001, FirstName: "Bob", Bio: "Crypto dev"}
+
+	// Without custom_rules: neither priority note nor custom_rules_violation_score is sent.
+	reqNoRules := BuildDecisionRequest(baseCfg, profile, "gemini-decision-2")
+	if strings.Contains(reqNoRules.Input[0].Text, "PRIORITY RULE") {
+		t.Fatalf("did not expect PRIORITY RULE when custom_rules is empty")
+	}
+	if _, ok := reqNoRules.Questions[qCustomRulesViolation]; ok {
+		t.Fatalf("did not expect custom_rules_violation_score when custom_rules is empty")
+	}
+
+	// With custom_rules: priority note is injected and custom_rules_violation_score includes exact rules.
+	withRules := baseCfg
+	withRules.CustomRules = "Allow Web3/Crypto developers; ban any account without a username."
+	reqWithRules := BuildDecisionRequest(withRules, profile, "gemini-decision-2")
+	if !strings.Contains(reqWithRules.Input[0].Text, "PRIORITY RULE") {
+		t.Fatalf("expected PRIORITY RULE in prompt when custom_rules is set")
+	}
+	crQ, ok := reqWithRules.Questions[qCustomRulesViolation]
+	if !ok {
+		t.Fatalf("expected custom_rules_violation_score question when custom_rules is set")
+	}
+	if !strings.Contains(crQ.Instructions, withRules.CustomRules) {
+		t.Fatalf("expected custom_rules text in question instructions, got: %s", crQ.Instructions)
+	}
+	if len(crQ.ScoreCriteria) != 5 {
+		t.Fatalf("expected 5 score criteria levels, got %d", len(crQ.ScoreCriteria))
+	}
+}
+
+func TestApplyPolicy_CustomRulesPrecedence(t *testing.T) {
+	cfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode:                       domain.ModeJoinRequest,
+		EnableSpam:                 true,
+		EnableCrawlingBot:          true,
+		EnableAuthenticity:         true,
+		WeightSpam:                 0.50,
+		WeightCrawlingBot:          0.35,
+		WeightAuthenticity:         0.15,
+		SpamRejectThreshold:        0.75,
+		CrawlingBotRejectThreshold: 0.75,
+		CustomRulesRejectThreshold: 0.70,
+		CompositeRejectThreshold:   0.70,
+		BorderlineThreshold:        0.45,
+	})
+	cfg.CustomRules = "Reject anyone promoting consulting services."
+
+	t.Run("high custom rules violation overrides benign built-in scores", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.05},
+			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.95},
+			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.75},
+			OverallRiskChoice:    "safe",
+		}
+		ApplyPolicy(cfg, res)
+		if res.Verdict != domain.VerdictReject {
+			t.Fatalf("expected reject, got %s (reasons=%v)", res.Verdict, res.Reasons)
+		}
+		if res.CompositeRisk < 0.75 {
+			t.Fatalf("expected composite risk >= 0.75, got %.2f", res.CompositeRisk)
+		}
+		if len(res.Reasons) == 0 || !strings.HasPrefix(res.Reasons[0], "custom_rules_violation=0.75 >= 0.70") {
+			t.Fatalf("expected custom_rules_violation as first reason, got %v", res.Reasons)
+		}
+	})
+
+	t.Run("moderate custom rules violation triggers borderline despite benign built-in scores", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.05},
+			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.95},
+			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.50},
+			OverallRiskChoice:    "safe",
+		}
+		ApplyPolicy(cfg, res)
+		if res.Verdict != domain.VerdictBorderline {
+			t.Fatalf("expected borderline, got %s (reasons=%v)", res.Verdict, res.Reasons)
+		}
+		if res.CompositeRisk < 0.50 {
+			t.Fatalf("expected composite risk >= 0.50, got %.2f", res.CompositeRisk)
+		}
+	})
+
+	t.Run("non-exempt spammer still rejected when custom rules violation is low", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.90},
+			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.10},
+			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.20},
+			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.05},
+			OverallRiskChoice:    "high_risk",
+		}
+		ApplyPolicy(cfg, res)
+		if res.Verdict != domain.VerdictReject {
+			t.Fatalf("expected reject via spam_score, got %s", res.Verdict)
+		}
+	})
+
+	t.Run("legacy zero CustomRulesRejectThreshold falls back to default 0.70", func(t *testing.T) {
+		legacyCfg := cfg
+		legacyCfg.CustomRulesRejectThreshold = 0
+		res := &domain.EvaluationResult{
+			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.05},
+			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.95},
+			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.72},
+			OverallRiskChoice:    "safe",
+		}
+		ApplyPolicy(legacyCfg, res)
+		if res.Verdict != domain.VerdictReject {
+			t.Fatalf("expected reject with default 0.70 threshold, got %s", res.Verdict)
+		}
+	})
 }

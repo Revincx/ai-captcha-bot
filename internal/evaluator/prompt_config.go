@@ -46,10 +46,11 @@ func (p *PromptText) UnmarshalJSON(data []byte) error {
 
 // InputTemplate holds framing text and XML-like wrapper tags for the decision input.
 type InputTemplate struct {
-	SystemPreamble     PromptText `json:"system_preamble"`
-	GroupContextTag    string     `json:"group_context_tag"`
-	UserProfileTag     string     `json:"user_profile_tag"`
-	AvatarAttachedNote string     `json:"avatar_attached_note"`
+	SystemPreamble          PromptText `json:"system_preamble"`
+	CustomRulesPriorityNote PromptText `json:"custom_rules_priority_note"`
+	GroupContextTag         string     `json:"group_context_tag"`
+	UserProfileTag          string     `json:"user_profile_tag"`
+	AvatarAttachedNote      string     `json:"avatar_attached_note"`
 }
 
 // LanguageDescriptions defines prompt descriptions for detected_language choice criteria.
@@ -164,6 +165,9 @@ func (c *PromptConfig) Validate() error {
 	if strings.TrimSpace(string(c.InputTemplate.SystemPreamble)) == "" {
 		return fmt.Errorf("input_template.system_preamble is required")
 	}
+	if strings.TrimSpace(string(c.InputTemplate.CustomRulesPriorityNote)) == "" {
+		return fmt.Errorf("input_template.custom_rules_priority_note is required")
+	}
 	if err := validateTagName("input_template.group_context_tag", c.InputTemplate.GroupContextTag); err != nil {
 		return err
 	}
@@ -204,6 +208,7 @@ func (c *PromptConfig) Validate() error {
 		{key: qDetectedLanguage, qType: provider.QuestionChoice, requiredChoices: []string{"other", "unknown"}},
 		{key: qAuthenticityScore, qType: provider.QuestionScore, minScoreLevels: 2},
 		{key: qAvatarRisk, qType: provider.QuestionNoul},
+		{key: qCustomRulesViolation, qType: provider.QuestionScore, minScoreLevels: 2, mustContain: "{{custom_rules}}"},
 		{key: qOverallRisk, qType: provider.QuestionChoice, requiredChoices: []string{"safe", "suspicious", "high_risk"}},
 	}
 

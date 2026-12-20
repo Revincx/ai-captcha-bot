@@ -167,6 +167,9 @@ func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupCon
 	if res.AvatarRisk != nil && res.AvatarRisk.Enabled {
 		attrs = append(attrs, "avatar_risk", round2(res.AvatarRisk.Score))
 	}
+	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled {
+		attrs = append(attrs, "custom_rules_violation", round2(res.CustomRulesViolation.Score))
+	}
 	attrs = append(attrs,
 		"overall_risk", res.OverallRiskChoice,
 		"reasons", res.Reasons,
@@ -184,6 +187,7 @@ func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupCon
 			SpamReject        float64 `json:"spam_reject"`
 			CrawlingBotReject float64 `json:"crawling_bot_reject"`
 			LanguageMismatch  float64 `json:"language_mismatch"`
+			CustomRulesReject float64 `json:"custom_rules_reject"`
 			CompositeReject   float64 `json:"composite_reject"`
 			Borderline        float64 `json:"borderline"`
 			WeightSpam        float64 `json:"weight_spam"`
@@ -194,6 +198,7 @@ func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupCon
 			SpamReject:        cfg.SpamRejectThreshold,
 			CrawlingBotReject: cfg.CrawlingBotRejectThreshold,
 			LanguageMismatch:  cfg.LanguageMismatchThreshold,
+			CustomRulesReject: effectiveCustomRulesRejectThreshold(cfg),
 			CompositeReject:   cfg.CompositeRejectThreshold,
 			Borderline:        cfg.BorderlineThreshold,
 			WeightSpam:        cfg.WeightSpam,
@@ -278,6 +283,12 @@ func mapAnswersToResult(
 			}
 		}
 	}
+	if q, ok := req.Questions[qCustomRulesViolation]; ok {
+		if a, exists := resp.Answers[qCustomRulesViolation]; exists {
+			ds := normalizeScoreAnswer(a, len(q.ScoreCriteria))
+			res.CustomRulesViolation = &ds
+		}
+	}
 	if a, exists := resp.Answers[qOverallRisk]; exists {
 		res.OverallRiskChoice = a.Choice
 		res.OverallRiskConfidence = a.Confidence
@@ -338,8 +349,30 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		composite = clamp01(weightedSum / weightTotal)
 	}
 
-	reasons := make([]string, 0, 5)
+	reasons := make([]string, 0, 6)
 	hardReject := false
+	customRulesBorderline := false
+
+	// Custom group rules take highest priority over built-in heuristics when configured.
+	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled && strings.TrimSpace(cfg.CustomRules) != "" {
+		crScore := clamp01(res.CustomRulesViolation.Score)
+		crReject := effectiveCustomRulesRejectThreshold(cfg)
+		crBorderline := cfg.BorderlineThreshold
+		if crBorderline <= 0 {
+			crBorderline = 0.45
+		}
+		if crBorderline >= crReject {
+			crBorderline = math.Max(0.05, crReject-0.15)
+		}
+		composite = math.Max(composite, crScore)
+		if crScore >= crReject {
+			hardReject = true
+			reasons = append(reasons, fmt.Sprintf("custom_rules_violation=%.2f >= %.2f", crScore, crReject))
+		} else if crScore >= crBorderline {
+			customRulesBorderline = true
+			reasons = append(reasons, fmt.Sprintf("custom_rules_violation=%.2f >= %.2f (borderline)", crScore, crBorderline))
+		}
+	}
 
 	if res.Spam.Enabled && cfg.EnableSpam && res.Spam.Score >= cfg.SpamRejectThreshold {
 		hardReject = true
@@ -374,7 +407,7 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 	switch {
 	case hardReject:
 		res.Verdict = domain.VerdictReject
-	case res.CompositeRisk >= cfg.BorderlineThreshold || res.OverallRiskChoice == "suspicious":
+	case customRulesBorderline || res.CompositeRisk >= cfg.BorderlineThreshold || res.OverallRiskChoice == "suspicious":
 		res.Verdict = domain.VerdictBorderline
 		if len(reasons) == 0 {
 			reasons = append(reasons, fmt.Sprintf("borderline_risk=%.2f >= %.2f", res.CompositeRisk, cfg.BorderlineThreshold))
@@ -383,6 +416,13 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		res.Verdict = domain.VerdictApprove
 	}
 	res.Reasons = reasons
+}
+
+func effectiveCustomRulesRejectThreshold(cfg domain.GroupConfig) float64 {
+	if cfg.CustomRulesRejectThreshold > 0 {
+		return cfg.CustomRulesRejectThreshold
+	}
+	return domain.DefaultCustomRulesRejectThreshold
 }
 
 func computeEffectiveLanguageMatch(res *domain.EvaluationResult, allowed []string) float64 {
