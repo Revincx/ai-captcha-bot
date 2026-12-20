@@ -81,6 +81,7 @@ type TurnstileConfig struct {
 
 type TelegramConfig struct {
 	Token           string        `yaml:"token"`
+	APIURL          string        `yaml:"api_url"`
 	Mode            string        `yaml:"mode"`
 	WebhookURL      string        `yaml:"webhook_url"`
 	WebhookSecret   string        `yaml:"webhook_secret"`
@@ -191,6 +192,9 @@ func (c *Config) applyEnvOverrides() {
 	if v := strings.TrimSpace(os.Getenv("BOT_TELEGRAM_TOKEN")); v != "" {
 		c.Telegram.Token = v
 	}
+	if v := strings.TrimSpace(os.Getenv("BOT_TELEGRAM_API_URL")); v != "" {
+		c.Telegram.APIURL = v
+	}
 	if v := strings.TrimSpace(os.Getenv("BOT_AI_DEFAULT_PROVIDER")); v != "" {
 		c.AI.DefaultProvider = v
 	}
@@ -209,6 +213,7 @@ func (c *Config) applyEnvOverrides() {
 }
 
 func (c *Config) applyDefaults() {
+	c.Telegram.APIURL = strings.TrimRight(strings.TrimSpace(c.Telegram.APIURL), "/")
 	if c.Telegram.Mode == "" {
 		c.Telegram.Mode = "polling"
 	}
@@ -337,6 +342,12 @@ func (c *Config) applyDefaults() {
 func (c *Config) Validate() error {
 	if strings.TrimSpace(c.Telegram.Token) == "" {
 		return fmt.Errorf("telegram.token is required")
+	}
+	if c.Telegram.APIURL != "" {
+		u, err := url.Parse(c.Telegram.APIURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" {
+			return fmt.Errorf("telegram.api_url %q must be a valid http:// or https:// base URL", c.Telegram.APIURL)
+		}
 	}
 	switch c.Telegram.Mode {
 	case "polling":

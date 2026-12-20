@@ -334,3 +334,70 @@ web_captcha:
 		t.Fatalf("unexpected flags: ai=%v web=%v", cfgWebOnly.AI.IsEnabled(), cfgWebOnly.WebCaptcha.Enabled)
 	}
 }
+
+func TestParse_TelegramAPIURL(t *testing.T) {
+	baseAI := `
+ai:
+  default_provider: p
+  providers:
+    p: { type: aistudio, api_key: k }
+`
+
+	// 1. Omitted api_url defaults to empty string.
+	cfgEmpty, err := Parse([]byte(`telegram: { token: "t" }` + baseAI))
+	if err != nil {
+		t.Fatalf("Parse empty api_url: %v", err)
+	}
+	if cfgEmpty.Telegram.APIURL != "" {
+		t.Fatalf("expected empty api_url, got %q", cfgEmpty.Telegram.APIURL)
+	}
+
+	// 2. Valid http and https URLs have trailing slashes trimmed.
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{raw: "http://127.0.0.1:8081/", want: "http://127.0.0.1:8081"},
+		{raw: "https://bot-api.example.com/tg///", want: "https://bot-api.example.com/tg"},
+	} {
+		cfg, err := Parse([]byte(`telegram: { token: "t", api_url: "` + tc.raw + `" }` + baseAI))
+		if err != nil {
+			t.Fatalf("Parse(%q) failed: %v", tc.raw, err)
+		}
+		if cfg.Telegram.APIURL != tc.want {
+			t.Fatalf("Parse(%q): expected %q, got %q", tc.raw, tc.want, cfg.Telegram.APIURL)
+		}
+	}
+
+	// 3. Env override BOT_TELEGRAM_API_URL takes precedence and trims trailing slash.
+	t.Run("env_override", func(t *testing.T) {
+		t.Setenv("BOT_TELEGRAM_API_URL", "http://telegram-bot-api:8081/")
+		cfg, err := Parse([]byte(`telegram: { token: "t", api_url: "https://ignored.example.com" }` + baseAI))
+		if err != nil {
+			t.Fatalf("Parse with env override: %v", err)
+		}
+		if cfg.Telegram.APIURL != "http://telegram-bot-api:8081" {
+			t.Fatalf("expected env override api_url, got %q", cfg.Telegram.APIURL)
+		}
+	})
+
+	// 4. Invalid URLs are rejected.
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{name: "missing scheme", raw: "127.0.0.1:8081"},
+		{name: "unsupported scheme", raw: "ftp://bot-api.example.com"},
+		{name: "missing host", raw: "https://"},
+		{name: "contains query", raw: "http://127.0.0.1:8081?foo=bar"},
+		{name: "contains fragment", raw: "https://bot-api.example.com#frag"},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(`telegram: { token: "t", api_url: "` + tc.raw + `" }` + baseAI))
+			if err == nil || !strings.Contains(err.Error(), "telegram.api_url") {
+				t.Fatalf("expected telegram.api_url validation error for %q, got %v", tc.raw, err)
+			}
+		})
+	}
+}

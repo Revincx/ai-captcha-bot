@@ -27,7 +27,7 @@
 ### 1. 环境准备
 
 - Go 1.26+（使用纯 Go SQLite，无需 CGO / gcc）
-- Telegram Bot Token（向 [@BotFather](https://t.me/BotFather) 申请）
+- Telegram Bot Token（向 [@BotFather](https://t.me/BotFather) 申请）；可选通过 `telegram.api_url`（或环境变量 `BOT_TELEGRAM_API_URL`）指定自建 Telegram Bot API 服务器地址（留空则默认使用官方 `https://api.telegram.org`）
 - 至少一个 Gemini Decisions 2 Provider 凭据（启用 `ai.enabled` 时），或 Cloudflare Turnstile 凭据（仅启用 `web_captcha.enabled` 时），二者至少开启一项
 
 ### 2. 配置与运行

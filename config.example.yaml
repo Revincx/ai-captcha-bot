@@ -1,5 +1,8 @@
 telegram:
   token: "${TELEGRAM_BOT_TOKEN}"
+  # Optional self-hosted Telegram Bot API server base URL (e.g. "http://127.0.0.1:8081" or "https://bot-api.example.com")
+  # Leave empty to use the official https://api.telegram.org endpoint.
+  api_url: ""
   # polling | webhook
   mode: polling
   # Required only when mode is webhook

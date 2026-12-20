@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -39,6 +40,7 @@ func main() {
 		"log_level", cfg.Log.Level,
 		"log_format", cfg.Log.Format,
 		"telegram_mode", cfg.Telegram.Mode,
+		"telegram_api_url", redactURL(cfg.Telegram.APIURL),
 		"sqlite_path", cfg.Storage.SQLitePath,
 		"ai_enabled", cfg.AI.IsEnabled(),
 		"web_captcha_enabled", cfg.WebCaptcha.Enabled,
@@ -97,7 +99,7 @@ func main() {
 		logger.Info("AI evaluation disabled; incoming verifications will directly use web captcha")
 	}
 
-	tgBot, err := telego.NewBot(cfg.Telegram.Token)
+	tgBot, err := newTelegoBot(cfg.Telegram)
 	if err != nil {
 		logger.Error("init telego bot failed", "err", err)
 		os.Exit(1)
@@ -170,6 +172,25 @@ func main() {
 		os.Exit(1)
 	}
 	logger.Info("bot shut down gracefully")
+}
+
+func newTelegoBot(cfg config.TelegramConfig) (*telego.Bot, error) {
+	var opts []telego.BotOption
+	if cfg.APIURL != "" {
+		opts = append(opts, telego.WithAPIServer(cfg.APIURL))
+	}
+	return telego.NewBot(cfg.Token, opts...)
+}
+
+func redactURL(raw string) string {
+	if raw == "" {
+		return "default"
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid>"
+	}
+	return u.Redacted()
 }
 
 func newLogger(logCfg config.LogConfig) *slog.Logger {
