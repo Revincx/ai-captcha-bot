@@ -24,3 +24,8 @@ data/
 .idea/
 .vscode/
 *.swp
+
+__pycache__
+
+test/
+temp/

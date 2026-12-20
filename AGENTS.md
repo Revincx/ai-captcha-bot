@@ -16,7 +16,9 @@ AI Coding Agent 开发与协作规范（`ai-captcha-bot`）。
 | `internal/provider` | 统一 `Provider` 接口、命名 `Registry`、退避重试与 3 个 Provider 适配器 |
 | `internal/store` | SQLite 初始化、幂等 DDL 迁移、`group` / `cache` / `pending` / `audit` 仓储 |
 | `internal/cache` | L1 内存 TTL Map + L2 SQLite 二级缓存、`singleflight` 并发防击穿 |
-| `internal/evaluator` | 防 Prompt Injection 序列化、Gemini Decision 2 多维度问题集构造、确定性策略判定 |
+| `internal/evaluator` | 嵌入式提示词 JSON 加载/校验、防 Prompt Injection 序列化、Gemini Decision 2 多维度问题集构造、确定性策略判定 |
+| `prompts` | 独立结构化提示词配置 `decisions_prompt.json` 及 `//go:embed` 嵌入入口 `embed.go` |
+| `scripts` | 离线评分与准确率评测 Python 脚本 `eval_benchmark.py`、标注示例数据集与自动化测试 |
 | `internal/i18n` | Bot 用户交互文案国际化（`zh-hans` / `zh-hant` / `en`）、Telegram `language_code` 自动检测与格式一致性校验 |
 | `internal/bot` | Telego v1 接入、全量信息与头像采集、管理员鉴权、双互斥模式执行、命令与按钮菜单、`FallbackHandler` 扩展接口 |
 

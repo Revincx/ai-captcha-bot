@@ -19,6 +19,7 @@ import (
 type Evaluator struct {
 	registry              *provider.Registry
 	cache                 *cache.DecisionCache
+	prompts               *PromptConfig
 	allowProviderOverride bool
 	timeout               time.Duration
 	logger                *slog.Logger
@@ -34,9 +35,17 @@ func New(registry *provider.Registry, decisionCache *cache.DecisionCache, allowP
 	return &Evaluator{
 		registry:              registry,
 		cache:                 decisionCache,
+		prompts:               DefaultPromptConfig(),
 		allowProviderOverride: allowProviderOverride,
 		timeout:               timeout,
 		logger:                logger,
+	}
+}
+
+// SetPromptConfig overrides the prompt configuration used for decision requests (ignores nil).
+func (e *Evaluator) SetPromptConfig(cfg *PromptConfig) {
+	if cfg != nil {
+		e.prompts = cfg
 	}
 }
 
@@ -64,8 +73,14 @@ func (e *Evaluator) Evaluate(
 		return nil, fmt.Errorf("no AI provider available")
 	}
 
+	promptCfg := e.prompts
+	if promptCfg == nil {
+		promptCfg = DefaultPromptConfig()
+	}
+	promptFP := promptCfg.Fingerprint()
+
 	profileHash := profile.ProfileHash()
-	policyFP := groupCfg.PolicyFingerprint()
+	policyFP := groupCfg.PolicyFingerprint() + ":" + promptFP
 	if e.logger.Enabled(ctx, slog.LevelDebug) {
 		profileJSON, _ := json.Marshal(profile)
 		e.logger.DebugContext(ctx, "starting user evaluation",
@@ -80,6 +95,7 @@ func (e *Evaluator) Evaluate(
 			"bypass_cache", bypassCache,
 			"profile_hash", profileHash,
 			"policy_fingerprint", policyFP,
+			"prompt_fingerprint", promptFP,
 			"profile_json", string(profileJSON),
 		)
 	}
@@ -88,7 +104,7 @@ func (e *Evaluator) Evaluate(
 		callCtx, cancel := context.WithTimeout(c, e.timeout)
 		defer cancel()
 
-		req := BuildDecisionRequest(groupCfg, profile, prov.Model())
+		req := BuildDecisionRequestWithPrompts(promptCfg, groupCfg, profile, prov.Model())
 		resp, err := prov.Decide(callCtx, req)
 		if err != nil {
 			return nil, err

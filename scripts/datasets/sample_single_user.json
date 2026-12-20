@@ -1,0 +1,30 @@
+{
+  "id": "single_zh_dev",
+  "note": "Single-record JSON file example with optional avatar_path",
+  "group_config": {
+    "preset": "balanced",
+    "chat_title": "Go & Cloud Native Developers",
+    "group_description": "A bilingual Chinese/English technical discussion group for Go, Kubernetes, and backend developers.",
+    "allowed_languages": ["zh", "en"],
+    "custom_rules": "No crypto/gambling promotions, no NSFW lures, no scraping bots."
+  },
+  "profile": {
+    "user_id": 238910421,
+    "is_bot": false,
+    "first_name": "林晨",
+    "last_name": "Alex",
+    "username": "linchen_dev",
+    "language_code": "zh-hans",
+    "is_premium": true,
+    "bio": "后端工程师 / Go & Rust / 平时写点开源小工具",
+    "has_emoji_status": true,
+    "profile_photo_count": 3,
+    "avatar_path": "avatars/sample_benign.png",
+    "join_source": "join_request"
+  },
+  "expected": {
+    "is_spam": false,
+    "is_crawling_bot": false,
+    "verdict": "approve"
+  }
+}

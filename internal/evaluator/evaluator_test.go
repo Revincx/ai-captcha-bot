@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -392,4 +393,210 @@ func TestApplyPolicy_MultiLanguage(t *testing.T) {
 			t.Fatalf("expected reason with detected and allowed languages, got %v", res.Reasons)
 		}
 	})
+}
+
+func TestDefaultPromptConfig_MatchesEmbeddedFileAndCommonLanguages(t *testing.T) {
+	embedded := DefaultPromptConfig()
+	if err := embedded.Validate(); err != nil {
+		t.Fatalf("embedded prompt config invalid: %v", err)
+	}
+	if len(embedded.Fingerprint()) != 64 {
+		t.Fatalf("expected 64-char sha256 fingerprint, got %q", embedded.Fingerprint())
+	}
+
+	fromDisk, err := LoadPromptConfigFile("../../prompts/decisions_prompt.json")
+	if err != nil {
+		t.Fatalf("LoadPromptConfigFile: %v", err)
+	}
+	if fromDisk.Fingerprint() != embedded.Fingerprint() {
+		t.Fatalf("disk fingerprint %s != embedded fingerprint %s", fromDisk.Fingerprint(), embedded.Fingerprint())
+	}
+
+	for _, opt := range domain.CommonLanguages {
+		if _, ok := embedded.LanguageDescriptions.Common[opt.Code]; !ok {
+			t.Fatalf("common language %q missing from language_descriptions.common", opt.Code)
+		}
+	}
+}
+
+func TestParsePromptConfig_StringOrLines(t *testing.T) {
+	raw, err := os.ReadFile("../../prompts/decisions_prompt.json")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	tmpl := doc["input_template"].(map[string]any)
+	rawLines := tmpl["system_preamble"].([]any)
+	lines := make([]string, len(rawLines))
+	for i, v := range rawLines {
+		lines[i] = v.(string)
+	}
+	tmpl["system_preamble"] = strings.Join(lines, "\n")
+
+	rewritten, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	parsed, err := ParsePromptConfig(rewritten)
+	if err != nil {
+		t.Fatalf("ParsePromptConfig: %v", err)
+	}
+	if parsed.Fingerprint() != DefaultPromptConfig().Fingerprint() {
+		t.Fatalf("expected identical fingerprint for string vs array system_preamble")
+	}
+	if parsed.InputTemplate.SystemPreamble != DefaultPromptConfig().InputTemplate.SystemPreamble {
+		t.Fatalf("expected identical system_preamble text")
+	}
+}
+
+func TestParsePromptConfig_ValidationErrors(t *testing.T) {
+	loadDoc := func(t *testing.T) map[string]any {
+		t.Helper()
+		raw, err := os.ReadFile("../../prompts/decisions_prompt.json")
+		if err != nil {
+			t.Fatalf("ReadFile: %v", err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("Unmarshal: %v", err)
+		}
+		return doc
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(doc map[string]any) []byte
+	}{
+		{
+			name: "invalid json",
+			mutate: func(_ map[string]any) []byte {
+				return []byte("{not valid json")
+			},
+		},
+		{
+			name: "bad schema version",
+			mutate: func(doc map[string]any) []byte {
+				doc["schema_version"] = 2
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+		{
+			name: "missing question",
+			mutate: func(doc map[string]any) []byte {
+				qs := doc["questions"].(map[string]any)
+				delete(qs, "spam_score")
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+		{
+			name: "wrong question type",
+			mutate: func(doc map[string]any) []byte {
+				qs := doc["questions"].(map[string]any)
+				spam := qs["spam_score"].(map[string]any)
+				spam["type"] = "noul"
+				delete(spam, "criteria")
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+		{
+			name: "missing allowed_languages placeholder",
+			mutate: func(doc map[string]any) []byte {
+				qs := doc["questions"].(map[string]any)
+				lang := qs["language_match_score"].(map[string]any)
+				lang["instructions"] = "No placeholder here"
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+		{
+			name: "missing overall_risk key",
+			mutate: func(doc map[string]any) []byte {
+				qs := doc["questions"].(map[string]any)
+				overall := qs["overall_risk"].(map[string]any)
+				criteria := overall["criteria"].(map[string]any)
+				delete(criteria, "high_risk")
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+		{
+			name: "empty score criteria item",
+			mutate: func(doc map[string]any) []byte {
+				qs := doc["questions"].(map[string]any)
+				spam := qs["spam_score"].(map[string]any)
+				spam["criteria"] = []string{"ok", "   "}
+				b, _ := json.Marshal(doc)
+				return b
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := tc.mutate(loadDoc(t))
+			if _, err := ParsePromptConfig(raw); err == nil {
+				t.Fatalf("expected error for case %q, got nil", tc.name)
+			}
+		})
+	}
+}
+
+func TestBuildDecisionRequestWithPrompts_CustomOverride(t *testing.T) {
+	raw, err := os.ReadFile("../../prompts/decisions_prompt.json")
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	tmpl := doc["input_template"].(map[string]any)
+	tmpl["system_preamble"] = "CUSTOM SYSTEM PREAMBLE"
+	qs := doc["questions"].(map[string]any)
+	spam := qs["spam_score"].(map[string]any)
+	spam["instructions"] = "CUSTOM SPAM INSTRUCTIONS"
+	spam["criteria"] = []string{"custom level 0", "custom level 1"}
+
+	rewritten, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	customCfg, err := ParsePromptConfig(rewritten)
+	if err != nil {
+		t.Fatalf("ParsePromptConfig: %v", err)
+	}
+	if customCfg.Fingerprint() == DefaultPromptConfig().Fingerprint() {
+		t.Fatalf("expected custom prompt config to have different fingerprint")
+	}
+
+	gCfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode:       domain.ModeJoinRequest,
+		EnableSpam: true,
+	})
+	req := BuildDecisionRequestWithPrompts(customCfg, gCfg, domain.UserProfile{UserID: 7, FirstName: "Test"}, "gemini-decision-2")
+	if !strings.HasPrefix(req.Input[0].Text, "CUSTOM SYSTEM PREAMBLE") {
+		t.Fatalf("expected custom preamble, got: %s", req.Input[0].Text)
+	}
+	spamQ := req.Questions[qSpamScore]
+	if spamQ.Instructions != "CUSTOM SPAM INSTRUCTIONS" {
+		t.Fatalf("unexpected spam instructions: %q", spamQ.Instructions)
+	}
+	if len(spamQ.ScoreCriteria) != 2 || spamQ.ScoreCriteria[0] != "custom level 0" {
+		t.Fatalf("unexpected spam criteria: %v", spamQ.ScoreCriteria)
+	}
+
+	// Mutating returned request slices must not affect customCfg or defaultPromptConfig.
+	spamQ.ScoreCriteria[0] = "mutated"
+	if customCfg.Questions[qSpamScore].ScoreCriteria[0] != "custom level 0" {
+		t.Fatalf("customCfg ScoreCriteria was mutated")
+	}
+	if strings.HasPrefix(string(DefaultPromptConfig().InputTemplate.SystemPreamble), "CUSTOM") {
+		t.Fatalf("DefaultPromptConfig was mutated")
+	}
 }

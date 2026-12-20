@@ -112,3 +112,69 @@ make build
 5. **安全校验**：严格校验 Telegram `initData` 的 HMAC-SHA256 签名与 `auth_date` 时效、禁止重复参数、强绑定 `user.id`（及 Guard Bot `chat_join_request_query_id` / `start_param`）、服务端 `/siteverify` 校验 `hostname` 与 `action`、原子状态流转防重放并发绕过，并设置严格 CSP 与 `Referrer-Policy: no-referrer`。
 
 详见 [docs/architecture.md](docs/architecture.md)。
+
+## 提示词配置（`prompts/decisions_prompt.json`）
+
+所有发送给 Gemini Decisions 2 API 的系统前缀、防注入包裹标签、语言描述映射与 7 个评估维度的问题/评分标准均已抽取到 [prompts/decisions_prompt.json](prompts/decisions_prompt.json)，编译时由 [prompts/embed.go](prompts/embed.go) 通过 `//go:embed` 嵌入二进制中：
+
+- 审阅或调整提示词只需编辑 `prompts/decisions_prompt.json` 并重新构建。
+- `internal/evaluator` 在启动与测试时会对 JSON 结构、必填问题、题型及占位符（`{{allowed_languages}}`、`{{code}}`）执行严格校验。
+- 提示词的规范化 SHA-256 指纹会自动拼入缓存键 `policy_fingerprint`，修改提示词并重启后旧缓存会自动失效，无需手动清库。
+
+## 离线评分与准确率评测脚本
+
+[scripts/eval_benchmark.py](scripts/eval_benchmark.py) 读取同一份 `prompts/decisions_prompt.json`，并严格复用 Go 端的请求构造（防注入 JSON 转义、头像多模态编码）与策略判定逻辑，用于测试单个账号或批量标注数据集的判定效果与准确率。核心流程仅依赖 Python 3 标准库（仅 GCP Service Account / ADC 鉴权时按需导入 `google-auth`）。
+
+### 环境变量凭据
+
+| Provider | 必需环境变量 | 可选环境变量 |
+| :--- | :--- | :--- |
+| `aistudio` | `GEMINI_API_KEY` | `GEMINI_BASE_URL` / `AI_BASE_URL`、`AI_MODEL` |
+| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_BASE_URL` / `AI_BASE_URL`、`OPENROUTER_HTTP_REFERER`、`OPENROUTER_APP_TITLE`、`AI_MODEL` |
+| `gcp_agent_platform` | `GCP_PROJECT_ID`（或 `GCP_BASE_URL`）+ 以下任一鉴权 | `GCP_LOCATION`（默认 `global`）、`GCP_CREDENTIALS_JSON` / `GCP_CREDENTIALS_FILE` / `GOOGLE_APPLICATION_CREDENTIALS` / `GCP_ACCESS_TOKEN` / `GCP_API_KEY` |
+
+可通过 `--provider` 或 `AI_PROVIDER` 指定 Provider，未指定时按 `GEMINI_API_KEY` → `OPENROUTER_API_KEY` → `GCP_PROJECT_ID` 自动识别。
+
+### 使用示例
+
+```bash
+# 1. 无凭据干跑校验批量数据集（10 条含正常/垃圾/爬虫/提示词注入/边界样本，其中 3 条附带可选头像）
+python3 scripts/eval_benchmark.py --input scripts/datasets/sample_dataset.json --dry-run
+
+# 2. 批量评测标注数据集并导出完整 JSON 报告
+export GEMINI_API_KEY=your-key
+python3 scripts/eval_benchmark.py \
+  --input scripts/datasets/sample_dataset.json \
+  --concurrency 2 \
+  --output reports/bench.json
+
+# 3. 测试单条 JSON 文件（支持结构化样本文件或直接导出的扁平用户 profile JSON；也可用位置参数传入）
+python3 scripts/eval_benchmark.py --input scripts/datasets/sample_single_user.json --dry-run
+python3 scripts/eval_benchmark.py scripts/datasets/sample_single_user.json --allowed-languages zh,en
+
+# 4. 测试单条内联 JSON 账号（支持直接粘贴 debug 日志中的 profile_json 并附带标注）
+python3 scripts/eval_benchmark.py \
+  --json '{"user_id":123456789,"first_name":"Alice","bio":"Hi","is_spam":false,"is_crawling_bot":false}' \
+  --allowed-languages zh,en
+
+# 5. 使用 .env 文件并切换到 OpenRouter
+python3 scripts/eval_benchmark.py --env-file .env --provider openrouter --input scripts/datasets/sample_dataset.json
+```
+
+#### 可选头像字段说明（支持文件路径与 Base64）
+
+每条用户的 `profile` 中头像均为可选字段（无头像时省略、设为 `null` 或留空字符串即可，脚本不会发送 `avatar_risk` 问题）：
+
+- `avatar_path`：本地图片路径（相对路径优先相对于数据集/单条 JSON 文件所在目录解析，也支持绝对路径）。
+- `avatar_base64`：原始 Base64 字符串或 `data:<mime>;base64,<data>` URI（可选配合 `avatar_mime_type`）。
+- `avatar`：简写字段，可为文件路径字符串、Base64 / Data URI 字符串，或对象 `{"path"|"file_path": "...", "base64": "...", "mime_type": "..."}`。
+- 头像体积上限默认为 `2MB`；导出 JSON 报告时会自动将内联 Base64 脱敏为 `<base64 omitted: N chars>`，并保留 `avatar.attached` / `mime_type` / `bytes` 元信息。
+- 若附加了头像且未显式提供 `profile_photo_count`，脚本会自动将其补全为 `1`。
+
+输出包含每个样本的各维度归一化打分、原始分、置信度、`detected_language`、`overall_risk`、`composite_risk`、`verdict` 及理由，并汇总 **Spam 检测**、**Crawling Bot 检测**、**整体恶意账号（strict=`reject` 与 intercept=`reject+borderline`）** 及 **3 分类精确判定** 的准确率、Precision、Recall、F1、混淆矩阵、耗时与 Token 消耗。
+
+### 运行脚本测试
+
+```bash
+pytest -v scripts/test_eval_benchmark.py
+```
