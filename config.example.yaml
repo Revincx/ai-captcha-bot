@@ -15,8 +15,8 @@ telegram:
 ai:
   # Must match one of the keys in providers below
   default_provider: aistudio
-  # Allow group admins to switch between configured named providers (never exposes keys)
-  allow_group_provider_override: true
+  # Internal server-side routing flag (not exposed in Telegram bot UI)
+  allow_group_provider_override: false
   timeout: 15s
   # Retry count for transient HTTP 429 / 5xx / network errors
   max_retries: 1
@@ -84,6 +84,8 @@ defaults:
   # AI error/timeout policy: pending (default, reserved for future fallback/Mini App) | fail_open | fail_closed
   error_policy: pending
   allowed_languages: []
+  # Bot UI display language default: auto (follow Telegram user language_code) | zh-hans | zh-hant | en
+  bot_language: auto
   cache_enabled: true
   cache_ttl_sec: 3600
 

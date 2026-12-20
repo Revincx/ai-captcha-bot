@@ -123,6 +123,7 @@ type GroupConfig struct {
 	ErrorPolicy      ErrorPolicy      `json:"error_policy"`
 
 	AllowedLanguages []string `json:"allowed_languages,omitempty"`
+	BotLanguage      string   `json:"bot_language,omitempty"`
 	GroupDescription string   `json:"group_description,omitempty"`
 	CustomRules      string   `json:"custom_rules,omitempty"`
 
@@ -153,6 +154,7 @@ type GroupDefaults struct {
 	BorderlineAction           BorderlineAction
 	ErrorPolicy                ErrorPolicy
 	AllowedLanguages           []string
+	BotLanguage                string
 	CacheEnabled               bool
 	CacheTTLSec                int
 }
@@ -181,6 +183,7 @@ func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
 		BorderlineAction:           d.BorderlineAction,
 		ErrorPolicy:                d.ErrorPolicy,
 		AllowedLanguages:           langs,
+		BotLanguage:                d.BotLanguage,
 		CacheEnabled:               d.CacheEnabled,
 		CacheTTLSec:                d.CacheTTLSec,
 		UpdatedAt:                  time.Now().UTC(),

@@ -7,6 +7,7 @@ import (
 	"github.com/mymmrac/telego"
 
 	"github.com/revincx/ai-captcha-bot/internal/domain"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 )
 
 const adminCacheTTL = 60 * time.Second
@@ -62,7 +63,7 @@ func (s *Service) isGroupAdmin(ctx context.Context, chatID, userID, senderChatID
 }
 
 // checkBotPermissions inspects the bot's own administrator permissions against the target mode.
-func (s *Service) checkBotPermissions(ctx context.Context, chatID int64, mode domain.VerificationMode) []string {
+func (s *Service) checkBotPermissions(ctx context.Context, chatID int64, mode domain.VerificationMode, loc i18n.Locale) []string {
 	if mode == domain.ModeOff || s.botID == 0 {
 		return nil
 	}
@@ -71,29 +72,29 @@ func (s *Service) checkBotPermissions(ctx context.Context, chatID int64, mode do
 		UserID: s.botID,
 	})
 	if err != nil {
-		return []string{"无法获取 Bot 权限，请确认 Bot 仍在群内。"}
+		return []string{i18n.T(loc, i18n.KeyPermFetchFailed)}
 	}
 	admin, ok := member.(*telego.ChatMemberAdministrator)
 	if !ok {
 		if _, isOwner := member.(*telego.ChatMemberOwner); isOwner {
 			return nil
 		}
-		return []string{"Bot 当前不是群管理员，请先设为管理员。"}
+		return []string{i18n.T(loc, i18n.KeyPermNotAdmin)}
 	}
 
 	var warnings []string
 	switch mode {
 	case domain.ModeJoinRequest:
 		if !admin.CanInviteUsers {
-			warnings = append(warnings, "join_request 模式需要开启「邀请用户 (Invite Users)」权限以审批入群申请。")
+			warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedInvite))
 		}
 	case domain.ModePostJoin:
 		if !admin.CanRestrictMembers {
-			warnings = append(warnings, "post_join 模式需要开启「封禁/限制用户 (Restrict Members)」权限。")
+			warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedRestrict))
 		}
 	}
 	if !admin.CanDeleteMessages {
-		warnings = append(warnings, "建议开启「删除消息 (Delete Messages)」权限以便清理命令提示。")
+		warnings = append(warnings, i18n.T(loc, i18n.KeyPermSuggestDelete))
 	}
 	return warnings
 }

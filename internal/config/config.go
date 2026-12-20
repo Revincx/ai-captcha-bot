@@ -9,6 +9,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/revincx/ai-captcha-bot/internal/domain"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 )
 
 const (
@@ -97,6 +98,7 @@ type DefaultsConfig struct {
 	BorderlineAction           string   `yaml:"borderline_action"`
 	ErrorPolicy                string   `yaml:"error_policy"`
 	AllowedLanguages           []string `yaml:"allowed_languages"`
+	BotLanguage                string   `yaml:"bot_language"`
 	CacheEnabled               *bool    `yaml:"cache_enabled"`
 	CacheTTLSec                *int     `yaml:"cache_ttl_sec"`
 }
@@ -214,6 +216,11 @@ func (c *Config) applyDefaults() {
 		c.Defaults.ErrorPolicy = string(domain.ErrorPolicyPending)
 	}
 	c.Defaults.AllowedLanguages = domain.NormalizeLanguages(c.Defaults.AllowedLanguages)
+	if strings.TrimSpace(c.Defaults.BotLanguage) == "" {
+		c.Defaults.BotLanguage = i18n.BotLangAuto
+	} else if parsed, ok := i18n.ParseBotLanguageSetting(c.Defaults.BotLanguage); ok {
+		c.Defaults.BotLanguage = parsed
+	}
 
 	if c.Log.Level == "" {
 		c.Log.Level = "info"
@@ -272,6 +279,9 @@ func (c *Config) Validate() error {
 	if !domain.ErrorPolicy(c.Defaults.ErrorPolicy).Valid() {
 		return fmt.Errorf("defaults.error_policy %q is invalid", c.Defaults.ErrorPolicy)
 	}
+	if _, ok := i18n.ParseBotLanguageSetting(c.Defaults.BotLanguage); !ok {
+		return fmt.Errorf("defaults.bot_language %q is invalid (expected auto, zh-hans, zh-hant, or en)", c.Defaults.BotLanguage)
+	}
 	return nil
 }
 
@@ -321,6 +331,7 @@ func (c *Config) GroupDefaults() domain.GroupDefaults {
 		BorderlineAction:           domain.BorderlineAction(c.Defaults.BorderlineAction),
 		ErrorPolicy:                domain.ErrorPolicy(c.Defaults.ErrorPolicy),
 		AllowedLanguages:           c.Defaults.AllowedLanguages,
+		BotLanguage:                c.Defaults.BotLanguage,
 		CacheEnabled:               boolOr(c.Defaults.CacheEnabled, true),
 		CacheTTLSec:                ttlSec,
 	}

@@ -1,0 +1,235 @@
+package i18n
+
+var catalogZhHant = map[Key]string{
+	KeyCommonOn:        "開啟",
+	KeyCommonOff:       "關閉",
+	KeyCommonUnlimited: "不限",
+	KeyCommonNotSet:    "未設定",
+	KeyCommonClosed:    "已關閉",
+	KeyCommonBack:      "⬅️ 返回主選單",
+	KeyCommonClose:     "✖️ 關閉",
+	KeyCommonInvalidOp: "無效操作",
+	KeyCommonReadErr:   "讀取群組設定失敗，請稍後再試。",
+	KeyCommonSaveErr:   "儲存設定失敗，請稍後再試。",
+	KeyCommonAuto:      "自動跟隨 Telegram",
+	KeyCommonAutoFmt:   "自動（%s）",
+
+	KeyDurationDays:    "%d天",
+	KeyDurationHours:   "%d小時",
+	KeyDurationMinutes: "%d分鐘",
+	KeyDurationSeconds: "%d秒",
+
+	KeyCacheKeyUserGroup:    "按使用者和群組",
+	KeyCacheKeyProfileAware: "資料變更後重查",
+
+	KeyRiskSafe:       "安全",
+	KeyRiskSuspicious: "可疑",
+	KeyRiskHigh:       "高風險",
+	KeyLangOther:      "其他語言",
+	KeyLangUnknown:    "未知",
+
+	KeyModeOff:           "關閉",
+	KeyModeJoinRequest:   "審批入群申請",
+	KeyModePostJoin:      "入群後驗證",
+	KeyFailKick:          "踢出群組",
+	KeyFailBan:           "永久封鎖",
+	KeyFailMute:          "保持禁言",
+	KeyBorderlinePending: "暫不處理",
+	KeyBorderlineReject:  "直接拒絕",
+	KeyBorderlineApprove: "直接放行",
+	KeyErrorPending:      "暫不處理",
+	KeyErrorFailOpen:     "出錯時放行",
+	KeyErrorFailClosed:   "出錯時攔截",
+	KeyVerdictApprove:    "✅ 通過",
+	KeyVerdictBorderline: "🟡 待定",
+	KeyVerdictReject:     "🚫 拒絕",
+
+	KeyAuthGroupOnly:     "請在群組裡使用這個指令，或在群組裡發 /settings 後點「在私聊中設定」。",
+	KeyAuthAdminOnly:     "⛔ 只有群組管理員可以使用這個指令。",
+	KeyAuthAdminOnlyDM:   "⛔ 你不是這個群組的管理員，無法修改設定。",
+	KeyAuthAdminOnlyCB:   "只有群組管理員可以操作",
+	KeyPermHeader:        "⚠️ 權限提醒",
+	KeyPermFetchFailed:   "無法查看機器人權限，請確認機器人還在群組裡。",
+	KeyPermNotAdmin:      "機器人還不是群組管理員，請先將它設為管理員。",
+	KeyPermNeedInvite:    "使用「審批入群申請」模式時，請給機器人開啟「邀請使用者」權限。",
+	KeyPermNeedRestrict:  "使用「入群後驗證」模式時，請給機器人開啟「封鎖/限制使用者」權限。",
+	KeyPermSuggestDelete: "建議同時開啟「刪除訊息」權限，方便清理指令提示。",
+
+	KeyCmdStartWelcome: "<b>👋 入群驗證機器人</b>\n" +
+		"幫你自動審核新成員、攔住廣告帳號和惡意機器人。\n\n" +
+		"• 把機器人拉進群組並設為管理員\n" +
+		"• 在群組裡傳送 /settings 開啟按鈕設定面板\n" +
+		"• 支援「審批入群申請」和「入群後驗證」兩種方式（二選一）\n" +
+		"• 傳送 /setlang 可以切換介面語言（預設自動跟隨 Telegram）\n" +
+		"• 傳送 /help 查看所有指令說明",
+	KeyCmdHelp: "<b>📖 指令與權限說明</b>\n\n" +
+		"<b>管理員指令</b>\n" +
+		"/settings 或 /config — 開啟按鈕設定面板\n" +
+		"/mode [off|join_request|post_join] — 查看或切換驗證方式\n" +
+		"/status — 查看本群設定、快取和近 24 小時統計\n" +
+		"/check [使用者ID] — 回覆某人訊息或輸入使用者ID，試測一下風險評分\n" +
+		"/cache [stats|clear [使用者ID]] — 查看或清空快取\n" +
+		"/setlang [auto|zh-hans|zh-hant|en] — 設定機器人介面語言\n" +
+		"/setprompt &lt;規則內容|clear&gt; — 給本群新增補充審核規則\n\n" +
+		"<b>需要的管理員權限</b>\n" +
+		"• 審批入群申請：需要「邀請使用者」權限\n" +
+		"• 入群後驗證：需要「封鎖/限制使用者」權限\n" +
+		"• 兩種方式都建議開啟「刪除訊息」權限",
+	KeyCmdModeCurrent:    "目前驗證方式: <b>%s</b>\n可選: <code>off</code> 關閉 | <code>join_request</code> 審批入群申請 | <code>post_join</code> 入群後驗證\n同一時間只能開一種。",
+	KeyCmdModeInvalid:    "參數不對，請填寫: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。",
+	KeyCmdModeSwitchFail: "切換失敗，請稍後再試。",
+	KeyCmdModeSwitched:   "✅ 已將本群驗證方式改為: <b>%s</b>\n",
+	KeyCmdCheckUsage:     "用法: 回覆某人的訊息傳送 /check，或傳送 <code>/check &lt;使用者ID&gt;</code>。",
+	KeyCmdCheckFailed:    "⚠️ 檢查失敗，請稍後再試。",
+	KeyCmdCacheStats: "<b>🗄️ 快取狀態</b>\n開關: %s | 快取時長: %s | 比對方式: %s\n本群目前快取: <b>%d</b> 筆\n\n" +
+		"清理指令:\n<code>/cache clear</code> — 清空本群快取\n<code>/cache clear &lt;使用者ID&gt;</code> — 清空指定使用者快取",
+	KeyCmdCacheDisabled:   "快取目前未開啟。",
+	KeyCmdCacheBadUserID:  "使用者ID格式不對。",
+	KeyCmdCacheClearFail:  "清空快取失敗，請稍後再試。",
+	KeyCmdCacheClearedUsr: "✅ 已清空使用者 <code>%d</code> 的快取（共 %d 筆）。",
+	KeyCmdCacheClearedGrp: "✅ 已清空本群快取（共 %d 筆）。",
+	KeyCmdCacheUsage:      "用法: <code>/cache stats</code> | <code>/cache clear [使用者ID]</code>",
+	KeyCmdSetLangInvalid:  "不支援這個語言參數。\n用法: <code>/setlang auto</code> | <code>zh-hans</code> | <code>zh-hant</code> | <code>en</code>",
+	KeyCmdSetLangUpdated:  "✅ 介面語言已改為: <b>%s</b>",
+	KeyCmdSetPromptCur:    "目前補充規則: <i>%s</i>\n用法: <code>/setprompt 規則內容</code> 或 <code>/setprompt clear</code> 清除",
+	KeyCmdSetPromptTooLng: "規則內容請控制在 600 字以內。",
+	KeyCmdSetPromptClr:    "✅ 已清除本群補充規則。",
+	KeyCmdSetPromptSet:    "✅ 已更新本群補充規則:\n<i>%s</i>",
+
+	KeyReportEvalTitle:    "<b>🔍 入群檢查報告</b>\n",
+	KeyReportEvalUser:     "使用者: <b>%s</b>（<code>%d</code>）\n",
+	KeyReportEvalUsername: "使用者名稱: @%s\n",
+	KeyReportEvalBio:      "簡介: <i>%s</i>\n",
+	KeyReportEvalAvatar:   "頭像數量: %d",
+	KeyReportEvalAvatarIn: "，已分析頭像",
+	KeyReportEvalVerdict:  "結論: <b>%s</b>\n",
+	KeyReportEvalComp:     "綜合風險: <code>%s</code> <b>%.2f</b>\n\n",
+	KeyReportEvalSpam:     "• 廣告/騷擾風險: <code>%s</code> %.2f（可信度 %.2f）\n",
+	KeyReportEvalBot:      "• 機器人/採集風險: <code>%s</code> %.2f（可信度 %.2f）\n",
+	KeyReportEvalLangMat:  "• 語言符合度: <code>%s</code> %.2f（可信度 %.2f）\n",
+	KeyReportEvalLangDet:  "• 識別出的語言: %s（可信度 %.2f）\n",
+	KeyReportEvalAuth:     "• 資料可信度: <code>%s</code> %.2f（可信度 %.2f）\n",
+	KeyReportEvalAvatarR:  "• 頭像異常風險: <code>%s</code> %.2f（可信度 %.2f）\n",
+	KeyReportEvalOverall:  "• 綜合判斷: <b>%s</b>（可信度 %.2f）\n",
+	KeyReportEvalReasons:  "\n判斷原因:\n",
+	KeyReportEvalLive:     "即時檢查",
+	KeyReportEvalCached:   "命中快取",
+	KeyReportEvalMeta:     "\n來源: %s | 耗時: %d 毫秒",
+
+	KeyReportStatusTitle:  "<b>📊 本群驗證狀態</b>\n",
+	KeyReportStatusChatID: "群組編號: <code>%d</code>\n",
+	KeyReportStatusMode:   "驗證方式: <b>%s</b>\n",
+	KeyReportStatusBotLn:  "機器人介面語言: <b>%s</b>\n",
+	KeyReportStatusUsrLn:  "允許的使用者語言: %s\n",
+	KeyReportStatusCache:  "快取: %s（時長 %s，目前 %d 筆）\n",
+	KeyReportStatusPend:   "待處理紀錄: %d 筆\n",
+	KeyReportStatusPolicy: "拿不準時: %s | 出錯時: %s\n",
+	KeyReportStatusFailA:  "驗證未通過時: %s\n",
+	KeyReportStatusThresh: "攔截標準: 廣告 %.2f | 機器人 %.2f | 語言不符 %.2f | 綜合 %.2f | 待定 %.2f\n",
+	KeyReportStatusRules:  "補充規則: <i>%s</i>\n",
+	KeyReportStatus24h:    "\n<b>近 24 小時統計</b>\n",
+	KeyReportStatusTotal:  "共處理 %d 次 | ✅ 通過 %d | 🚫 拒絕 %d | 🟡 待定 %d | ⚠️ 出錯 %d\n",
+	KeyReportStatusHit:    "快取命中率: %.1f%%（%d/%d）\n",
+
+	KeyMenuHomeText: "<b>⚙️ 入群驗證設定</b>\n" +
+		"群組編號: <code>%d</code>\n" +
+		"• 驗證方式: <b>%s</b>\n" +
+		"• 介面語言: <b>%s</b>\n" +
+		"• 允許的使用者語言: %s\n" +
+		"• 快取: %s（時長 %s）\n" +
+		"• 拿不準時: %s | 出錯時: %s",
+	KeyMenuBtnMode:      "🔀 驗證方式",
+	KeyMenuBtnThresh:    "🎯 嚴格程度",
+	KeyMenuBtnDims:      "🧩 檢查項目",
+	KeyMenuBtnAct:       "⚡ 處理方式",
+	KeyMenuBtnLangCache: "🌐 語言與快取",
+	KeyMenuBtnBotLang:   "🗣️ 介面語言",
+	KeyMenuBtnDM:        "📩 在私聊中設定",
+
+	KeyMenuModeText:       "<b>🔀 選擇驗證方式</b>\n同一個群組只能選其中一種方式：\n\n目前方式: <b>%s</b>\n",
+	KeyMenuModeBtnOff:     "關閉",
+	KeyMenuModeBtnJR:      "審批入群申請",
+	KeyMenuModeBtnPJ:      "入群後驗證",
+	KeyMenuThreshText:     "<b>🎯 嚴格程度與攔截標準</b>\n分數越高越容易放行，分數越低越嚴格：\n\n• 廣告/騷擾攔截線: <code>%.2f</code>\n• 機器人/採集攔截線: <code>%.2f</code>\n• 綜合風險攔截線: <code>%.2f</code>\n• 拿不準待定線: <code>%.2f</code>\n• 語言不符攔截線: <code>%.2f</code>",
+	KeyMenuPresetRelaxed:  "寬鬆",
+	KeyMenuPresetBalanced: "標準",
+	KeyMenuPresetStrict:   "嚴格",
+	KeyMenuBtnSpamMinus:   "廣告 -",
+	KeyMenuBtnSpamPlus:    "廣告 +",
+	KeyMenuBtnBotMinus:    "機器人 -",
+	KeyMenuBtnBotPlus:     "機器人 +",
+	KeyMenuBtnCompMinus:   "綜合 -",
+	KeyMenuBtnCompPlus:    "綜合 +",
+	KeyMenuBtnBorderMinus: "待定 -",
+	KeyMenuBtnBorderPlus:  "待定 +",
+	KeyMenuBtnLangMinus:   "語言不符 -",
+	KeyMenuBtnLangPlus:    "語言不符 +",
+
+	KeyMenuDimsText:  "<b>🧩 檢查項目開關</b>\n點一下就能開啟或關閉對應檢查：",
+	KeyMenuDimSpam:   "廣告/騷擾識別",
+	KeyMenuDimBot:    "機器人/採集識別",
+	KeyMenuDimLang:   "語言符合",
+	KeyMenuDimAuth:   "資料可信度",
+	KeyMenuDimAvatar: "頭像圖片檢查",
+	KeyMenuActText: "<b>⚡ 處理方式</b>\n" +
+		"• 入群後驗證未通過時: <b>%s</b>\n" +
+		"• 拿不準時: <b>%s</b>\n" +
+		"• 檢查出錯或逾時時: <b>%s</b>\n\n" +
+		"<i>說明：選擇「暫不處理」會先留著並記錄下來，方便後續接入其他驗證方式。</i>",
+	KeyMenuActFailKick: "踢出",
+	KeyMenuActFailBan:  "封鎖",
+	KeyMenuActFailMute: "禁言",
+	KeyMenuActBPend:    "拿不準: 暫不處理",
+	KeyMenuActBRej:     "拿不準: 拒絕",
+	KeyMenuActBApp:     "拿不準: 放行",
+	KeyMenuActEPend:    "出錯時: 暫不處理",
+	KeyMenuActEOpen:    "出錯時: 放行",
+	KeyMenuActEClose:   "出錯時: 攔截",
+	KeyMenuLCText: "<b>🌐 允許的使用者語言與快取</b>\n" +
+		"• 允許的使用者語言（可多選，符合任意一種就通過）: %s\n" +
+		"• 語言符合開關: <b>%s</b>%s\n" +
+		"• 快取開關: <b>%s</b>\n" +
+		"• 快取時長: <code>%s</code>\n" +
+		"• 本群目前快取: <b>%d</b> 筆",
+	KeyMenuLCLangOff:   "\n<i>⚠️ 「語言符合」檢查現在是關著的，去「檢查項目」裡開啟後才會生效。</i>",
+	KeyMenuBtnLangClr:  "🌐 不限語言（清空）",
+	KeyMenuBtnCacheOn:  "啟用快取",
+	KeyMenuBtnCacheTTL: "快取時長: %s ↻",
+	KeyMenuBtnCacheClr: "🧹 清空本群快取",
+	KeyMenuBLangText: "<b>🗣️ 選擇機器人介面語言</b>\n" +
+		"目前設定: <b>%s</b>\n\n" +
+		"選「自動跟隨 Telegram」時，會按操作者自己的 Telegram 用戶端語言顯示（简体中文 / 繁體中文 / English）。",
+	KeyMenuSLangText: "<b>🗣️ 設定機器人介面語言</b>\n" +
+		"目前設定: <b>%s</b>\n\n" +
+		"也可以直接傳送指令: <code>/setlang auto|zh-hans|zh-hant|en</code>",
+	KeyMenuBLangAuto: "自動跟隨 Telegram",
+
+	KeyToastModeOff:       "已關閉驗證",
+	KeyToastModeJR:        "已改為審批入群申請",
+	KeyToastModePJ:        "已改為入群後驗證",
+	KeyToastPresetRelaxed: "已切換為寬鬆",
+	KeyToastPresetBal:     "已切換為標準",
+	KeyToastPresetStrict:  "已切換為嚴格",
+	KeyToastThreshSpam:    "廣告攔截線 %.2f",
+	KeyToastThreshBot:     "機器人攔截線 %.2f",
+	KeyToastThreshComp:    "綜合攔截線 %.2f",
+	KeyToastThreshBorder:  "待定線 %.2f",
+	KeyToastThreshLang:    "語言不符攔截線 %.2f",
+	KeyToastDimSpam:       "已切換廣告/騷擾識別",
+	KeyToastDimBot:        "已切換機器人/採集識別",
+	KeyToastDimLang:       "已切換語言符合",
+	KeyToastDimAuth:       "已切換資料可信度",
+	KeyToastDimAvatar:     "已切換頭像圖片檢查",
+	KeyToastFailAction:    "未通過時: %s",
+	KeyToastBorderline:    "拿不準時: %s",
+	KeyToastErrorPolicy:   "出錯時: %s",
+	KeyToastLangAdded:     "已新增語言: %s",
+	KeyToastLangRemoved:   "已移除語言: %s",
+	KeyToastLangInvalid:   "語言無效",
+	KeyToastLangUnlimited: "已設為不限語言",
+	KeyToastCacheToggled:  "已切換快取開關",
+	KeyToastCacheTTL:      "快取時長: %s",
+	KeyToastCacheCleared:  "已清空 %d 筆快取",
+	KeyToastCacheDisabled: "快取未開啟",
+	KeyToastBotLangSet:    "介面語言: %s",
+}

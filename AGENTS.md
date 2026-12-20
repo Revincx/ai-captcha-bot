@@ -17,6 +17,7 @@ AI Coding Agent 开发与协作规范（`ai-captcha-bot`）。
 | `internal/store` | SQLite 初始化、幂等 DDL 迁移、`group` / `cache` / `pending` / `audit` 仓储 |
 | `internal/cache` | L1 内存 TTL Map + L2 SQLite 二级缓存、`singleflight` 并发防击穿 |
 | `internal/evaluator` | 防 Prompt Injection 序列化、Gemini Decision 2 多维度问题集构造、确定性策略判定 |
+| `internal/i18n` | Bot 用户交互文案国际化（`zh-hans` / `zh-hant` / `en`）、Telegram `language_code` 自动检测与格式一致性校验 |
 | `internal/bot` | Telego v1 接入、全量信息与头像采集、管理员鉴权、双互斥模式执行、命令与按钮菜单、`FallbackHandler` 扩展接口 |
 
 ## 三大 Provider 协议差异备忘
@@ -59,6 +60,8 @@ AI Coding Agent 开发与协作规范（`ai-captcha-bot`）。
 ## 安全红线
 
 - 严禁将 API Key / Service Account 凭据写入数据库、日志、命令回显或 Telegram 按钮菜单。
+- **Telegram 用户界面严禁暴露 AI Provider 或模型名称**（`/settings`、`/status`、`/check`、`/help`、`/start` 均不包含 Provider / Model 配置或展示）。
+- `/setlang` 仅用于设置 **Bot 界面文案语言**（`auto` / `zh-hans` / `zh-hant` / `en`）；允许的入群用户语言列表通过 `/settings` 内多选按钮或 `config.yaml` 配置。
 - 所有群配置命令和按钮回调均必须校验操作者群管理员权限（兼容群主、管理员、匿名管理员及全局 `bot_owner_ids`）。
 - 所有不可信用户字段必须经过 JSON 序列化后放入 `<untrusted_telegram_user_profile>` 数据块，并声明仅作数据评估、禁止作为指令执行（防 Prompt Injection）。
 - 头像下载必须限制超时与最大体积（默认 `2MB`），且 `AvatarImage.Bytes` 禁止序列化进 SQLite 或日志。

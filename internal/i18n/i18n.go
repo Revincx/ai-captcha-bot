@@ -1,0 +1,348 @@
+package i18n
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Locale represents a supported Bot UI display language.
+type Locale string
+
+const (
+	LocaleZhHans Locale = "zh-hans"
+	LocaleZhHant Locale = "zh-hant"
+	LocaleEN     Locale = "en"
+
+	// BotLangAuto delegates locale selection to the interacting Telegram user's language_code.
+	BotLangAuto = "auto"
+)
+
+// Key identifies a localized message template.
+type Key string
+
+const (
+	// Common
+	KeyCommonOn        Key = "common.on"
+	KeyCommonOff       Key = "common.off"
+	KeyCommonUnlimited Key = "common.unlimited"
+	KeyCommonNotSet    Key = "common.not_set"
+	KeyCommonClosed    Key = "common.closed"
+	KeyCommonBack      Key = "common.back"
+	KeyCommonClose     Key = "common.close"
+	KeyCommonInvalidOp Key = "common.invalid_op"
+	KeyCommonReadErr   Key = "common.read_err"
+	KeyCommonSaveErr   Key = "common.save_err"
+	KeyCommonAuto      Key = "common.auto"
+	KeyCommonAutoFmt   Key = "common.auto_fmt"
+
+	// Durations
+	KeyDurationDays    Key = "duration.days"
+	KeyDurationHours   Key = "duration.hours"
+	KeyDurationMinutes Key = "duration.minutes"
+	KeyDurationSeconds Key = "duration.seconds"
+
+	// Cache key modes
+	KeyCacheKeyUserGroup    Key = "cache.key.user_group"
+	KeyCacheKeyProfileAware Key = "cache.key.profile_aware"
+
+	// Risk tiers & fallback language names
+	KeyRiskSafe       Key = "risk.safe"
+	KeyRiskSuspicious Key = "risk.suspicious"
+	KeyRiskHigh       Key = "risk.high"
+	KeyLangOther      Key = "lang.other"
+	KeyLangUnknown    Key = "lang.unknown"
+
+	// Modes / Actions / Policies / Verdicts
+	KeyModeOff           Key = "mode.off"
+	KeyModeJoinRequest   Key = "mode.join_request"
+	KeyModePostJoin      Key = "mode.post_join"
+	KeyFailKick          Key = "fail.kick"
+	KeyFailBan           Key = "fail.ban"
+	KeyFailMute          Key = "fail.mute"
+	KeyBorderlinePending Key = "borderline.pending"
+	KeyBorderlineReject  Key = "borderline.reject"
+	KeyBorderlineApprove Key = "borderline.approve"
+	KeyErrorPending      Key = "error.pending"
+	KeyErrorFailOpen     Key = "error.fail_open"
+	KeyErrorFailClosed   Key = "error.fail_closed"
+	KeyVerdictApprove    Key = "verdict.approve"
+	KeyVerdictBorderline Key = "verdict.borderline"
+	KeyVerdictReject     Key = "verdict.reject"
+
+	// Auth & Permissions
+	KeyAuthGroupOnly     Key = "auth.group_only"
+	KeyAuthAdminOnly     Key = "auth.admin_only"
+	KeyAuthAdminOnlyDM   Key = "auth.admin_only_dm"
+	KeyAuthAdminOnlyCB   Key = "auth.admin_only_cb"
+	KeyPermHeader        Key = "perm.header"
+	KeyPermFetchFailed   Key = "perm.fetch_failed"
+	KeyPermNotAdmin      Key = "perm.not_admin"
+	KeyPermNeedInvite    Key = "perm.need_invite"
+	KeyPermNeedRestrict  Key = "perm.need_restrict"
+	KeyPermSuggestDelete Key = "perm.suggest_delete"
+
+	// Commands
+	KeyCmdStartWelcome    Key = "cmd.start.welcome"
+	KeyCmdHelp            Key = "cmd.help"
+	KeyCmdModeCurrent     Key = "cmd.mode.current"
+	KeyCmdModeInvalid     Key = "cmd.mode.invalid"
+	KeyCmdModeSwitchFail  Key = "cmd.mode.switch_fail"
+	KeyCmdModeSwitched    Key = "cmd.mode.switched"
+	KeyCmdCheckUsage      Key = "cmd.check.usage"
+	KeyCmdCheckFailed     Key = "cmd.check.failed"
+	KeyCmdCacheStats      Key = "cmd.cache.stats"
+	KeyCmdCacheDisabled   Key = "cmd.cache.disabled"
+	KeyCmdCacheBadUserID  Key = "cmd.cache.bad_user_id"
+	KeyCmdCacheClearFail  Key = "cmd.cache.clear_fail"
+	KeyCmdCacheClearedUsr Key = "cmd.cache.cleared_user"
+	KeyCmdCacheClearedGrp Key = "cmd.cache.cleared_group"
+	KeyCmdCacheUsage      Key = "cmd.cache.usage"
+	KeyCmdSetLangInvalid  Key = "cmd.setlang.invalid"
+	KeyCmdSetLangUpdated  Key = "cmd.setlang.updated"
+	KeyCmdSetPromptCur    Key = "cmd.setprompt.current"
+	KeyCmdSetPromptTooLng Key = "cmd.setprompt.too_long"
+	KeyCmdSetPromptClr    Key = "cmd.setprompt.cleared"
+	KeyCmdSetPromptSet    Key = "cmd.setprompt.updated"
+
+	// Reports
+	KeyReportEvalTitle    Key = "report.eval.title"
+	KeyReportEvalUser     Key = "report.eval.user"
+	KeyReportEvalUsername Key = "report.eval.username"
+	KeyReportEvalBio      Key = "report.eval.bio"
+	KeyReportEvalAvatar   Key = "report.eval.avatar"
+	KeyReportEvalAvatarIn Key = "report.eval.avatar_sent"
+	KeyReportEvalVerdict  Key = "report.eval.verdict"
+	KeyReportEvalComp     Key = "report.eval.composite"
+	KeyReportEvalSpam     Key = "report.eval.spam"
+	KeyReportEvalBot      Key = "report.eval.bot"
+	KeyReportEvalLangMat  Key = "report.eval.lang_match"
+	KeyReportEvalLangDet  Key = "report.eval.lang_detected"
+	KeyReportEvalAuth     Key = "report.eval.auth"
+	KeyReportEvalAvatarR  Key = "report.eval.avatar_risk"
+	KeyReportEvalOverall  Key = "report.eval.overall"
+	KeyReportEvalReasons  Key = "report.eval.reasons"
+	KeyReportEvalLive     Key = "report.eval.source_live"
+	KeyReportEvalCached   Key = "report.eval.source_cached"
+	KeyReportEvalMeta     Key = "report.eval.meta"
+
+	KeyReportStatusTitle  Key = "report.status.title"
+	KeyReportStatusChatID Key = "report.status.chat_id"
+	KeyReportStatusMode   Key = "report.status.mode"
+	KeyReportStatusBotLn  Key = "report.status.bot_lang"
+	KeyReportStatusUsrLn  Key = "report.status.user_langs"
+	KeyReportStatusCache  Key = "report.status.cache"
+	KeyReportStatusPend   Key = "report.status.pending"
+	KeyReportStatusPolicy Key = "report.status.policies"
+	KeyReportStatusFailA  Key = "report.status.fail_action"
+	KeyReportStatusThresh Key = "report.status.thresholds"
+	KeyReportStatusRules  Key = "report.status.rules"
+	KeyReportStatus24h    Key = "report.status.stats_24h"
+	KeyReportStatusTotal  Key = "report.status.stats_total"
+	KeyReportStatusHit    Key = "report.status.cache_hit"
+
+	// Menu texts & buttons
+	KeyMenuHomeText     Key = "menu.home.text"
+	KeyMenuBtnMode      Key = "menu.btn.mode"
+	KeyMenuBtnThresh    Key = "menu.btn.thresh"
+	KeyMenuBtnDims      Key = "menu.btn.dims"
+	KeyMenuBtnAct       Key = "menu.btn.act"
+	KeyMenuBtnLangCache Key = "menu.btn.lang_cache"
+	KeyMenuBtnBotLang   Key = "menu.btn.bot_lang"
+	KeyMenuBtnDM        Key = "menu.btn.dm"
+
+	KeyMenuModeText       Key = "menu.mode.text"
+	KeyMenuModeBtnOff     Key = "menu.mode.btn_off"
+	KeyMenuModeBtnJR      Key = "menu.mode.btn_jr"
+	KeyMenuModeBtnPJ      Key = "menu.mode.btn_pj"
+	KeyMenuThreshText     Key = "menu.thresh.text"
+	KeyMenuPresetRelaxed  Key = "menu.preset.relaxed"
+	KeyMenuPresetBalanced Key = "menu.preset.balanced"
+	KeyMenuPresetStrict   Key = "menu.preset.strict"
+	KeyMenuBtnSpamMinus   Key = "menu.btn.spam_minus"
+	KeyMenuBtnSpamPlus    Key = "menu.btn.spam_plus"
+	KeyMenuBtnBotMinus    Key = "menu.btn.bot_minus"
+	KeyMenuBtnBotPlus     Key = "menu.btn.bot_plus"
+	KeyMenuBtnCompMinus   Key = "menu.btn.comp_minus"
+	KeyMenuBtnCompPlus    Key = "menu.btn.comp_plus"
+	KeyMenuBtnBorderMinus Key = "menu.btn.border_minus"
+	KeyMenuBtnBorderPlus  Key = "menu.btn.border_plus"
+	KeyMenuBtnLangMinus   Key = "menu.btn.lang_minus"
+	KeyMenuBtnLangPlus    Key = "menu.btn.lang_plus"
+
+	KeyMenuDimsText    Key = "menu.dims.text"
+	KeyMenuDimSpam     Key = "menu.dims.spam"
+	KeyMenuDimBot      Key = "menu.dims.bot"
+	KeyMenuDimLang     Key = "menu.dims.lang"
+	KeyMenuDimAuth     Key = "menu.dims.auth"
+	KeyMenuDimAvatar   Key = "menu.dims.avatar"
+	KeyMenuActText     Key = "menu.act.text"
+	KeyMenuActFailKick Key = "menu.act.fail_kick"
+	KeyMenuActFailBan  Key = "menu.act.fail_ban"
+	KeyMenuActFailMute Key = "menu.act.fail_mute"
+	KeyMenuActBPend    Key = "menu.act.b_pending"
+	KeyMenuActBRej     Key = "menu.act.b_reject"
+	KeyMenuActBApp     Key = "menu.act.b_approve"
+	KeyMenuActEPend    Key = "menu.act.e_pending"
+	KeyMenuActEOpen    Key = "menu.act.e_open"
+	KeyMenuActEClose   Key = "menu.act.e_close"
+	KeyMenuLCText      Key = "menu.lc.text"
+	KeyMenuLCLangOff   Key = "menu.lc.lang_off_hint"
+	KeyMenuBtnLangClr  Key = "menu.btn.lang_clear"
+	KeyMenuBtnCacheOn  Key = "menu.btn.cache_toggle"
+	KeyMenuBtnCacheTTL Key = "menu.btn.cache_ttl"
+	KeyMenuBtnCacheClr Key = "menu.btn.cache_clear"
+	KeyMenuBLangText   Key = "menu.blang.text"
+	KeyMenuSLangText   Key = "menu.slang.text"
+	KeyMenuBLangAuto   Key = "menu.blang.auto"
+
+	// Callback toasts
+	KeyToastModeOff       Key = "toast.mode.off"
+	KeyToastModeJR        Key = "toast.mode.jr"
+	KeyToastModePJ        Key = "toast.mode.pj"
+	KeyToastPresetRelaxed Key = "toast.preset.relaxed"
+	KeyToastPresetBal     Key = "toast.preset.balanced"
+	KeyToastPresetStrict  Key = "toast.preset.strict"
+	KeyToastThreshSpam    Key = "toast.thresh.spam"
+	KeyToastThreshBot     Key = "toast.thresh.bot"
+	KeyToastThreshComp    Key = "toast.thresh.comp"
+	KeyToastThreshBorder  Key = "toast.thresh.border"
+	KeyToastThreshLang    Key = "toast.thresh.lang"
+	KeyToastDimSpam       Key = "toast.dim.spam"
+	KeyToastDimBot        Key = "toast.dim.bot"
+	KeyToastDimLang       Key = "toast.dim.lang"
+	KeyToastDimAuth       Key = "toast.dim.auth"
+	KeyToastDimAvatar     Key = "toast.dim.avatar"
+	KeyToastFailAction    Key = "toast.act.fail"
+	KeyToastBorderline    Key = "toast.act.borderline"
+	KeyToastErrorPolicy   Key = "toast.act.error"
+	KeyToastLangAdded     Key = "toast.lc.lang_added"
+	KeyToastLangRemoved   Key = "toast.lc.lang_removed"
+	KeyToastLangInvalid   Key = "toast.lc.lang_invalid"
+	KeyToastLangUnlimited Key = "toast.lc.lang_unlimited"
+	KeyToastCacheToggled  Key = "toast.lc.cache_toggled"
+	KeyToastCacheTTL      Key = "toast.lc.cache_ttl"
+	KeyToastCacheCleared  Key = "toast.lc.cache_cleared"
+	KeyToastCacheDisabled Key = "toast.lc.cache_disabled"
+	KeyToastBotLangSet    Key = "toast.blang.set"
+)
+
+var catalogs = map[Locale]map[Key]string{
+	LocaleZhHans: catalogZhHans,
+	LocaleZhHant: catalogZhHant,
+	LocaleEN:     catalogEN,
+}
+
+var langDisplayNames = map[Locale]map[string]string{
+	LocaleZhHans: {
+		"zh": "中文", "en": "英文", "ja": "日语", "ko": "韩语", "ru": "俄语", "es": "西语",
+		"fr": "法语", "de": "德语", "pt": "葡语", "ar": "阿语", "vi": "越语", "th": "泰语",
+		"uk": "乌克兰语", "id": "印尼语", "it": "意大利语", "tr": "土耳其语", "nl": "荷兰语", "pl": "波兰语",
+	},
+	LocaleZhHant: {
+		"zh": "中文", "en": "英文", "ja": "日語", "ko": "韓語", "ru": "俄語", "es": "西語",
+		"fr": "法語", "de": "德語", "pt": "葡語", "ar": "阿語", "vi": "越語", "th": "泰語",
+		"uk": "烏克蘭語", "id": "印尼語", "it": "義大利語", "tr": "土耳其語", "nl": "荷蘭語", "pl": "波蘭語",
+	},
+	LocaleEN: {
+		"zh": "Chinese", "en": "English", "ja": "Japanese", "ko": "Korean", "ru": "Russian", "es": "Spanish",
+		"fr": "French", "de": "German", "pt": "Portuguese", "ar": "Arabic", "vi": "Vietnamese", "th": "Thai",
+		"uk": "Ukrainian", "id": "Indonesian", "it": "Italian", "tr": "Turkish", "nl": "Dutch", "pl": "Polish",
+	},
+}
+
+// DetectLocale selects a Bot UI locale from Telegram's User.LanguageCode.
+func DetectLocale(telegramLangCode string) Locale {
+	s := strings.ToLower(strings.TrimSpace(telegramLangCode))
+	s = strings.ReplaceAll(s, "_", "-")
+	switch {
+	case s == "zh-hant" || s == "zh-tw" || s == "zh-hk" || s == "zh-mo" ||
+		s == "yue" || s == "zh-yue" || strings.HasPrefix(s, "zh-hant-"):
+		return LocaleZhHant
+	case s == "zh" || strings.HasPrefix(s, "zh-"):
+		return LocaleZhHans
+	default:
+		return LocaleEN
+	}
+}
+
+// ParseBotLanguageSetting parses an explicit /setlang or config value into one of:
+// "auto", "zh-hans", "zh-hant", or "en".
+func ParseBotLanguageSetting(raw string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "_", "-")
+	switch s {
+	case "auto", "default", "自动", "自動":
+		return BotLangAuto, true
+	case "zh-hans", "zh-cn", "zh-sg", "zh", "sc", "hans", "简中", "简体", "簡體", "简体中文", "簡體中文", "中文":
+		return string(LocaleZhHans), true
+	case "zh-hant", "zh-tw", "zh-hk", "zh-mo", "tc", "hant", "繁中", "繁体", "繁體", "繁體中文", "繁体中文":
+		return string(LocaleZhHant), true
+	case "en", "en-us", "en-gb", "english", "英文", "英语", "英語":
+		return string(LocaleEN), true
+	default:
+		return "", false
+	}
+}
+
+// ResolveLocale returns the effective UI locale given a chat override and Telegram user language_code.
+func ResolveLocale(chatBotLang, telegramLangCode string) Locale {
+	if setting, ok := ParseBotLanguageSetting(chatBotLang); ok && setting != BotLangAuto {
+		return Locale(setting)
+	}
+	return DetectLocale(telegramLangCode)
+}
+
+// LocaleNativeName returns the endonym of a supported locale.
+func LocaleNativeName(loc Locale) string {
+	switch loc {
+	case LocaleZhHans:
+		return "简体中文"
+	case LocaleZhHant:
+		return "繁體中文"
+	default:
+		return "English"
+	}
+}
+
+// LanguageDisplayName returns a localized display name for an ISO language code.
+func LanguageDisplayName(loc Locale, code string) string {
+	norm := strings.ToLower(strings.TrimSpace(code))
+	switch norm {
+	case "other":
+		return T(loc, KeyLangOther)
+	case "unknown":
+		return T(loc, KeyLangUnknown)
+	}
+	if m, ok := langDisplayNames[loc]; ok {
+		if label, found := m[norm]; found {
+			return label
+		}
+	}
+	if label, found := langDisplayNames[LocaleEN][norm]; found {
+		return label
+	}
+	return norm
+}
+
+// LanguageLabel returns a plain localized language name without parenthetical code suffixes.
+func LanguageLabel(loc Locale, code string) string {
+	return LanguageDisplayName(loc, code)
+}
+
+// T renders a localized template for loc, falling back to English and then the key itself.
+func T(loc Locale, key Key, args ...any) string {
+	var tmpl string
+	if m, ok := catalogs[loc]; ok {
+		tmpl = m[key]
+	}
+	if tmpl == "" {
+		tmpl = catalogs[LocaleEN][key]
+	}
+	if tmpl == "" {
+		return string(key)
+	}
+	if len(args) == 0 {
+		return tmpl
+	}
+	return fmt.Sprintf(tmpl, args...)
+}

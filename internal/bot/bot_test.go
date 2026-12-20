@@ -9,7 +9,9 @@ import (
 
 	"github.com/mymmrac/telego"
 
+	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/store"
 )
 
@@ -17,17 +19,22 @@ func TestMenuCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
 	chatID := int64(-100999999999999)
 	cases := [][2]string{
 		{"nav", "home"},
+		{"nav", "blang"},
 		{"mode", "jr"},
 		{"mode", "pj"},
 		{"thresh", "p_bal"},
+		{"thresh", "lg-"},
+		{"thresh", "lg+"},
 		{"dims", "av"},
 		{"act", "ep"},
 		{"lc", "clr"},
 		{"lc", "t_zh"},
 		{"lc", "t_en"},
-		{"thresh", "lg-"},
-		{"thresh", "lg+"},
-		{"prov", "openrouter_prod"},
+		{"blang", "auto"},
+		{"blang", "zh-hans"},
+		{"blang", "zh-hant"},
+		{"blang", "en"},
+		{"slang", "zh-hant"},
 	}
 	for _, tc := range cases {
 		cb := encodeMenuCB(chatID, tc[0], tc[1])
@@ -112,7 +119,7 @@ func TestRecordPendingAndInvokeFallback(t *testing.T) {
 	}
 }
 
-func TestFormatEvaluationReport_EscapesHTML(t *testing.T) {
+func TestFormatEvaluationReport_EscapesHTMLAndHidesProvider(t *testing.T) {
 	profile := domain.UserProfile{
 		UserID:    99,
 		FirstName: "<script>alert(1)</script>",
@@ -123,16 +130,61 @@ func TestFormatEvaluationReport_EscapesHTML(t *testing.T) {
 		DetectedLanguage: "zh",
 		CompositeRisk:    0.2,
 		Verdict:          domain.VerdictApprove,
-		ProviderName:     "aistudio",
+		ProviderName:     "secret-aistudio",
 		Model:            "gemini-decision-2",
 		FromCache:        true,
+		LatencyMs:        42,
 	}
-	out := FormatEvaluationReport(profile, res)
-	if strings.Contains(out, "<script>") {
+
+	zhHans := FormatEvaluationReport(i18n.LocaleZhHans, profile, res)
+	if strings.Contains(zhHans, "<script>") {
 		t.Fatal("user HTML must be escaped")
 	}
-	if !strings.Contains(out, "命中缓存") {
-		t.Fatal("expected cache hit indicator in report")
+	if !strings.Contains(zhHans, "命中缓存") {
+		t.Fatal("expected Simplified Chinese cache hit indicator")
+	}
+	if strings.Contains(zhHans, "secret-aistudio") || strings.Contains(zhHans, "gemini-decision-2") || strings.Contains(zhHans, "Provider") {
+		t.Fatalf("evaluation report must not expose provider/model:\n%s", zhHans)
+	}
+
+	zhHant := FormatEvaluationReport(i18n.LocaleZhHant, profile, res)
+	if !strings.Contains(zhHant, "命中快取") {
+		t.Fatalf("expected Traditional Chinese cache hit indicator:\n%s", zhHant)
+	}
+
+	en := FormatEvaluationReport(i18n.LocaleEN, profile, res)
+	if !strings.Contains(en, "Cached") || !strings.Contains(en, "AI Admission Evaluation Report") {
+		t.Fatalf("expected English report text:\n%s", en)
+	}
+}
+
+func TestFormatStatusReport_HidesProviderAndLocalizes(t *testing.T) {
+	cfg := domain.GroupConfig{
+		ChatID:           -100123,
+		Mode:             domain.ModeJoinRequest,
+		ProviderName:     "internal-openrouter",
+		BotLanguage:      i18n.BotLangAuto,
+		AllowedLanguages: []string{"zh", "en"},
+		CacheEnabled:     true,
+		CacheTTLSec:      3600,
+	}
+	stats := store.AuditStats{Total: 10, Approved: 8, Rejected: 1, Borderline: 1, CacheHits: 4}
+
+	for _, tc := range []struct {
+		loc  i18n.Locale
+		want string
+	}{
+		{i18n.LocaleZhHans, "本群验证状态"},
+		{i18n.LocaleZhHant, "本群驗證狀態"},
+		{i18n.LocaleEN, "Group Verification Status"},
+	} {
+		out := FormatStatusReport(tc.loc, cfg, 3, 1, stats, nil)
+		if !strings.Contains(out, tc.want) {
+			t.Fatalf("locale %s expected %q in:\n%s", tc.loc, tc.want, out)
+		}
+		if strings.Contains(out, "internal-openrouter") || strings.Contains(out, "Provider") {
+			t.Fatalf("status report must not expose provider in locale %s:\n%s", tc.loc, out)
+		}
 	}
 }
 
@@ -140,25 +192,70 @@ func TestMenu_MultiLanguageToggle(t *testing.T) {
 	svc := &Service{logger: slog.Default()}
 	cfg := domain.GroupConfig{ChatID: -1001}
 
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_zh"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_zh", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true adding zh")
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true adding en")
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_ja"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_ja", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true adding ja")
 	}
 	if want := []string{"en", "ja", "zh"}; !reflect.DeepEqual(cfg.AllowedLanguages, want) {
 		t.Fatalf("got %v, want %v", cfg.AllowedLanguages, want)
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true removing en")
 	}
 	if want := []string{"ja", "zh"}; !reflect.DeepEqual(cfg.AllowedLanguages, want) {
 		t.Fatalf("got %v, want %v", cfg.AllowedLanguages, want)
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "l_off"); !changed || cfg.AllowedLanguages != nil {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "l_off", i18n.LocaleZhHans, "zh-CN"); !changed || cfg.AllowedLanguages != nil {
 		t.Fatalf("expected cleared languages, got %v (changed=%v)", cfg.AllowedLanguages, changed)
+	}
+}
+
+func TestMenu_NoProviderAndBotLanguageSwitch(t *testing.T) {
+	svc := &Service{
+		cfg:    &config.Config{},
+		logger: slog.Default(),
+	}
+	cfg := domain.GroupConfig{ChatID: -1001, BotLanguage: i18n.BotLangAuto, ProviderName: "hidden-prov"}
+
+	// Provider callbacks must be ignored (no longer exposed in Bot UI).
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "prov", "default", i18n.LocaleEN, "en"); changed {
+		t.Fatal("expected prov callback to be ignored")
+	}
+
+	homeText, homeKB := svc.renderMenuPage(context.Background(), cfg, "home", true, i18n.LocaleEN)
+	if strings.Contains(homeText, "Provider") || strings.Contains(homeText, "hidden-prov") {
+		t.Fatalf("home menu must not expose provider:\n%s", homeText)
+	}
+	for _, row := range homeKB.InlineKeyboard {
+		for _, btn := range row {
+			if strings.Contains(btn.CallbackData, ":prov:") {
+				t.Fatalf("home menu must not have provider button: %+v", btn)
+			}
+		}
+	}
+
+	// Switch bot language via blang/slang menu ops.
+	toast, changed := svc.applyMenuOp(context.Background(), &cfg, "blang", "zh-hant", i18n.LocaleEN, "en-US")
+	if !changed || cfg.BotLanguage != string(i18n.LocaleZhHant) || !strings.Contains(toast, "繁體中文") {
+		t.Fatalf("unexpected blang switch: lang=%q toast=%q changed=%v", cfg.BotLanguage, toast, changed)
+	}
+	toast, changed = svc.applyMenuOp(context.Background(), &cfg, "slang", "en", i18n.LocaleZhHant, "zh-TW")
+	if !changed || cfg.BotLanguage != string(i18n.LocaleEN) || !strings.Contains(toast, "English") {
+		t.Fatalf("unexpected slang switch: lang=%q toast=%q changed=%v", cfg.BotLanguage, toast, changed)
+	}
+	toast, changed = svc.applyMenuOp(context.Background(), &cfg, "blang", "auto", i18n.LocaleEN, "zh-CN")
+	if !changed || cfg.BotLanguage != i18n.BotLangAuto || !strings.Contains(toast, "简体中文") {
+		t.Fatalf("unexpected auto switch: lang=%q toast=%q changed=%v", cfg.BotLanguage, toast, changed)
+	}
+
+	// Verify /settings -> User Lang & Cache menu no longer tells users to use /setlang for allowed user languages.
+	lcText, _ := svc.renderMenuPage(context.Background(), cfg, "lc", false, i18n.LocaleZhHans)
+	if strings.Contains(lcText, "/setlang") {
+		t.Fatalf("lc menu should not reference /setlang:\n%s", lcText)
 	}
 }

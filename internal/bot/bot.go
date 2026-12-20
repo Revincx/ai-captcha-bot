@@ -15,6 +15,7 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
 	"github.com/revincx/ai-captcha-bot/internal/evaluator"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/provider"
 	"github.com/revincx/ai-captcha-bot/internal/store"
 )
@@ -206,21 +207,65 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 }
 
 func (s *Service) registerCommands(ctx context.Context) {
-	cmds := []telego.BotCommand{
-		{Command: "settings", Description: "打开交互式配置面板"},
-		{Command: "mode", Description: "切换验证模式 (off/join_request/post_join)"},
-		{Command: "status", Description: "查看群配置与统计"},
-		{Command: "check", Description: "手动测试用户多维度评分"},
-		{Command: "cache", Description: "查看或清理 AI 评估缓存"},
-		{Command: "setlang", Description: "设置允许语言 (如 zh,en 或 off)"},
-		{Command: "setprompt", Description: "设置本群自定义评估规则"},
-		{Command: "help", Description: "查看使用帮助"},
+	enCmds := []telego.BotCommand{
+		{Command: "settings", Description: "Open interactive settings panel"},
+		{Command: "mode", Description: "Switch mode (off/join_request/post_join)"},
+		{Command: "status", Description: "View group settings and stats"},
+		{Command: "check", Description: "Dry-run user risk evaluation"},
+		{Command: "cache", Description: "View or clear evaluation cache"},
+		{Command: "setlang", Description: "Set bot display language (auto/zh-hans/zh-hant/en)"},
+		{Command: "setprompt", Description: "Set custom group evaluation rules"},
+		{Command: "help", Description: "Show help and permissions"},
 	}
-	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: cmds}); err != nil {
-		s.logger.Warn("setMyCommands failed", "err", err)
+	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: enCmds}); err != nil {
+		s.logger.Warn("setMyCommands (default/en) failed", "err", err)
 	} else {
-		s.logger.Info("bot commands registered", "count", len(cmds))
+		s.logger.Info("bot commands registered", "lang", "default", "count", len(enCmds))
 	}
+
+	zhCmds := []telego.BotCommand{
+		{Command: "settings", Description: "打开设置面板"},
+		{Command: "mode", Description: "切换验证方式"},
+		{Command: "status", Description: "查看本群状态和统计"},
+		{Command: "check", Description: "测试某个用户的风险评分"},
+		{Command: "cache", Description: "查看或清空缓存"},
+		{Command: "setlang", Description: "设置界面语言"},
+		{Command: "setprompt", Description: "设置本群补充规则"},
+		{Command: "help", Description: "查看使用说明"},
+	}
+	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{
+		Commands:     zhCmds,
+		LanguageCode: "zh",
+	}); err != nil {
+		s.logger.Warn("setMyCommands (zh) failed", "err", err)
+	} else {
+		s.logger.Info("bot commands registered", "lang", "zh", "count", len(zhCmds))
+	}
+}
+
+func (s *Service) resolveLocale(cfg domain.GroupConfig, user *telego.User) i18n.Locale {
+	tgLang := ""
+	if user != nil {
+		tgLang = user.LanguageCode
+	}
+	return i18n.ResolveLocale(cfg.BotLanguage, tgLang)
+}
+
+func (s *Service) resolvePrivateOrChatLocale(ctx context.Context, chatID int64, user *telego.User) i18n.Locale {
+	if s.store != nil && s.store.Groups != nil {
+		if cfg, err := s.getGroupConfig(ctx, chatID); err == nil {
+			return s.resolveLocale(cfg, user)
+		}
+	}
+	tgLang := ""
+	if user != nil {
+		tgLang = user.LanguageCode
+	}
+	defaultBotLang := ""
+	if s.cfg != nil {
+		defaultBotLang = s.cfg.Defaults.BotLanguage
+	}
+	return i18n.ResolveLocale(defaultBotLang, tgLang)
 }
 
 func (s *Service) handleMyChatMember(ctx *th.Context, update telego.ChatMemberUpdated) error {

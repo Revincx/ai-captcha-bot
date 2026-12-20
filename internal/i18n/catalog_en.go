@@ -1,0 +1,235 @@
+package i18n
+
+var catalogEN = map[Key]string{
+	KeyCommonOn:        "On",
+	KeyCommonOff:       "Off",
+	KeyCommonUnlimited: "Any",
+	KeyCommonNotSet:    "Not set",
+	KeyCommonClosed:    "Closed",
+	KeyCommonBack:      "⬅️ Back",
+	KeyCommonClose:     "✖️ Close",
+	KeyCommonInvalidOp: "Invalid action",
+	KeyCommonReadErr:   "Failed to load group settings.",
+	KeyCommonSaveErr:   "Failed to save settings.",
+	KeyCommonAuto:      "Auto (follow Telegram)",
+	KeyCommonAutoFmt:   "Auto (%s)",
+
+	KeyDurationDays:    "%dd",
+	KeyDurationHours:   "%dh",
+	KeyDurationMinutes: "%dm",
+	KeyDurationSeconds: "%ds",
+
+	KeyCacheKeyUserGroup:    "User & Group",
+	KeyCacheKeyProfileAware: "Re-check on profile change",
+
+	KeyRiskSafe:       "Safe",
+	KeyRiskSuspicious: "Suspicious",
+	KeyRiskHigh:       "High risk",
+	KeyLangOther:      "Other",
+	KeyLangUnknown:    "Unknown",
+
+	KeyModeOff:           "Off",
+	KeyModeJoinRequest:   "Join Request Approval",
+	KeyModePostJoin:      "Post-Join Verification",
+	KeyFailKick:          "Kick",
+	KeyFailBan:           "Ban",
+	KeyFailMute:          "Mute",
+	KeyBorderlinePending: "Keep Pending",
+	KeyBorderlineReject:  "Reject",
+	KeyBorderlineApprove: "Approve",
+	KeyErrorPending:      "Keep Pending",
+	KeyErrorFailOpen:     "Fail Open (Approve)",
+	KeyErrorFailClosed:   "Fail Closed (Reject)",
+	KeyVerdictApprove:    "✅ Approve",
+	KeyVerdictBorderline: "🟡 Pending (Borderline)",
+	KeyVerdictReject:     "🚫 Reject",
+
+	KeyAuthGroupOnly:     "Please run this command in a group, or send /settings in the group and tap \"Configure in DM\".",
+	KeyAuthAdminOnly:     "⛔ Only group administrators can use this command.",
+	KeyAuthAdminOnlyDM:   "⛔ You are not an administrator of that group.",
+	KeyAuthAdminOnlyCB:   "Group admins only",
+	KeyPermHeader:        "⚠️ Permission Warnings",
+	KeyPermFetchFailed:   "Unable to inspect bot permissions. Please confirm the bot is still in the group.",
+	KeyPermNotAdmin:      "The bot is not a group administrator yet. Please promote it first.",
+	KeyPermNeedInvite:    "join_request mode requires \"Invite Users\" permission to approve/decline join requests.",
+	KeyPermNeedRestrict:  "post_join mode requires \"Restrict Members\" permission.",
+	KeyPermSuggestDelete: "Enabling \"Delete Messages\" is recommended to clean up command prompts.",
+
+	KeyCmdStartWelcome: "<b>👋 AI Captcha Bot</b>\n" +
+		"AI-powered Telegram group join verification bot.\n\n" +
+		"• Add this bot to your group as an administrator\n" +
+		"• Send /settings in the group to open the configuration panel\n" +
+		"• Supports mutually exclusive <code>join_request</code> and <code>post_join</code> modes\n" +
+		"• Use /setlang to change the bot display language (auto-detects from Telegram by default)\n" +
+		"• Use /help for full command usage",
+	KeyCmdHelp: "<b>📖 Commands &amp; Permissions</b>\n\n" +
+		"<b>Admin Commands</b>\n" +
+		"/settings or /config — Open interactive settings panel\n" +
+		"/mode [off|join_request|post_join] — View or switch verification mode\n" +
+		"/status — View group settings, cache, and 24h stats\n" +
+		"/check [user_id] — Reply to a user or pass an ID to dry-run scoring\n" +
+		"/cache [stats|clear [user_id]] — View or clear group/user cache\n" +
+		"/setlang [auto|zh-hans|zh-hant|en] — Set bot display language\n" +
+		"/setprompt &lt;rules|clear&gt; — Set custom group evaluation rules\n\n" +
+		"<b>Required Admin Permissions</b>\n" +
+		"• <code>join_request</code>: Invite Users\n" +
+		"• <code>post_join</code>: Restrict Members\n" +
+		"• Recommended: Delete Messages",
+	KeyCmdModeCurrent:    "Current mode: <b>%s</b>\nOptions: <code>off</code> | <code>join_request</code> | <code>post_join</code> (mutually exclusive)",
+	KeyCmdModeInvalid:    "Invalid mode. Use: <code>off</code>, <code>join_request</code>, or <code>post_join</code>.",
+	KeyCmdModeSwitchFail: "Failed to switch mode.",
+	KeyCmdModeSwitched:   "✅ Verification mode switched to: <b>%s</b>\n",
+	KeyCmdCheckUsage:     "Usage: reply to a user's message with /check, or send <code>/check &lt;user_id&gt;</code>.",
+	KeyCmdCheckFailed:    "⚠️ Evaluation failed. Please try again later.",
+	KeyCmdCacheStats: "<b>🗄️ Cache Status</b>\nEnabled: %s | TTL: %s | Key Mode: <code>%s</code>\nActive entries in this group: <b>%d</b>\n\n" +
+		"Clear commands:\n<code>/cache clear</code> — Clear group\n<code>/cache clear &lt;user_id&gt;</code> — Clear user",
+	KeyCmdCacheDisabled:   "Cache is disabled.",
+	KeyCmdCacheBadUserID:  "Invalid user_id.",
+	KeyCmdCacheClearFail:  "Failed to clear cache.",
+	KeyCmdCacheClearedUsr: "✅ Cleared cache for user <code>%d</code> (%d entries).",
+	KeyCmdCacheClearedGrp: "✅ Cleared cache for this group (%d entries).",
+	KeyCmdCacheUsage:      "Usage: <code>/cache stats</code> | <code>/cache clear [user_id]</code>",
+	KeyCmdSetLangInvalid:  "Invalid language.\nUsage: <code>/setlang auto</code> | <code>zh-hans</code> | <code>zh-hant</code> | <code>en</code>",
+	KeyCmdSetLangUpdated:  "✅ Bot display language updated to: <b>%s</b>",
+	KeyCmdSetPromptCur:    "Current custom rules: <i>%s</i>\nUsage: <code>/setprompt rules</code> or <code>/setprompt clear</code>",
+	KeyCmdSetPromptTooLng: "Custom rules must be within 600 characters.",
+	KeyCmdSetPromptClr:    "✅ Custom group rules cleared.",
+	KeyCmdSetPromptSet:    "✅ Custom group rules updated:\n<i>%s</i>",
+
+	KeyReportEvalTitle:    "<b>🔍 AI Admission Evaluation Report</b>\n",
+	KeyReportEvalUser:     "User: <b>%s</b> (<code>%d</code>)\n",
+	KeyReportEvalUsername: "Username: @%s\n",
+	KeyReportEvalBio:      "Bio: <i>%s</i>\n",
+	KeyReportEvalAvatar:   "Profile photos: %d",
+	KeyReportEvalAvatarIn: " (photo analyzed)",
+	KeyReportEvalVerdict:  "Verdict: <b>%s</b>\n",
+	KeyReportEvalComp:     "Composite risk: <code>%s</code> <b>%.2f</b>\n\n",
+	KeyReportEvalSpam:     "• Spam risk: <code>%s</code> %.2f (conf %.2f)\n",
+	KeyReportEvalBot:      "• Crawling/Bot risk: <code>%s</code> %.2f (conf %.2f)\n",
+	KeyReportEvalLangMat:  "• Language match: <code>%s</code> %.2f (conf %.2f)\n",
+	KeyReportEvalLangDet:  "• Detected language: <code>%s</code> (conf %.2f)\n",
+	KeyReportEvalAuth:     "• Authenticity: <code>%s</code> %.2f (conf %.2f)\n",
+	KeyReportEvalAvatarR:  "• Avatar risk: <code>%s</code> %.2f (conf %.2f)\n",
+	KeyReportEvalOverall:  "• Overall tier: <code>%s</code> (conf %.2f)\n",
+	KeyReportEvalReasons:  "\nTriggered reasons:\n",
+	KeyReportEvalLive:     "Live",
+	KeyReportEvalCached:   "Cached",
+	KeyReportEvalMeta:     "\nSource: %s | Latency: %dms",
+
+	KeyReportStatusTitle:  "<b>📊 Group Verification Status</b>\n",
+	KeyReportStatusChatID: "Chat ID: <code>%d</code>\n",
+	KeyReportStatusMode:   "Mode: <b>%s</b>\n",
+	KeyReportStatusBotLn:  "Bot language: <b>%s</b>\n",
+	KeyReportStatusUsrLn:  "Allowed user languages: %s\n",
+	KeyReportStatusCache:  "Cache: %s (TTL %s, %d active)\n",
+	KeyReportStatusPend:   "Pending verifications: %d\n",
+	KeyReportStatusPolicy: "Borderline: %s | On error: %s\n",
+	KeyReportStatusFailA:  "post_join reject action: %s\n",
+	KeyReportStatusThresh: "Thresholds: spam=%.2f | bot=%.2f | lang_mismatch=%.2f | composite=%.2f | borderline=%.2f\n",
+	KeyReportStatusRules:  "Custom rules: <i>%s</i>\n",
+	KeyReportStatus24h:    "\n<b>Last 24 Hours</b>\n",
+	KeyReportStatusTotal:  "Total: %d | ✅ %d | 🚫 %d | 🟡 %d | ⚠️ %d\n",
+	KeyReportStatusHit:    "Cache hit rate: %.1f%% (%d/%d)\n",
+
+	KeyMenuHomeText: "<b>⚙️ AI Captcha Bot Settings</b>\n" +
+		"Chat ID: <code>%d</code>\n" +
+		"• Mode: <b>%s</b>\n" +
+		"• Bot language: <b>%s</b>\n" +
+		"• Allowed user languages: %s\n" +
+		"• Cache: %s (TTL %s)\n" +
+		"• Borderline: %s | Error: %s",
+	KeyMenuBtnMode:      "🔀 Mode",
+	KeyMenuBtnThresh:    "🎯 Thresholds",
+	KeyMenuBtnDims:      "🧩 Dimensions",
+	KeyMenuBtnAct:       "⚡ Actions",
+	KeyMenuBtnLangCache: "🌐 User Lang & Cache",
+	KeyMenuBtnBotLang:   "🗣️ Bot Language",
+	KeyMenuBtnDM:        "📩 Configure in DM",
+
+	KeyMenuModeText:       "<b>🔀 Verification Mode (Mutually Exclusive)</b>\nEach group can enable only one mode at a time.\n\nCurrent mode: <b>%s</b>\n",
+	KeyMenuModeBtnOff:     "Off (off)",
+	KeyMenuModeBtnJR:      "Join Request (join_request)",
+	KeyMenuModeBtnPJ:      "Post-Join (post_join)",
+	KeyMenuThreshText:     "<b>🎯 Thresholds &amp; Presets</b>\n• Spam reject: <code>%.2f</code>\n• Crawling Bot reject: <code>%.2f</code>\n• Composite reject: <code>%.2f</code>\n• Borderline: <code>%.2f</code>\n• Language mismatch: <code>%.2f</code>",
+	KeyMenuPresetRelaxed:  "Relaxed",
+	KeyMenuPresetBalanced: "Balanced",
+	KeyMenuPresetStrict:   "Strict",
+	KeyMenuBtnSpamMinus:   "Spam -",
+	KeyMenuBtnSpamPlus:    "Spam +",
+	KeyMenuBtnBotMinus:    "Bot -",
+	KeyMenuBtnBotPlus:     "Bot +",
+	KeyMenuBtnCompMinus:   "Comp -",
+	KeyMenuBtnCompPlus:    "Comp +",
+	KeyMenuBtnBorderMinus: "Border -",
+	KeyMenuBtnBorderPlus:  "Border +",
+	KeyMenuBtnLangMinus:   "Lang Mismatch -",
+	KeyMenuBtnLangPlus:    "Lang Mismatch +",
+
+	KeyMenuDimsText:  "<b>🧩 Scoring Dimensions</b>\nToggle individual evaluation dimensions:",
+	KeyMenuDimSpam:   "Spamming",
+	KeyMenuDimBot:    "Crawling Bot",
+	KeyMenuDimLang:   "Language Match",
+	KeyMenuDimAuth:   "Authenticity",
+	KeyMenuDimAvatar: "Avatar Image Check",
+	KeyMenuActText: "<b>⚡ Enforcement Policies</b>\n" +
+		"• post_join reject action: <b>%s</b>\n" +
+		"• Borderline (uncertain): <b>%s</b>\n" +
+		"• Error / Timeout: <b>%s</b>\n\n" +
+		"<i>Note: pending holds entries in the database for future fallback verification flows.</i>",
+	KeyMenuActFailKick: "Kick",
+	KeyMenuActFailBan:  "Ban",
+	KeyMenuActFailMute: "Mute",
+	KeyMenuActBPend:    "BL: Pending",
+	KeyMenuActBRej:     "BL: Reject",
+	KeyMenuActBApp:     "BL: Approve",
+	KeyMenuActEPend:    "Err: Pending",
+	KeyMenuActEOpen:    "Err: Open",
+	KeyMenuActEClose:   "Err: Reject",
+	KeyMenuLCText: "<b>🌐 Allowed User Languages &amp; Cache</b>\n" +
+		"• Allowed user languages (match any): %s\n" +
+		"• Language check: <b>%s</b>%s\n" +
+		"• Cache enabled: <b>%s</b>\n" +
+		"• Cache TTL: <code>%s</code>\n" +
+		"• Active entries: <b>%d</b>",
+	KeyMenuLCLangOff:   "\n<i>⚠️ Language match dimension is currently disabled. Enable it under Dimensions to apply.</i>",
+	KeyMenuBtnLangClr:  "🌐 Any Language (Clear)",
+	KeyMenuBtnCacheOn:  "Enable Cache",
+	KeyMenuBtnCacheTTL: "TTL: %s ↻",
+	KeyMenuBtnCacheClr: "🧹 Clear Group Cache",
+	KeyMenuBLangText: "<b>🗣️ Bot Display Language</b>\n" +
+		"Current setting: <b>%s</b>\n\n" +
+		"When set to \"Auto (follow Telegram)\", the bot follows the interacting user's Telegram language (简体中文 / 繁體中文 / English).",
+	KeyMenuSLangText: "<b>🗣️ Set Bot Display Language</b>\n" +
+		"Current setting: <b>%s</b>\n\n" +
+		"Or run: <code>/setlang auto|zh-hans|zh-hant|en</code>",
+	KeyMenuBLangAuto: "Auto (follow Telegram)",
+
+	KeyToastModeOff:       "Verification disabled",
+	KeyToastModeJR:        "Switched to join_request mode",
+	KeyToastModePJ:        "Switched to post_join mode",
+	KeyToastPresetRelaxed: "Preset applied: Relaxed",
+	KeyToastPresetBal:     "Preset applied: Balanced",
+	KeyToastPresetStrict:  "Preset applied: Strict",
+	KeyToastThreshSpam:    "Spam threshold %.2f",
+	KeyToastThreshBot:     "Bot threshold %.2f",
+	KeyToastThreshComp:    "Composite reject %.2f",
+	KeyToastThreshBorder:  "Borderline %.2f",
+	KeyToastThreshLang:    "Language mismatch %.2f",
+	KeyToastDimSpam:       "Toggled Spam check",
+	KeyToastDimBot:        "Toggled Crawling Bot check",
+	KeyToastDimLang:       "Toggled Language match",
+	KeyToastDimAuth:       "Toggled Authenticity check",
+	KeyToastDimAvatar:     "Toggled Avatar check",
+	KeyToastFailAction:    "post_join action: %s",
+	KeyToastBorderline:    "Borderline: %s",
+	KeyToastErrorPolicy:   "On error: %s",
+	KeyToastLangAdded:     "Added language: %s",
+	KeyToastLangRemoved:   "Removed language: %s",
+	KeyToastLangInvalid:   "Invalid language code",
+	KeyToastLangUnlimited: "User languages: Any",
+	KeyToastCacheToggled:  "Toggled cache",
+	KeyToastCacheTTL:      "Cache TTL: %s",
+	KeyToastCacheCleared:  "Cleared %d cached entries",
+	KeyToastCacheDisabled: "Cache is disabled",
+	KeyToastBotLangSet:    "Bot language: %s",
+}

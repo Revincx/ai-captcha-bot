@@ -12,6 +12,7 @@ import (
 	tu "github.com/mymmrac/telego/telegoutil"
 
 	"github.com/revincx/ai-captcha-bot/internal/domain"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 )
 
 // encodeMenuCB formats a compact callback data string strictly <= 64 bytes: m:<chatID>:<page>:<op>.
@@ -34,29 +35,36 @@ func parseMenuCB(data string) (chatID int64, page, op string, ok bool) {
 func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery) error {
 	chatID, page, op, ok := parseMenuCB(query.Data)
 	if !ok {
-		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("无效操作"))
+		loc := i18n.DetectLocale(query.From.LanguageCode)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonInvalidOp)))
 		return nil
 	}
-	if !s.isGroupAdmin(ctx, chatID, query.From.ID, 0) {
+
+	// Allow private DM users to manage their own /setlang picker or close their own panel.
+	isOwnPrivate := chatID == query.From.ID && (page == "slang" || page == "close")
+	if !isOwnPrivate && !s.isGroupAdmin(ctx, chatID, query.From.ID, 0) {
+		loc := s.resolvePrivateOrChatLocale(ctx, chatID, &query.From)
 		s.logger.WarnContext(ctx, "unauthorized menu callback rejected",
 			"chat_id", chatID,
 			"user_id", query.From.ID,
 			"page", page,
 			"op", op,
 		)
-		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("仅群管理员可操作").WithShowAlert())
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyAuthAdminOnlyCB)).WithShowAlert())
 		return nil
 	}
 
 	if page == "close" {
+		loc := s.resolvePrivateOrChatLocale(ctx, chatID, &query.From)
+		closedText := i18n.T(loc, i18n.KeyCommonClosed)
 		s.logger.DebugContext(ctx, "menu callback handled",
 			"chat_id", chatID,
 			"actor_id", query.From.ID,
 			"page", page,
 			"op", op,
-			"toast", "已关闭",
+			"toast", closedText,
 		)
-		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("已关闭"))
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(closedText))
 		if msg := query.Message.Message(); msg != nil {
 			_ = s.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
 				ChatID:    tu.ID(msg.Chat.ID),
@@ -68,14 +76,19 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 
 	cfg, err := s.getGroupConfig(ctx, chatID)
 	if err != nil {
-		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("读取配置失败").WithShowAlert())
+		loc := i18n.DetectLocale(query.From.LanguageCode)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonReadErr)).WithShowAlert())
 		return nil
 	}
 
-	toast, changed := s.applyMenuOp(ctx, &cfg, page, op)
+	loc := s.resolveLocale(cfg, &query.From)
+	toast, changed := s.applyMenuOp(ctx, &cfg, page, op, loc, query.From.LanguageCode)
+	// Recompute effective locale so BotLanguage changes immediately reflect in the re-rendered menu.
+	loc = s.resolveLocale(cfg, &query.From)
+
 	if changed {
 		if err := s.store.Groups.Save(ctx, cfg); err != nil {
-			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText("保存失败").WithShowAlert())
+			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonSaveErr)).WithShowAlert())
 			return nil
 		}
 		s.logger.InfoContext(ctx, "group config updated via menu",
@@ -85,6 +98,7 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 			"op", op,
 			"toast", toast,
 			"mode", string(cfg.Mode),
+			"bot_language", cfg.BotLanguage,
 		)
 	} else {
 		s.logger.DebugContext(ctx, "menu callback handled",
@@ -102,7 +116,7 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 	if page == "nav" {
 		nextPage = op
 	}
-	text, kb := s.renderMenuPage(ctx, cfg, nextPage, isGroup)
+	text, kb := s.renderMenuPage(ctx, cfg, nextPage, isGroup, loc)
 
 	if msg != nil {
 		_, _ = s.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
@@ -117,109 +131,109 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 	return nil
 }
 
-func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page, op string) (toast string, changed bool) {
+func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page, op string, loc i18n.Locale, tgLangCode string) (toast string, changed bool) {
 	switch page {
 	case "mode":
 		switch op {
 		case "off":
 			cfg.Mode = domain.ModeOff
-			return "已关闭验证", true
+			return i18n.T(loc, i18n.KeyToastModeOff), true
 		case "jr":
 			cfg.Mode = domain.ModeJoinRequest
-			return "已切换为入群申请模式", true
+			return i18n.T(loc, i18n.KeyToastModeJR), true
 		case "pj":
 			cfg.Mode = domain.ModePostJoin
-			return "已切换为加入后验证模式", true
+			return i18n.T(loc, i18n.KeyToastModePJ), true
 		}
 	case "thresh":
 		switch op {
 		case "p_rel":
 			_ = cfg.ApplyPreset("relaxed")
-			return "已应用：宽松", true
+			return i18n.T(loc, i18n.KeyToastPresetRelaxed), true
 		case "p_bal":
 			_ = cfg.ApplyPreset("balanced")
-			return "已应用：标准", true
+			return i18n.T(loc, i18n.KeyToastPresetBal), true
 		case "p_str":
 			_ = cfg.ApplyPreset("strict")
-			return "已应用：严格", true
+			return i18n.T(loc, i18n.KeyToastPresetStrict), true
 		case "sp-":
 			cfg.SpamRejectThreshold = domain.ClampThreshold(cfg.SpamRejectThreshold - 0.05)
-			return fmt.Sprintf("Spam 阈值 %.2f", cfg.SpamRejectThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshSpam, cfg.SpamRejectThreshold), true
 		case "sp+":
 			cfg.SpamRejectThreshold = domain.ClampThreshold(cfg.SpamRejectThreshold + 0.05)
-			return fmt.Sprintf("Spam 阈值 %.2f", cfg.SpamRejectThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshSpam, cfg.SpamRejectThreshold), true
 		case "bt-":
 			cfg.CrawlingBotRejectThreshold = domain.ClampThreshold(cfg.CrawlingBotRejectThreshold - 0.05)
-			return fmt.Sprintf("Bot 阈值 %.2f", cfg.CrawlingBotRejectThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshBot, cfg.CrawlingBotRejectThreshold), true
 		case "bt+":
 			cfg.CrawlingBotRejectThreshold = domain.ClampThreshold(cfg.CrawlingBotRejectThreshold + 0.05)
-			return fmt.Sprintf("Bot 阈值 %.2f", cfg.CrawlingBotRejectThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshBot, cfg.CrawlingBotRejectThreshold), true
 		case "cp-":
 			cfg.CompositeRejectThreshold = domain.ClampThreshold(cfg.CompositeRejectThreshold - 0.05)
-			return fmt.Sprintf("综合拒绝 %.2f", cfg.CompositeRejectThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshComp, cfg.CompositeRejectThreshold), true
 		case "cp+":
 			cfg.CompositeRejectThreshold = domain.ClampThreshold(cfg.CompositeRejectThreshold + 0.05)
-			return fmt.Sprintf("综合拒绝 %.2f", cfg.CompositeRejectThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshComp, cfg.CompositeRejectThreshold), true
 		case "bl-":
 			cfg.BorderlineThreshold = domain.ClampThreshold(cfg.BorderlineThreshold - 0.05)
-			return fmt.Sprintf("灰区阈值 %.2f", cfg.BorderlineThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshBorder, cfg.BorderlineThreshold), true
 		case "bl+":
 			cfg.BorderlineThreshold = domain.ClampThreshold(cfg.BorderlineThreshold + 0.05)
-			return fmt.Sprintf("灰区阈值 %.2f", cfg.BorderlineThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshBorder, cfg.BorderlineThreshold), true
 		case "lg-":
 			cfg.LanguageMismatchThreshold = domain.ClampThreshold(cfg.LanguageMismatchThreshold - 0.05)
-			return fmt.Sprintf("语言不匹配 %.2f", cfg.LanguageMismatchThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshLang, cfg.LanguageMismatchThreshold), true
 		case "lg+":
 			cfg.LanguageMismatchThreshold = domain.ClampThreshold(cfg.LanguageMismatchThreshold + 0.05)
-			return fmt.Sprintf("语言不匹配 %.2f", cfg.LanguageMismatchThreshold), true
+			return i18n.T(loc, i18n.KeyToastThreshLang, cfg.LanguageMismatchThreshold), true
 		}
 	case "dims":
 		switch op {
 		case "sp":
 			cfg.EnableSpam = !cfg.EnableSpam
-			return "已切换 Spam 检测", true
+			return i18n.T(loc, i18n.KeyToastDimSpam), true
 		case "bt":
 			cfg.EnableCrawlingBot = !cfg.EnableCrawlingBot
-			return "已切换 Crawling Bot 检测", true
+			return i18n.T(loc, i18n.KeyToastDimBot), true
 		case "lg":
 			cfg.EnableLanguage = !cfg.EnableLanguage
-			return "已切换语言匹配", true
+			return i18n.T(loc, i18n.KeyToastDimLang), true
 		case "au":
 			cfg.EnableAuthenticity = !cfg.EnableAuthenticity
-			return "已切换真实度评分", true
+			return i18n.T(loc, i18n.KeyToastDimAuth), true
 		case "av":
 			cfg.EnableAvatarImage = !cfg.EnableAvatarImage
-			return "已切换头像检测", true
+			return i18n.T(loc, i18n.KeyToastDimAvatar), true
 		}
 	case "act":
 		switch op {
 		case "fk":
 			cfg.FailAction = domain.FailActionKick
-			return "post_join 拒绝动作: kick", true
+			return i18n.T(loc, i18n.KeyToastFailAction, formatFailAction(loc, cfg.FailAction)), true
 		case "fb":
 			cfg.FailAction = domain.FailActionBan
-			return "post_join 拒绝动作: ban", true
+			return i18n.T(loc, i18n.KeyToastFailAction, formatFailAction(loc, cfg.FailAction)), true
 		case "fm":
 			cfg.FailAction = domain.FailActionMute
-			return "post_join 拒绝动作: mute", true
+			return i18n.T(loc, i18n.KeyToastFailAction, formatFailAction(loc, cfg.FailAction)), true
 		case "bp":
 			cfg.BorderlineAction = domain.BorderlinePending
-			return "灰区: pending", true
+			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction)), true
 		case "br":
 			cfg.BorderlineAction = domain.BorderlineReject
-			return "灰区: reject", true
+			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction)), true
 		case "ba":
 			cfg.BorderlineAction = domain.BorderlineApprove
-			return "灰区: approve", true
+			return i18n.T(loc, i18n.KeyToastBorderline, formatBorderlineAction(loc, cfg.BorderlineAction)), true
 		case "ep":
 			cfg.ErrorPolicy = domain.ErrorPolicyPending
-			return "异常: pending", true
+			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy)), true
 		case "eo":
 			cfg.ErrorPolicy = domain.ErrorPolicyFailOpen
-			return "异常: fail_open", true
+			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy)), true
 		case "ec":
 			cfg.ErrorPolicy = domain.ErrorPolicyFailClosed
-			return "异常: fail_closed", true
+			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy)), true
 		}
 	case "lc":
 		if strings.HasPrefix(op, "t_") {
@@ -228,19 +242,19 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 				updated, added := domain.ToggleAllowedLanguage(cfg.AllowedLanguages, norm)
 				cfg.AllowedLanguages = updated
 				if added {
-					return "已添加语言: " + domain.LanguageLabel(norm), true
+					return i18n.T(loc, i18n.KeyToastLangAdded, i18n.LanguageLabel(loc, norm)), true
 				}
-				return "已移除语言: " + domain.LanguageLabel(norm), true
+				return i18n.T(loc, i18n.KeyToastLangRemoved, i18n.LanguageLabel(loc, norm)), true
 			}
-			return "无效语言代码", false
+			return i18n.T(loc, i18n.KeyToastLangInvalid), false
 		}
 		switch op {
 		case "l_off":
 			cfg.AllowedLanguages = nil
-			return "语言限制: 不限", true
+			return i18n.T(loc, i18n.KeyToastLangUnlimited), true
 		case "ct":
 			cfg.CacheEnabled = !cfg.CacheEnabled
-			return "已切换缓存开关", true
+			return i18n.T(loc, i18n.KeyToastCacheToggled), true
 		case "ttl":
 			ttls := []int{600, 3600, 21600, 86400, 604800}
 			next := ttls[0]
@@ -251,139 +265,121 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 				}
 			}
 			cfg.CacheTTLSec = next
-			return "缓存 TTL: " + formatTTL(next), true
+			return i18n.T(loc, i18n.KeyToastCacheTTL, formatTTL(loc, next)), true
 		case "clr":
 			if s.cache != nil {
 				n, _ := s.cache.InvalidateGroup(ctx, cfg.ChatID)
-				return fmt.Sprintf("已清空 %d 条缓存", n), false
+				return i18n.T(loc, i18n.KeyToastCacheCleared, n), false
 			}
-			return "缓存未启用", false
+			return i18n.T(loc, i18n.KeyToastCacheDisabled), false
 		}
-	case "prov":
-		if s.cfg.AI.AllowGroupProviderOverride {
-			if op == "default" {
-				cfg.ProviderName = ""
-				return "已恢复默认 Provider", true
-			}
-			if _, ok := s.registry.Get(op); ok {
-				cfg.ProviderName = op
-				return "已切换 Provider: " + op, true
-			}
+	case "blang", "slang":
+		if setting, ok := i18n.ParseBotLanguageSetting(op); ok {
+			cfg.BotLanguage = setting
+			newLoc := i18n.ResolveLocale(setting, tgLangCode)
+			return i18n.T(newLoc, i18n.KeyToastBotLangSet, formatBotLangSetting(newLoc, setting, newLoc)), true
 		}
+		return i18n.T(loc, i18n.KeyCommonInvalidOp), false
 	}
 	return "", false
 }
 
-func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, page string, isGroup bool) (string, *telego.InlineKeyboardMarkup) {
+func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, page string, isGroup bool, loc i18n.Locale) (string, *telego.InlineKeyboardMarkup) {
 	id := cfg.ChatID
-	prov := s.evaluator.ResolveProvider(cfg)
 	backRow := tu.InlineKeyboardRow(
-		tu.InlineKeyboardButton("⬅️ 返回主菜单").WithCallbackData(encodeMenuCB(id, "nav", "home")),
-		tu.InlineKeyboardButton("✖️ 关闭").WithCallbackData(encodeMenuCB(id, "close", "x")),
+		tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonBack)).WithCallbackData(encodeMenuCB(id, "nav", "home")),
+		tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonClose)).WithCallbackData(encodeMenuCB(id, "close", "x")),
 	)
 
 	switch page {
 	case "mode":
-		warnings := s.checkBotPermissions(ctx, id, cfg.Mode)
+		warnings := s.checkBotPermissions(ctx, id, cfg.Mode, loc)
 		var sb strings.Builder
-		sb.WriteString("<b>🔀 选择验证模式（严格互斥）</b>\n")
-		sb.WriteString("同一个群同一时刻只能启用其中一种模式。\n")
-		fmt.Fprintf(&sb, "\n当前模式: <b>%s</b>\n", formatModeShort(cfg.Mode))
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeText), formatModeShort(loc, cfg.Mode))
 		if len(warnings) > 0 {
-			sb.WriteString("\n<b>⚠️ 权限提醒</b>\n")
+			fmt.Fprintf(&sb, "\n<b>%s</b>\n", i18n.T(loc, i18n.KeyPermHeader))
 			for _, w := range warnings {
 				fmt.Fprintf(&sb, "- %s\n", html.EscapeString(w))
 			}
 		}
 		kb := tu.InlineKeyboard(
-			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeOff, "关闭 (off)")).WithCallbackData(encodeMenuCB(id, "mode", "off"))),
-			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeJoinRequest, "入群申请审批 (join_request)")).WithCallbackData(encodeMenuCB(id, "mode", "jr"))),
-			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModePostJoin, "加入后验证 (post_join)")).WithCallbackData(encodeMenuCB(id, "mode", "pj"))),
+			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeOff, i18n.T(loc, i18n.KeyMenuModeBtnOff))).WithCallbackData(encodeMenuCB(id, "mode", "off"))),
+			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeJoinRequest, i18n.T(loc, i18n.KeyMenuModeBtnJR))).WithCallbackData(encodeMenuCB(id, "mode", "jr"))),
+			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModePostJoin, i18n.T(loc, i18n.KeyMenuModeBtnPJ))).WithCallbackData(encodeMenuCB(id, "mode", "pj"))),
 			backRow,
 		)
 		return sb.String(), kb
 
 	case "thresh":
-		text := fmt.Sprintf(
-			"<b>🎯 阈值与预设</b>\n"+
-				"• Spam 拒绝: <code>%.2f</code>\n"+
-				"• Crawling Bot 拒绝: <code>%.2f</code>\n"+
-				"• 综合拒绝: <code>%.2f</code>\n"+
-				"• 灰区待审: <code>%.2f</code>\n"+
-				"• 语言不匹配拒绝: <code>%.2f</code>",
+		text := i18n.T(loc, i18n.KeyMenuThreshText,
 			cfg.SpamRejectThreshold, cfg.CrawlingBotRejectThreshold,
 			cfg.CompositeRejectThreshold, cfg.BorderlineThreshold, cfg.LanguageMismatchThreshold,
 		)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("宽松").WithCallbackData(encodeMenuCB(id, "thresh", "p_rel")),
-				tu.InlineKeyboardButton("标准").WithCallbackData(encodeMenuCB(id, "thresh", "p_bal")),
-				tu.InlineKeyboardButton("严格").WithCallbackData(encodeMenuCB(id, "thresh", "p_str")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuPresetRelaxed)).WithCallbackData(encodeMenuCB(id, "thresh", "p_rel")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuPresetBalanced)).WithCallbackData(encodeMenuCB(id, "thresh", "p_bal")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuPresetStrict)).WithCallbackData(encodeMenuCB(id, "thresh", "p_str")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("Spam -").WithCallbackData(encodeMenuCB(id, "thresh", "sp-")),
-				tu.InlineKeyboardButton("Spam +").WithCallbackData(encodeMenuCB(id, "thresh", "sp+")),
-				tu.InlineKeyboardButton("Bot -").WithCallbackData(encodeMenuCB(id, "thresh", "bt-")),
-				tu.InlineKeyboardButton("Bot +").WithCallbackData(encodeMenuCB(id, "thresh", "bt+")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnSpamMinus)).WithCallbackData(encodeMenuCB(id, "thresh", "sp-")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnSpamPlus)).WithCallbackData(encodeMenuCB(id, "thresh", "sp+")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotMinus)).WithCallbackData(encodeMenuCB(id, "thresh", "bt-")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotPlus)).WithCallbackData(encodeMenuCB(id, "thresh", "bt+")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("综合 -").WithCallbackData(encodeMenuCB(id, "thresh", "cp-")),
-				tu.InlineKeyboardButton("综合 +").WithCallbackData(encodeMenuCB(id, "thresh", "cp+")),
-				tu.InlineKeyboardButton("灰区 -").WithCallbackData(encodeMenuCB(id, "thresh", "bl-")),
-				tu.InlineKeyboardButton("灰区 +").WithCallbackData(encodeMenuCB(id, "thresh", "bl+")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCompMinus)).WithCallbackData(encodeMenuCB(id, "thresh", "cp-")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCompPlus)).WithCallbackData(encodeMenuCB(id, "thresh", "cp+")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBorderMinus)).WithCallbackData(encodeMenuCB(id, "thresh", "bl-")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBorderPlus)).WithCallbackData(encodeMenuCB(id, "thresh", "bl+")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("语言不匹配 -").WithCallbackData(encodeMenuCB(id, "thresh", "lg-")),
-				tu.InlineKeyboardButton("语言不匹配 +").WithCallbackData(encodeMenuCB(id, "thresh", "lg+")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLangMinus)).WithCallbackData(encodeMenuCB(id, "thresh", "lg-")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLangPlus)).WithCallbackData(encodeMenuCB(id, "thresh", "lg+")),
 			),
 			backRow,
 		)
 		return text, kb
 
 	case "dims":
-		text := "<b>🧩 评分维度开关</b>\n点击按钮开启或关闭对应 Gemini Decision 2 维度："
+		text := i18n.T(loc, i18n.KeyMenuDimsText)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(toggle(cfg.EnableSpam, "Spamming")).WithCallbackData(encodeMenuCB(id, "dims", "sp")),
-				tu.InlineKeyboardButton(toggle(cfg.EnableCrawlingBot, "Crawling Bot")).WithCallbackData(encodeMenuCB(id, "dims", "bt")),
+				tu.InlineKeyboardButton(toggle(cfg.EnableSpam, i18n.T(loc, i18n.KeyMenuDimSpam))).WithCallbackData(encodeMenuCB(id, "dims", "sp")),
+				tu.InlineKeyboardButton(toggle(cfg.EnableCrawlingBot, i18n.T(loc, i18n.KeyMenuDimBot))).WithCallbackData(encodeMenuCB(id, "dims", "bt")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(toggle(cfg.EnableLanguage, "语言匹配")).WithCallbackData(encodeMenuCB(id, "dims", "lg")),
-				tu.InlineKeyboardButton(toggle(cfg.EnableAuthenticity, "资料真实度")).WithCallbackData(encodeMenuCB(id, "dims", "au")),
+				tu.InlineKeyboardButton(toggle(cfg.EnableLanguage, i18n.T(loc, i18n.KeyMenuDimLang))).WithCallbackData(encodeMenuCB(id, "dims", "lg")),
+				tu.InlineKeyboardButton(toggle(cfg.EnableAuthenticity, i18n.T(loc, i18n.KeyMenuDimAuth))).WithCallbackData(encodeMenuCB(id, "dims", "au")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(toggle(cfg.EnableAvatarImage, "头像图片检测")).WithCallbackData(encodeMenuCB(id, "dims", "av")),
+				tu.InlineKeyboardButton(toggle(cfg.EnableAvatarImage, i18n.T(loc, i18n.KeyMenuDimAvatar))).WithCallbackData(encodeMenuCB(id, "dims", "av")),
 			),
 			backRow,
 		)
 		return text, kb
 
 	case "act":
-		text := fmt.Sprintf(
-			"<b>⚡ 处置策略</b>\n"+
-				"• post_join 拒绝动作: <b>%s</b>\n"+
-				"• 难以确定 (灰区): <b>%s</b>\n"+
-				"• AI 报错/超时: <b>%s</b>\n\n"+
-				"<i>提示：pending 将保持待审并记录数据库，供后续 Mini App / 回退验证流程接管。</i>",
-			formatFailAction(cfg.FailAction),
-			formatBorderlineAction(cfg.BorderlineAction),
-			formatErrorPolicy(cfg.ErrorPolicy),
+		text := i18n.T(loc, i18n.KeyMenuActText,
+			formatFailAction(loc, cfg.FailAction),
+			formatBorderlineAction(loc, cfg.BorderlineAction),
+			formatErrorPolicy(loc, cfg.ErrorPolicy),
 		)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionKick, "Kick")).WithCallbackData(encodeMenuCB(id, "act", "fk")),
-				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionBan, "Ban")).WithCallbackData(encodeMenuCB(id, "act", "fb")),
-				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionMute, "Mute")).WithCallbackData(encodeMenuCB(id, "act", "fm")),
+				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionKick, i18n.T(loc, i18n.KeyMenuActFailKick))).WithCallbackData(encodeMenuCB(id, "act", "fk")),
+				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionBan, i18n.T(loc, i18n.KeyMenuActFailBan))).WithCallbackData(encodeMenuCB(id, "act", "fb")),
+				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionMute, i18n.T(loc, i18n.KeyMenuActFailMute))).WithCallbackData(encodeMenuCB(id, "act", "fm")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlinePending, "灰区待审")).WithCallbackData(encodeMenuCB(id, "act", "bp")),
-				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlineReject, "灰区拒绝")).WithCallbackData(encodeMenuCB(id, "act", "br")),
-				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlineApprove, "灰区放行")).WithCallbackData(encodeMenuCB(id, "act", "ba")),
+				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlinePending, i18n.T(loc, i18n.KeyMenuActBPend))).WithCallbackData(encodeMenuCB(id, "act", "bp")),
+				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlineReject, i18n.T(loc, i18n.KeyMenuActBRej))).WithCallbackData(encodeMenuCB(id, "act", "br")),
+				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlineApprove, i18n.T(loc, i18n.KeyMenuActBApp))).WithCallbackData(encodeMenuCB(id, "act", "ba")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyPending, "异常待审")).WithCallbackData(encodeMenuCB(id, "act", "ep")),
-				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyFailOpen, "异常放行")).WithCallbackData(encodeMenuCB(id, "act", "eo")),
-				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyFailClosed, "异常拦截")).WithCallbackData(encodeMenuCB(id, "act", "ec")),
+				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyPending, i18n.T(loc, i18n.KeyMenuActEPend))).WithCallbackData(encodeMenuCB(id, "act", "ep")),
+				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyFailOpen, i18n.T(loc, i18n.KeyMenuActEOpen))).WithCallbackData(encodeMenuCB(id, "act", "eo")),
+				tu.InlineKeyboardButton(radio(cfg.ErrorPolicy == domain.ErrorPolicyFailClosed, i18n.T(loc, i18n.KeyMenuActEClose))).WithCallbackData(encodeMenuCB(id, "act", "ec")),
 			),
 			backRow,
 		)
@@ -396,18 +392,11 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		}
 		langHint := ""
 		if len(cfg.AllowedLanguages) > 0 && !cfg.EnableLanguage {
-			langHint = "\n<i>⚠️ 当前「语言匹配」维度已关闭，请前往「评分维度」开启后生效。</i>"
+			langHint = i18n.T(loc, i18n.KeyMenuLCLangOff)
 		}
-		text := fmt.Sprintf(
-			"<b>🌐 语言与缓存设置</b>\n"+
-				"• 允许语言（可多选，匹配其一即放行）: %s\n"+
-				"• 语言匹配开关: <b>%s</b>%s\n"+
-				"• 缓存开关: <b>%s</b>\n"+
-				"• 缓存 TTL: <code>%s</code>\n"+
-				"• 本群活跃缓存: <b>%d</b> 条\n\n"+
-				"<i>其他语种可用命令设置：<code>/setlang zh,en,uk</code> 或 <code>/setlang add nl</code></i>",
-			formatLangs(cfg.AllowedLanguages), boolCN(cfg.EnableLanguage), langHint,
-			boolCN(cfg.CacheEnabled), formatTTL(cfg.CacheTTLSec), cacheCount,
+		text := i18n.T(loc, i18n.KeyMenuLCText,
+			formatLangs(loc, cfg.AllowedLanguages), formatBool(loc, cfg.EnableLanguage), langHint,
+			formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec), cacheCount,
 		)
 		rows := make([][]telego.InlineKeyboardButton, 0, 7)
 		for i := 0; i < len(domain.CommonLanguages); i += 4 {
@@ -418,84 +407,87 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			row := make([]telego.InlineKeyboardButton, 0, end-i)
 			for _, lang := range domain.CommonLanguages[i:end] {
 				active := domain.HasAllowedLanguage(cfg.AllowedLanguages, lang.Code)
-				row = append(row, tu.InlineKeyboardButton(toggle(active, lang.Label)).WithCallbackData(encodeMenuCB(id, "lc", "t_"+lang.Code)))
+				label := i18n.LanguageDisplayName(loc, lang.Code)
+				row = append(row, tu.InlineKeyboardButton(toggle(active, label)).WithCallbackData(encodeMenuCB(id, "lc", "t_"+lang.Code)))
 			}
 			rows = append(rows, row)
 		}
 		rows = append(rows,
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("🌐 不限语言 (清空)").WithCallbackData(encodeMenuCB(id, "lc", "l_off")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLangClr)).WithCallbackData(encodeMenuCB(id, "lc", "l_off")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(toggle(cfg.CacheEnabled, "启用缓存")).WithCallbackData(encodeMenuCB(id, "lc", "ct")),
-				tu.InlineKeyboardButton("TTL: "+formatTTL(cfg.CacheTTLSec)+" ↻").WithCallbackData(encodeMenuCB(id, "lc", "ttl")),
+				tu.InlineKeyboardButton(toggle(cfg.CacheEnabled, i18n.T(loc, i18n.KeyMenuBtnCacheOn))).WithCallbackData(encodeMenuCB(id, "lc", "ct")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCacheTTL, formatTTL(loc, cfg.CacheTTLSec))).WithCallbackData(encodeMenuCB(id, "lc", "ttl")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("🧹 清空本群缓存").WithCallbackData(encodeMenuCB(id, "lc", "clr")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCacheClr)).WithCallbackData(encodeMenuCB(id, "lc", "clr")),
 			),
 			backRow,
 		)
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 
-	case "prov":
-		text := fmt.Sprintf(
-			"<b>🧠 选择 AI Provider</b>\n当前生效: <code>%s</code> (<code>%s</code>)\n<i>仅可选择服务端已配置的命名实例，不会暴露任何密钥。</i>",
-			html.EscapeString(prov.Name()), html.EscapeString(prov.Model()),
-		)
+	case "blang", "slang":
+		cur := cfg.BotLanguage
+		if cur == "" {
+			cur = i18n.BotLangAuto
+		}
+		textKey := i18n.KeyMenuBLangText
+		if page == "slang" {
+			textKey = i18n.KeyMenuSLangText
+		}
+		text := i18n.T(loc, textKey, formatBotLangSetting(loc, cfg.BotLanguage, loc))
 		rows := [][]telego.InlineKeyboardButton{
-			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.ProviderName == "", "全局默认 ("+s.registry.DefaultName()+")")).WithCallbackData(encodeMenuCB(id, "prov", "default"))),
+			tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(radio(cur == i18n.BotLangAuto, i18n.T(loc, i18n.KeyMenuBLangAuto))).WithCallbackData(encodeMenuCB(id, page, i18n.BotLangAuto)),
+			),
+			tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(radio(cur == string(i18n.LocaleZhHans), "简体中文")).WithCallbackData(encodeMenuCB(id, page, string(i18n.LocaleZhHans))),
+				tu.InlineKeyboardButton(radio(cur == string(i18n.LocaleZhHant), "繁體中文")).WithCallbackData(encodeMenuCB(id, page, string(i18n.LocaleZhHant))),
+				tu.InlineKeyboardButton(radio(cur == string(i18n.LocaleEN), "English")).WithCallbackData(encodeMenuCB(id, page, string(i18n.LocaleEN))),
+			),
 		}
-		for _, name := range s.registry.Names() {
-			info, _ := s.registry.Info(name)
-			label := fmt.Sprintf("%s (%s)", name, info.Type)
+		if page == "slang" {
 			rows = append(rows, tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(radio(cfg.ProviderName == name, label)).WithCallbackData(encodeMenuCB(id, "prov", name)),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonClose)).WithCallbackData(encodeMenuCB(id, "close", "x")),
 			))
+		} else {
+			rows = append(rows, backRow)
 		}
-		rows = append(rows, backRow)
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 
 	default: // home
-		text := fmt.Sprintf(
-			"<b>⚙️ AI Captcha Bot 配置面板</b>\n"+
-				"Chat ID: <code>%d</code>\n"+
-				"• 验证模式: <b>%s</b>\n"+
-				"• Provider: <code>%s</code> (<code>%s</code>)\n"+
-				"• 允许语言: %s\n"+
-				"• 缓存: %s (TTL %s)\n"+
-				"• 灰区: %s | 异常: %s",
+		text := i18n.T(loc, i18n.KeyMenuHomeText,
 			id,
-			formatModeShort(cfg.Mode),
-			html.EscapeString(prov.Name()), html.EscapeString(prov.Model()),
-			formatLangs(cfg.AllowedLanguages),
-			boolCN(cfg.CacheEnabled), formatTTL(cfg.CacheTTLSec),
-			formatBorderlineAction(cfg.BorderlineAction),
-			formatErrorPolicy(cfg.ErrorPolicy),
+			formatModeShort(loc, cfg.Mode),
+			formatBotLangSetting(loc, cfg.BotLanguage, loc),
+			formatLangs(loc, cfg.AllowedLanguages),
+			formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec),
+			formatBorderlineAction(loc, cfg.BorderlineAction),
+			formatErrorPolicy(loc, cfg.ErrorPolicy),
 		)
 		rows := [][]telego.InlineKeyboardButton{
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("🔀 模式切换").WithCallbackData(encodeMenuCB(id, "nav", "mode")),
-				tu.InlineKeyboardButton("🎯 阈值预设").WithCallbackData(encodeMenuCB(id, "nav", "thresh")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnMode)).WithCallbackData(encodeMenuCB(id, "nav", "mode")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnThresh)).WithCallbackData(encodeMenuCB(id, "nav", "thresh")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("🧩 评分维度").WithCallbackData(encodeMenuCB(id, "nav", "dims")),
-				tu.InlineKeyboardButton("⚡ 处置策略").WithCallbackData(encodeMenuCB(id, "nav", "act")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnDims)).WithCallbackData(encodeMenuCB(id, "nav", "dims")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnAct)).WithCallbackData(encodeMenuCB(id, "nav", "act")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("🌐 语言与缓存").WithCallbackData(encodeMenuCB(id, "nav", "lc")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLangCache)).WithCallbackData(encodeMenuCB(id, "nav", "lc")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotLang)).WithCallbackData(encodeMenuCB(id, "nav", "blang")),
 			),
-		}
-		if s.cfg.AI.AllowGroupProviderOverride && len(s.registry.Names()) > 1 {
-			rows[2] = append(rows[2], tu.InlineKeyboardButton("🧠 Provider").WithCallbackData(encodeMenuCB(id, "nav", "prov")))
 		}
 		if isGroup && s.botUsername != "" {
 			deepLink := fmt.Sprintf("https://t.me/%s?start=cfg_%d", s.botUsername, id)
 			rows = append(rows, tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton("📩 在私聊中配置").WithURL(deepLink),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnDM)).WithURL(deepLink),
 			))
 		}
 		rows = append(rows, tu.InlineKeyboardRow(
-			tu.InlineKeyboardButton("✖️ 关闭").WithCallbackData(encodeMenuCB(id, "close", "x")),
+			tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonClose)).WithCallbackData(encodeMenuCB(id, "close", "x")),
 		))
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 	}

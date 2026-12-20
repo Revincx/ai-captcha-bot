@@ -4,7 +4,8 @@
 
 ## 核心特性
 
-- **多 Provider 可配置**：统一抽象层，首发支持 **Google AI Studio (`aistudio`)**、**GCP Agent Platform / Vertex AI (`gcp_agent_platform`)**、**OpenRouter (`openrouter`)**，支持命名多实例配置及按群切换（不暴露密钥）。
+- **多 Provider 可配置（仅服务端）**：统一抽象层，首发支持 **Google AI Studio (`aistudio`)**、**GCP Agent Platform / Vertex AI (`gcp_agent_platform`)**、**OpenRouter (`openrouter`)**，支持命名多实例配置（不在 Telegram 界面暴露 Provider / 模型信息）。
+- **Bot 界面多语言（i18n）**：首批内置 **简体中文 (`zh-hans`) / 繁體中文 (`zh-hant`) / English (`en`)**，默认根据 Telegram Bot API 返回的用户 `language_code` 自动切换；也可通过 `/setlang` 或设置面板手动指定。
 - **双互斥验证模式**：
   - `join_request`（入群申请审批模式）：处理 `chat_join_request`，直接批准或拒绝。
   - `post_join`（加入后验证模式）：监听 `chat_member`，入群瞬间先禁言防止刷屏，评估后自动解禁或按策略 `kick` / `ban` / `mute`。
@@ -74,20 +75,20 @@ make build
 | `/help` | 显示命令与权限说明 |
 | `/settings` / `/config` | 打开交互式 Inline Keyboard 配置面板 |
 | `/mode [off\|join_request\|post_join]` | 查看或互斥切换验证模式（附带 Bot 权限自检） |
-| `/status` | 查看当前群模式、阈值、Provider、缓存统计、待审数量与近 24h 审核统计 |
-| `/check [user_id]` | 回复某用户消息或指定 `user_id` 试运行多维度打分（显示缓存命中与耗时） |
+| `/status` | 查看当前群模式、Bot 界面语言、允许用户语言、阈值、缓存统计、待审数量与近 24h 审核统计 |
+| `/check [user_id]` | 回复某用户消息或指定 `user_id` 试运行多维度打分（显示缓存命中与耗时，不暴露底层 Provider/模型） |
 | `/cache [stats\|clear [user_id]]` | 查看缓存状态或清除指定用户/本群缓存 |
-| `/setlang <zh,en,ja\|add ...\|del ...\|off>` | 设置允许的多语言列表（匹配其一即放行），支持覆盖、`add`/`+` 增量添加、`del`/`-` 增量移除或 `off` 清空 |
+| `/setlang [auto\|zh-hans\|zh-hant\|en]` | 设置 **Bot 界面文案语言**（群内限管理员，私聊可由用户自设；无参数时弹出选择按钮） |
 | `/setprompt <规则文本\|clear>` | 设置或清除本群自定义补充规则/群主题描述 |
 
 ## Inline Keyboard 配置菜单
 
 - **模式切换**：`关闭` / `入群申请` / `加入后验证`（互斥单选）
-- **阈值与预设**：一键切换 `宽松 / 标准 / 严格` 预设，并支持微调 Spam、Crawling Bot、综合拒绝与灰区阈值（±0.05）
+- **阈值与预设**：一键切换 `宽松 / 标准 / 严格` 预设，并支持微调 Spam、Crawling Bot、综合拒绝、灰区与语言不匹配阈值（±0.05）
 - **维度开关**：独立开关 Spamming、Crawling Bot、语言匹配、资料真实度、头像图片检测
-- **处置策略**：配置 `post_join` 拒绝动作（`kick` / `ban` / `mute`）、灰区策略（`pending` / `reject` / `approve`）、AI 异常策略（`pending` / `fail_open` / `fail_closed`）
-- **语言与缓存**：12 种常用语言多选切换按钮（匹配任意一种即放行，并支持清空不限语言）、缓存开关、TTL 档位（`10m` / `1h` / `6h` / `24h` / `7d`）与清空本群缓存
-- **Provider 选择**：当开启 `allow_group_provider_override` 且配置了多个 Provider 时，支持按群切换命名实例
+- **处置策略**：配置 `post_join` 拒绝动作（`kick` / `ban` / `mute`）、灰区策略（`pending` / `reject` / `approve`）、异常策略（`pending` / `fail_open` / `fail_closed`）
+- **用户语言与缓存**：12 种常用允许用户语言多选切换按钮（匹配任意一种即放行，并支持清空不限语言；其他自定义语种可在 `config.yaml` 的 `defaults.allowed_languages` 中配置）、缓存开关、TTL 档位（`10m` / `1h` / `6h` / `24h` / `7d`）与清空本群缓存
+- **Bot 界面语言**：`自动跟随 Telegram` / `简体中文` / `繁體中文` / `English`
 
 ## 日志级别说明
 
