@@ -44,7 +44,7 @@ var catalogZhHans = map[Key]string{
 	KeyVerdictBorderline: "🟡 待定",
 	KeyVerdictReject:     "🚫 拒绝",
 
-	KeyAuthGroupOnly:     "请在群里使用这个命令，或者在群里发 /settings 后点「在私聊中设置」。",
+	KeyAuthGroupOnly:     "请在群里使用这个命令，或者在群里发 /settings 后点「私聊设置」。",
 	KeyAuthAdminOnly:     "⛔ 只有群管理员可以使用这个命令。",
 	KeyAuthAdminOnlyDM:   "⛔ 你不是这个群的管理员，无法修改设置。",
 	KeyAuthAdminOnlyCB:   "只有群管理员可以操作",
@@ -142,9 +142,10 @@ var catalogZhHans = map[Key]string{
 	KeyMenuBtnThresh:    "🎯 严格程度",
 	KeyMenuBtnDims:      "🧩 检查项目",
 	KeyMenuBtnAct:       "⚡ 处理方式",
-	KeyMenuBtnLangCache: "🌐 语言与缓存",
-	KeyMenuBtnBotLang:   "🗣️ 界面语言",
-	KeyMenuBtnDM:        "📩 在私聊中设置",
+	KeyMenuBtnLang:    "🌐 允许的语言",
+	KeyMenuBtnCache:   "🗄️ 缓存设置",
+	KeyMenuBtnBotLang: "🗣️ 界面语言",
+	KeyMenuBtnDM:      "📩 私聊设置",
 
 	KeyMenuModeText:       "<b>🔀 选择验证方式</b>\n同一个群只能选其中一种方式：\n\n当前方式: <b>%s</b>\n",
 	KeyMenuModeBtnOff:     "关闭",
@@ -185,13 +186,14 @@ var catalogZhHans = map[Key]string{
 	KeyMenuActEPend:    "出错时: 暂不处理",
 	KeyMenuActEOpen:    "出错时: 放行",
 	KeyMenuActEClose:   "出错时: 拦截",
-	KeyMenuLCText: "<b>🌐 允许的用户语言与缓存</b>\n" +
+	KeyMenuLangText: "<b>🌐 允许的用户语言</b>\n" +
 		"• 允许的用户语言（可多选，符合任意一种就通过）: %s\n" +
-		"• 语言匹配开关: <b>%s</b>%s\n" +
+		"• 语言匹配开关: <b>%s</b>%s",
+	KeyMenuLangOffHint: "\n<i>⚠️ 「语言匹配」检查现在是关着的，去「检查项目」里打开后才会生效。</i>",
+	KeyMenuCacheText: "<b>🗄️ 缓存设置</b>\n" +
 		"• 缓存开关: <b>%s</b>\n" +
 		"• 缓存时长: <code>%s</code>\n" +
 		"• 本群当前缓存: <b>%d</b> 条",
-	KeyMenuLCLangOff:   "\n<i>⚠️ 「语言匹配」检查现在是关着的，去「检查项目」里打开后才会生效。</i>",
 	KeyMenuBtnLangClr:  "🌐 不限语言（清空）",
 	KeyMenuBtnCacheOn:  "启用缓存",
 	KeyMenuBtnCacheTTL: "缓存时长: %s ↻",

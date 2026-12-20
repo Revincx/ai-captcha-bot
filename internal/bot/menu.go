@@ -235,7 +235,7 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 			cfg.ErrorPolicy = domain.ErrorPolicyFailClosed
 			return i18n.T(loc, i18n.KeyToastErrorPolicy, formatErrorPolicy(loc, cfg.ErrorPolicy)), true
 		}
-	case "lc":
+	case "lang":
 		if strings.HasPrefix(op, "t_") {
 			code := strings.TrimPrefix(op, "t_")
 			if norm := domain.NormalizeLanguageCode(code); norm != "" {
@@ -248,10 +248,12 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 			}
 			return i18n.T(loc, i18n.KeyToastLangInvalid), false
 		}
-		switch op {
-		case "l_off":
+		if op == "l_off" {
 			cfg.AllowedLanguages = nil
 			return i18n.T(loc, i18n.KeyToastLangUnlimited), true
+		}
+	case "cache":
+		switch op {
 		case "ct":
 			cfg.CacheEnabled = !cfg.CacheEnabled
 			return i18n.T(loc, i18n.KeyToastCacheToggled), true
@@ -385,20 +387,15 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		)
 		return text, kb
 
-	case "lc":
-		cacheCount := 0
-		if s.cache != nil {
-			cacheCount, _ = s.cache.GroupEntryCount(ctx, id)
-		}
+	case "lang":
 		langHint := ""
 		if len(cfg.AllowedLanguages) > 0 && !cfg.EnableLanguage {
-			langHint = i18n.T(loc, i18n.KeyMenuLCLangOff)
+			langHint = i18n.T(loc, i18n.KeyMenuLangOffHint)
 		}
-		text := i18n.T(loc, i18n.KeyMenuLCText,
+		text := i18n.T(loc, i18n.KeyMenuLangText,
 			formatLangs(loc, cfg.AllowedLanguages), formatBool(loc, cfg.EnableLanguage), langHint,
-			formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec), cacheCount,
 		)
-		rows := make([][]telego.InlineKeyboardButton, 0, 7)
+		rows := make([][]telego.InlineKeyboardButton, 0, 5)
 		for i := 0; i < len(domain.CommonLanguages); i += 4 {
 			end := i + 4
 			if end > len(domain.CommonLanguages) {
@@ -408,24 +405,37 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			for _, lang := range domain.CommonLanguages[i:end] {
 				active := domain.HasAllowedLanguage(cfg.AllowedLanguages, lang.Code)
 				label := i18n.LanguageDisplayName(loc, lang.Code)
-				row = append(row, tu.InlineKeyboardButton(toggle(active, label)).WithCallbackData(encodeMenuCB(id, "lc", "t_"+lang.Code)))
+				row = append(row, tu.InlineKeyboardButton(toggle(active, label)).WithCallbackData(encodeMenuCB(id, "lang", "t_"+lang.Code)))
 			}
 			rows = append(rows, row)
 		}
 		rows = append(rows,
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLangClr)).WithCallbackData(encodeMenuCB(id, "lc", "l_off")),
-			),
-			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(toggle(cfg.CacheEnabled, i18n.T(loc, i18n.KeyMenuBtnCacheOn))).WithCallbackData(encodeMenuCB(id, "lc", "ct")),
-				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCacheTTL, formatTTL(loc, cfg.CacheTTLSec))).WithCallbackData(encodeMenuCB(id, "lc", "ttl")),
-			),
-			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCacheClr)).WithCallbackData(encodeMenuCB(id, "lc", "clr")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLangClr)).WithCallbackData(encodeMenuCB(id, "lang", "l_off")),
 			),
 			backRow,
 		)
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
+
+	case "cache":
+		cacheCount := 0
+		if s.cache != nil {
+			cacheCount, _ = s.cache.GroupEntryCount(ctx, id)
+		}
+		text := i18n.T(loc, i18n.KeyMenuCacheText,
+			formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec), cacheCount,
+		)
+		kb := tu.InlineKeyboard(
+			tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(toggle(cfg.CacheEnabled, i18n.T(loc, i18n.KeyMenuBtnCacheOn))).WithCallbackData(encodeMenuCB(id, "cache", "ct")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCacheTTL, formatTTL(loc, cfg.CacheTTLSec))).WithCallbackData(encodeMenuCB(id, "cache", "ttl")),
+			),
+			tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCacheClr)).WithCallbackData(encodeMenuCB(id, "cache", "clr")),
+			),
+			backRow,
+		)
+		return text, kb
 
 	case "blang", "slang":
 		cur := cfg.BotLanguage
@@ -466,6 +476,15 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			formatBorderlineAction(loc, cfg.BorderlineAction),
 			formatErrorPolicy(loc, cfg.ErrorPolicy),
 		)
+		lastRow := []telego.InlineKeyboardButton{
+			tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotLang)).WithCallbackData(encodeMenuCB(id, "nav", "blang")),
+		}
+		if isGroup && s.botUsername != "" {
+			deepLink := fmt.Sprintf("https://t.me/%s?start=cfg_%d", s.botUsername, id)
+			lastRow = append(lastRow, tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnDM)).WithURL(deepLink))
+		}
+		lastRow = append(lastRow, tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonClose)).WithCallbackData(encodeMenuCB(id, "close", "x")))
+
 		rows := [][]telego.InlineKeyboardButton{
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnMode)).WithCallbackData(encodeMenuCB(id, "nav", "mode")),
@@ -476,19 +495,11 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnAct)).WithCallbackData(encodeMenuCB(id, "nav", "act")),
 			),
 			tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLangCache)).WithCallbackData(encodeMenuCB(id, "nav", "lc")),
-				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotLang)).WithCallbackData(encodeMenuCB(id, "nav", "blang")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLang)).WithCallbackData(encodeMenuCB(id, "nav", "lang")),
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCache)).WithCallbackData(encodeMenuCB(id, "nav", "cache")),
 			),
+			lastRow,
 		}
-		if isGroup && s.botUsername != "" {
-			deepLink := fmt.Sprintf("https://t.me/%s?start=cfg_%d", s.botUsername, id)
-			rows = append(rows, tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnDM)).WithURL(deepLink),
-			))
-		}
-		rows = append(rows, tu.InlineKeyboardRow(
-			tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonClose)).WithCallbackData(encodeMenuCB(id, "close", "x")),
-		))
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 	}
 }

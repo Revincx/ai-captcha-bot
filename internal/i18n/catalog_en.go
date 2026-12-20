@@ -44,7 +44,7 @@ var catalogEN = map[Key]string{
 	KeyVerdictBorderline: "🟡 Pending (Borderline)",
 	KeyVerdictReject:     "🚫 Reject",
 
-	KeyAuthGroupOnly:     "Please run this command in a group, or send /settings in the group and tap \"Configure in DM\".",
+	KeyAuthGroupOnly:     "Please run this command in a group, or send /settings in the group and tap \"DM Setup\".",
 	KeyAuthAdminOnly:     "⛔ Only group administrators can use this command.",
 	KeyAuthAdminOnlyDM:   "⛔ You are not an administrator of that group.",
 	KeyAuthAdminOnlyCB:   "Group admins only",
@@ -142,9 +142,10 @@ var catalogEN = map[Key]string{
 	KeyMenuBtnThresh:    "🎯 Thresholds",
 	KeyMenuBtnDims:      "🧩 Dimensions",
 	KeyMenuBtnAct:       "⚡ Actions",
-	KeyMenuBtnLangCache: "🌐 User Lang & Cache",
-	KeyMenuBtnBotLang:   "🗣️ Bot Language",
-	KeyMenuBtnDM:        "📩 Configure in DM",
+	KeyMenuBtnLang:    "🌐 User Languages",
+	KeyMenuBtnCache:   "🗄️ Cache",
+	KeyMenuBtnBotLang: "🗣️ Language",
+	KeyMenuBtnDM:      "📩 DM Setup",
 
 	KeyMenuModeText:       "<b>🔀 Verification Mode (Mutually Exclusive)</b>\nEach group can enable only one mode at a time.\n\nCurrent mode: <b>%s</b>\n",
 	KeyMenuModeBtnOff:     "Off (off)",
@@ -185,13 +186,14 @@ var catalogEN = map[Key]string{
 	KeyMenuActEPend:    "Err: Pending",
 	KeyMenuActEOpen:    "Err: Open",
 	KeyMenuActEClose:   "Err: Reject",
-	KeyMenuLCText: "<b>🌐 Allowed User Languages &amp; Cache</b>\n" +
+	KeyMenuLangText: "<b>🌐 Allowed User Languages</b>\n" +
 		"• Allowed user languages (match any): %s\n" +
-		"• Language check: <b>%s</b>%s\n" +
+		"• Language check: <b>%s</b>%s",
+	KeyMenuLangOffHint: "\n<i>⚠️ Language match dimension is currently disabled. Enable it under Dimensions to apply.</i>",
+	KeyMenuCacheText: "<b>🗄️ Cache Settings</b>\n" +
 		"• Cache enabled: <b>%s</b>\n" +
 		"• Cache TTL: <code>%s</code>\n" +
 		"• Active entries: <b>%d</b>",
-	KeyMenuLCLangOff:   "\n<i>⚠️ Language match dimension is currently disabled. Enable it under Dimensions to apply.</i>",
 	KeyMenuBtnLangClr:  "🌐 Any Language (Clear)",
 	KeyMenuBtnCacheOn:  "Enable Cache",
 	KeyMenuBtnCacheTTL: "TTL: %s ↻",

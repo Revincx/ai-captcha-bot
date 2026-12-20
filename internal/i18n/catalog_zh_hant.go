@@ -44,7 +44,7 @@ var catalogZhHant = map[Key]string{
 	KeyVerdictBorderline: "🟡 待定",
 	KeyVerdictReject:     "🚫 拒絕",
 
-	KeyAuthGroupOnly:     "請在群組裡使用這個指令，或在群組裡發 /settings 後點「在私聊中設定」。",
+	KeyAuthGroupOnly:     "請在群組裡使用這個指令，或在群組裡發 /settings 後點「私聊設定」。",
 	KeyAuthAdminOnly:     "⛔ 只有群組管理員可以使用這個指令。",
 	KeyAuthAdminOnlyDM:   "⛔ 你不是這個群組的管理員，無法修改設定。",
 	KeyAuthAdminOnlyCB:   "只有群組管理員可以操作",
@@ -142,9 +142,10 @@ var catalogZhHant = map[Key]string{
 	KeyMenuBtnThresh:    "🎯 嚴格程度",
 	KeyMenuBtnDims:      "🧩 檢查項目",
 	KeyMenuBtnAct:       "⚡ 處理方式",
-	KeyMenuBtnLangCache: "🌐 語言與快取",
-	KeyMenuBtnBotLang:   "🗣️ 介面語言",
-	KeyMenuBtnDM:        "📩 在私聊中設定",
+	KeyMenuBtnLang:    "🌐 允許的語言",
+	KeyMenuBtnCache:   "🗄️ 快取設定",
+	KeyMenuBtnBotLang: "🗣️ 介面語言",
+	KeyMenuBtnDM:      "📩 私聊設定",
 
 	KeyMenuModeText:       "<b>🔀 選擇驗證方式</b>\n同一個群組只能選其中一種方式：\n\n目前方式: <b>%s</b>\n",
 	KeyMenuModeBtnOff:     "關閉",
@@ -185,13 +186,14 @@ var catalogZhHant = map[Key]string{
 	KeyMenuActEPend:    "出錯時: 暫不處理",
 	KeyMenuActEOpen:    "出錯時: 放行",
 	KeyMenuActEClose:   "出錯時: 攔截",
-	KeyMenuLCText: "<b>🌐 允許的使用者語言與快取</b>\n" +
+	KeyMenuLangText: "<b>🌐 允許的使用者語言</b>\n" +
 		"• 允許的使用者語言（可多選，符合任意一種就通過）: %s\n" +
-		"• 語言符合開關: <b>%s</b>%s\n" +
+		"• 語言符合開關: <b>%s</b>%s",
+	KeyMenuLangOffHint: "\n<i>⚠️ 「語言符合」檢查現在是關著的，去「檢查項目」裡開啟後才會生效。</i>",
+	KeyMenuCacheText: "<b>🗄️ 快取設定</b>\n" +
 		"• 快取開關: <b>%s</b>\n" +
 		"• 快取時長: <code>%s</code>\n" +
 		"• 本群目前快取: <b>%d</b> 筆",
-	KeyMenuLCLangOff:   "\n<i>⚠️ 「語言符合」檢查現在是關著的，去「檢查項目」裡開啟後才會生效。</i>",
 	KeyMenuBtnLangClr:  "🌐 不限語言（清空）",
 	KeyMenuBtnCacheOn:  "啟用快取",
 	KeyMenuBtnCacheTTL: "快取時長: %s ↻",

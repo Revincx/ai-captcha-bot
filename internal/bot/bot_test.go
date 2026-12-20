@@ -27,9 +27,14 @@ func TestMenuCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
 		{"thresh", "lg+"},
 		{"dims", "av"},
 		{"act", "ep"},
-		{"lc", "clr"},
-		{"lc", "t_zh"},
-		{"lc", "t_en"},
+		{"nav", "lang"},
+		{"nav", "cache"},
+		{"lang", "t_zh"},
+		{"lang", "t_en"},
+		{"lang", "l_off"},
+		{"cache", "ct"},
+		{"cache", "ttl"},
+		{"cache", "clr"},
 		{"blang", "auto"},
 		{"blang", "zh-hans"},
 		{"blang", "zh-hant"},
@@ -192,25 +197,25 @@ func TestMenu_MultiLanguageToggle(t *testing.T) {
 	svc := &Service{logger: slog.Default()}
 	cfg := domain.GroupConfig{ChatID: -1001}
 
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_zh", i18n.LocaleZhHans, "zh-CN"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lang", "t_zh", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true adding zh")
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en", i18n.LocaleZhHans, "zh-CN"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lang", "t_en", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true adding en")
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_ja", i18n.LocaleZhHans, "zh-CN"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lang", "t_ja", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true adding ja")
 	}
 	if want := []string{"en", "ja", "zh"}; !reflect.DeepEqual(cfg.AllowedLanguages, want) {
 		t.Fatalf("got %v, want %v", cfg.AllowedLanguages, want)
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "t_en", i18n.LocaleZhHans, "zh-CN"); !changed {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lang", "t_en", i18n.LocaleZhHans, "zh-CN"); !changed {
 		t.Fatal("expected changed=true removing en")
 	}
 	if want := []string{"ja", "zh"}; !reflect.DeepEqual(cfg.AllowedLanguages, want) {
 		t.Fatalf("got %v, want %v", cfg.AllowedLanguages, want)
 	}
-	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lc", "l_off", i18n.LocaleZhHans, "zh-CN"); !changed || cfg.AllowedLanguages != nil {
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "lang", "l_off", i18n.LocaleZhHans, "zh-CN"); !changed || cfg.AllowedLanguages != nil {
 		t.Fatalf("expected cleared languages, got %v (changed=%v)", cfg.AllowedLanguages, changed)
 	}
 }
@@ -253,9 +258,52 @@ func TestMenu_NoProviderAndBotLanguageSwitch(t *testing.T) {
 		t.Fatalf("unexpected auto switch: lang=%q toast=%q changed=%v", cfg.BotLanguage, toast, changed)
 	}
 
-	// Verify /settings -> User Lang & Cache menu no longer tells users to use /setlang for allowed user languages.
-	lcText, _ := svc.renderMenuPage(context.Background(), cfg, "lc", false, i18n.LocaleZhHans)
-	if strings.Contains(lcText, "/setlang") {
-		t.Fatalf("lc menu should not reference /setlang:\n%s", lcText)
+	// Verify /settings -> Allowed Languages menu no longer tells users to use /setlang for allowed user languages.
+	langText, _ := svc.renderMenuPage(context.Background(), cfg, "lang", false, i18n.LocaleZhHans)
+	if strings.Contains(langText, "/setlang") {
+		t.Fatalf("lang menu should not reference /setlang:\n%s", langText)
+	}
+
+	// Verify Cache submenu renders and handles toggle/TTL ops independently.
+	cfg.CacheEnabled = false
+	cfg.CacheTTLSec = 3600
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "cache", "ct", i18n.LocaleZhHans, "zh-CN"); !changed || !cfg.CacheEnabled {
+		t.Fatalf("expected cache toggled on, got enabled=%v changed=%v", cfg.CacheEnabled, changed)
+	}
+	if _, changed := svc.applyMenuOp(context.Background(), &cfg, "cache", "ttl", i18n.LocaleZhHans, "zh-CN"); !changed || cfg.CacheTTLSec != 21600 {
+		t.Fatalf("expected cache TTL cycled to 21600, got ttl=%d changed=%v", cfg.CacheTTLSec, changed)
+	}
+	cacheText, cacheKB := svc.renderMenuPage(context.Background(), cfg, "cache", false, i18n.LocaleZhHans)
+	if !strings.Contains(cacheText, "缓存设置") || len(cacheKB.InlineKeyboard) != 3 {
+		t.Fatalf("unexpected cache menu: text=%q rows=%d", cacheText, len(cacheKB.InlineKeyboard))
+	}
+
+	// Verify home menu keyboard layout with split Language/Cache and side-by-side bottom row.
+	svcWithName := &Service{cfg: &config.Config{}, logger: slog.Default(), botUsername: "test_captcha_bot"}
+	_, groupKB := svcWithName.renderMenuPage(context.Background(), cfg, "home", true, i18n.LocaleZhHans)
+	if len(groupKB.InlineKeyboard) != 4 {
+		t.Fatalf("expected 4 rows in group home menu, got %d", len(groupKB.InlineKeyboard))
+	}
+	row3 := groupKB.InlineKeyboard[2]
+	if len(row3) != 2 || !strings.HasSuffix(row3[0].CallbackData, ":nav:lang") || !strings.HasSuffix(row3[1].CallbackData, ":nav:cache") {
+		t.Fatalf("expected row 3 to be [lang, cache], got %+v", row3)
+	}
+	row4Group := groupKB.InlineKeyboard[3]
+	if len(row4Group) != 3 ||
+		!strings.HasSuffix(row4Group[0].CallbackData, ":nav:blang") ||
+		row4Group[1].URL == "" ||
+		!strings.HasSuffix(row4Group[2].CallbackData, ":close:x") {
+		t.Fatalf("expected group row 4 to be [blang, dm_url, close], got %+v", row4Group)
+	}
+
+	_, dmKB := svcWithName.renderMenuPage(context.Background(), cfg, "home", false, i18n.LocaleZhHans)
+	if len(dmKB.InlineKeyboard) != 4 {
+		t.Fatalf("expected 4 rows in DM home menu, got %d", len(dmKB.InlineKeyboard))
+	}
+	row4DM := dmKB.InlineKeyboard[3]
+	if len(row4DM) != 2 ||
+		!strings.HasSuffix(row4DM[0].CallbackData, ":nav:blang") ||
+		!strings.HasSuffix(row4DM[1].CallbackData, ":close:x") {
+		t.Fatalf("expected DM row 4 to be [blang, close], got %+v", row4DM)
 	}
 }
