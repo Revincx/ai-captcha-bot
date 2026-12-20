@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -101,5 +103,98 @@ func TestSQLiteStore_GroupsCachePendingAudit(t *testing.T) {
 	}
 	if stats.Total != 4 || stats.Approved != 1 || stats.Rejected != 1 || stats.Borderline != 1 || stats.Errors != 1 || stats.CacheHits != 1 {
 		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}
+
+func TestPendingRepo_QueryIDExternalRefTransitionExpiry(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer s.Close()
+
+	now := time.Now().UTC().Truncate(time.Second)
+	err = s.Pending.Upsert(ctx, PendingVerification{
+		ID:          "-1002:7:join_request",
+		ChatID:      -1002,
+		UserID:      7,
+		UserChatID:  700,
+		QueryID:     "jrq_abc123",
+		Mode:        domain.ModeJoinRequest,
+		Reason:      "evaluating",
+		Status:      PendingStatusEvaluating,
+		ExternalRef: "wc:hash1",
+		ExpiresAt:   now.Add(-10 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("Upsert evaluating: %v", err)
+	}
+
+	got, found, err := s.Pending.GetByExternalRef(ctx, "wc:hash1")
+	if err != nil || !found {
+		t.Fatalf("GetByExternalRef: found=%v err=%v", found, err)
+	}
+	if got.QueryID != "jrq_abc123" || got.Status != PendingStatusEvaluating {
+		t.Fatalf("unexpected record: %+v", got)
+	}
+
+	// Expired list should include evaluating records past expires_at.
+	expired, err := s.Pending.ListExpiredActive(ctx, now, 10)
+	if err != nil || len(expired) != 1 || expired[0].ID != got.ID {
+		t.Fatalf("ListExpiredActive: len=%d err=%v", len(expired), err)
+	}
+
+	// CAS transition: evaluating -> pending succeeds once, second attempt returns false.
+	ok, err := s.Pending.TransitionStatus(ctx, got.ID, PendingStatusEvaluating, PendingStatusActive, "wc:hash1")
+	if err != nil || !ok {
+		t.Fatalf("first TransitionStatus: ok=%v err=%v", ok, err)
+	}
+	ok, err = s.Pending.TransitionStatus(ctx, got.ID, PendingStatusEvaluating, PendingStatusApproved, "wc:hash1")
+	if err != nil || ok {
+		t.Fatalf("second TransitionStatus should fail CAS: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSQLiteStore_MigratesLegacyPendingTable(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	_, err = db.Exec(`CREATE TABLE pending_verifications (
+		id           TEXT    PRIMARY KEY,
+		chat_id      INTEGER NOT NULL,
+		user_id      INTEGER NOT NULL,
+		user_chat_id INTEGER NOT NULL DEFAULT 0,
+		mode         TEXT    NOT NULL,
+		reason       TEXT    NOT NULL,
+		status       TEXT    NOT NULL,
+		external_ref TEXT    NOT NULL DEFAULT '',
+		message_id   INTEGER NOT NULL DEFAULT 0,
+		result_json  TEXT    NOT NULL DEFAULT '',
+		expires_at   INTEGER NOT NULL DEFAULT 0,
+		created_at   INTEGER NOT NULL,
+		updated_at   INTEGER NOT NULL
+	);`)
+	if err != nil {
+		t.Fatalf("create legacy table: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO pending_verifications (id, chat_id, user_id, mode, reason, status, external_ref, created_at, updated_at)
+		VALUES ('-1001:9:join_request', -1001, 9, 'join_request', 'borderline', 'pending', 'wc:legacy', 100, 100);`)
+	if err != nil {
+		t.Fatalf("insert legacy row: %v", err)
+	}
+	_ = db.Close()
+
+	s, err := NewSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLite on legacy db: %v", err)
+	}
+	defer s.Close()
+
+	p, ok, err := s.Pending.GetByExternalRef(context.Background(), "wc:legacy")
+	if err != nil || !ok || p.QueryID != "" {
+		t.Fatalf("expected migrated legacy row: ok=%v p=%+v err=%v", ok, p, err)
 	}
 }

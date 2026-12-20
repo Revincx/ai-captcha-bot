@@ -226,6 +226,14 @@ const (
 	KeyToastCacheCleared  Key = "toast.lc.cache_cleared"
 	KeyToastCacheDisabled Key = "toast.lc.cache_disabled"
 	KeyToastBotLangSet    Key = "toast.blang.set"
+
+	// Web Captcha fallback prompts & results
+	KeyFallbackDMJoinPrompt        Key = "fallback.dm.join_prompt"
+	KeyFallbackGroupPostJoinPrompt Key = "fallback.group.post_join_prompt"
+	KeyFallbackBtnVerify           Key = "fallback.btn.verify"
+	KeyFallbackDMApproved          Key = "fallback.dm.approved"
+	KeyFallbackDMExpired           Key = "fallback.dm.expired"
+	KeyFallbackDMRejected          Key = "fallback.dm.rejected"
 )
 
 var catalogs = map[Locale]map[Key]string{

@@ -60,6 +60,44 @@ cache:
   # user_group (default, resists profile churn) | profile_aware (invalidates when profile changes)
   key_mode: user_group
 
+# Optional Web Captcha fallback served as a Telegram Mini App with Cloudflare Turnstile.
+# When disabled (default), no HTTP port is opened and uncertain/error cases remain pending in SQLite.
+web_captcha:
+  enabled: false
+  # Independent HTTP/HTTPS listen address (must differ from telegram.listen_addr in webhook mode)
+  listen_addr: ":8081"
+  # Public HTTPS base URL where Telegram opens the Mini App (no trailing slash required)
+  public_url: "https://captcha.example.com"
+  # Optional BotFather Mini App short name for post_join startapp direct links:
+  #   when set:   https://t.me/<bot>/<miniapp_short_name>?startapp=<token>
+  #   when empty: https://t.me/<bot>?startapp=<token> (Main Mini App configured in BotFather)
+  miniapp_short_name: ""
+  # Optional Telegram Guard Bot mode for join_request groups:
+  # launches Mini App immediately via sendChatJoinRequestWebApp and shows live AI review status;
+  # Turnstile is shown only when AI returns borderline/error/timeout (policy=pending).
+  guard_bot_mode: false
+  challenge_ttl: 5m
+  init_data_max_age: 5m
+  # reject (default: declines join_request or kicks post_join member, never permanently bans) | keep_pending
+  on_timeout: reject
+  max_attempts: 5
+  # Set true when running behind Cloudflare Tunnel / Nginx / Caddy to trust CF-Connecting-IP / X-Forwarded-For
+  trust_proxy_headers: false
+  # Optional direct TLS termination (set enabled: false when terminating TLS at a reverse proxy)
+  tls:
+    enabled: false
+    cert_file: ""
+    key_file: ""
+  turnstile:
+    site_key: "${TURNSTILE_SITE_KEY}"
+    secret_key: "${TURNSTILE_SECRET_KEY}"
+    verify_url: "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+    timeout: 10s
+    # Optional override; defaults to hostname parsed from public_url
+    expected_hostname: ""
+    # Only enable for local testing with Cloudflare dummy test keys
+    skip_hostname_check: false
+
 defaults:
   # Mutually exclusive initial mode for new groups: off | join_request | post_join
   mode: off

@@ -75,10 +75,10 @@ A single forward pass to Gemini Decision 2 (`0` output tokens) evaluates:
 
 1. `group_configs`: `chat_id` (PK), `mode`, `config_json`, `updated_at`
 2. `decision_cache`: `cache_key` (PK), `chat_id`, `user_id`, `profile_hash`, `result_json`, `expires_at`, `created_at`
-3. `pending_verifications`: `id` (PK), `chat_id`, `user_id`, `user_chat_id`, `mode`, `reason`, `status`, `external_ref`, `message_id`, `result_json`, `expires_at`, `created_at`, `updated_at`
+3. `pending_verifications`: `id` (PK), `chat_id`, `user_id`, `user_chat_id`, `query_id`, `mode`, `reason`, `status`, `external_ref`, `message_id`, `result_json`, `expires_at`, `created_at`, `updated_at`
 4. `audit_logs`: `id` (PK autoincrement), `chat_id`, `user_id`, `username`, `mode`, `verdict`, `action`, `composite_risk`, `from_cache`, `provider`, `result_json`, `created_at`
 
-## Pending / Fallback Extension Contract
+## Pending / Fallback & Web Captcha (Mini App + Turnstile)
 
 ```go
 type FallbackHandler interface {
@@ -86,6 +86,10 @@ type FallbackHandler interface {
 }
 ```
 
-- Invoked for `borderline`, `api_error`, and `timeout` outcomes when the group's policy resolves to `pending`.
 - Default implementation (`KeepPendingFallbackHandler`) leaves the request pending / user restricted without calling any extra Telegram APIs.
-- `Service.ResolvePending(ctx, chatID, userID, approve, externalRef)` finalizes a pending verification once an external flow (e.g., Telegram Mini App CAPTCHA) completes.
+- Optional `WebCaptchaFallbackHandler` (enabled via `web_captcha.enabled: true`) pairs with `internal/webcaptcha.Server` (HTTP or direct TLS 1.2+):
+  - **`join_request` (standard)**: pre-persists SHA-256 `external_ref` (`"wc:" + sha256(token)`) and sends a DM `WebApp` button to `user_chat_id`.
+  - **`join_request` (Guard Bot mode, `web_captcha.guard_bot_mode: true`)**: when `chat_join_request.query_id` is present, persists `status = "evaluating"` and immediately calls `sendChatJoinRequestWebApp`. Mini App polls `/api/session` and displays live review state (`evaluating` / `approved` / `rejected` / `expired` / `challenge`). Cloudflare Turnstile is rendered only when AI returns `borderline`, `api_error`, or `timeout` with policy `pending`.
+  - **`post_join`**: sends a group message with a `startapp` direct link (`https://t.me/<bot>/<short_name>?startapp=<token>` or Main Mini App `https://t.me/<bot>?startapp=<token>`).
+  - **Anti-bypass security**: HMAC-SHA256 `initData` verification (retaining `signature`, rejecting duplicate keys & stale/future `auth_date`), strict `user.id` / `start_param` / `chat_join_request_query_id` binding, server-side Turnstile `/siteverify` (`hostname` + `action` enforcement), per-IP rate limiting, retry limit (`max_attempts`), per-record mutex + SQLite CAS `TransitionStatus`, CSP `frame-ancestors`, and `Referrer-Policy: no-referrer`.
+  - **Expiry sweeper**: runs every 30s; `on_timeout: reject` declines join requests (or `answerChatJoinRequestQuery("decline")`) and **kicks** `post_join` members (never permanently bans). `on_timeout: keep_pending` marks links expired and answers Guard Bot queries with `"queue"`.

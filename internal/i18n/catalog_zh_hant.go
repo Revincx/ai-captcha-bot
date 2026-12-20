@@ -234,4 +234,11 @@ var catalogZhHant = map[Key]string{
 	KeyToastCacheCleared:  "已清空 %d 筆快取",
 	KeyToastCacheDisabled: "快取未開啟",
 	KeyToastBotLangSet:    "介面語言: %s",
+
+	KeyFallbackDMJoinPrompt:        "<b>🛡 入群人機驗證</b>\n你正在申請加入群組 <b>%s</b>。\n\n為了確認你是真人用戶，請在 <b>%d 分鐘</b>內點擊下方按鈕完成驗證。逾時未驗證將自動拒絕本次申請。",
+	KeyFallbackGroupPostJoinPrompt: "👋 %s，歡迎入群！\n請在 <b>%d 分鐘</b>內點擊下方按鈕完成人機驗證，通過後即可正常發言。逾時未完成將會被移出群組。",
+	KeyFallbackBtnVerify:           "🛡 完成人機驗證",
+	KeyFallbackDMApproved:          "✅ 你已通過群組 <b>%s</b> 的人機驗證，歡迎加入！",
+	KeyFallbackDMExpired:           "⌛ 群組 <b>%s</b> 的驗證連結已過期，請重新申請入群。",
+	KeyFallbackDMRejected:          "🚫 群組 <b>%s</b> 的入群申請未通過。",
 }

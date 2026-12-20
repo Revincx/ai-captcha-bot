@@ -87,6 +87,7 @@ func migrate(db *sql.DB) error {
 			chat_id      INTEGER NOT NULL,
 			user_id      INTEGER NOT NULL,
 			user_chat_id INTEGER NOT NULL DEFAULT 0,
+			query_id     TEXT    NOT NULL DEFAULT '',
 			mode         TEXT    NOT NULL,
 			reason       TEXT    NOT NULL,
 			status       TEXT    NOT NULL,
@@ -99,6 +100,7 @@ func migrate(db *sql.DB) error {
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_pending_chat_user_status ON pending_verifications(chat_id, user_id, status);`,
 		`CREATE INDEX IF NOT EXISTS idx_pending_status_expires ON pending_verifications(status, expires_at);`,
+		`CREATE INDEX IF NOT EXISTS idx_pending_external_ref ON pending_verifications(external_ref);`,
 		`CREATE TABLE IF NOT EXISTS audit_logs (
 			id             INTEGER PRIMARY KEY AUTOINCREMENT,
 			chat_id        INTEGER NOT NULL,
@@ -120,7 +122,38 @@ func migrate(db *sql.DB) error {
 			return err
 		}
 	}
+	if err := ensureColumn(db, "pending_verifications", "query_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ensureColumn idempotently adds a column to an existing table if absent.
+func ensureColumn(db *sql.DB, table, column, definition string) error {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%s);", table))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notnull int
+		var dflt sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	_, err = db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s;", table, column, definition))
+	return err
 }
 
 // Close releases the underlying SQLite connection.

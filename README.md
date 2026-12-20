@@ -97,11 +97,16 @@ make build
 - **`info`**：输出启动配置摘要、Bot 群身份变更（`my_chat_member`）、入群申请与新成员加入事件、AI 调用耗时与 Token 消耗、用户评估结论及各维度分数、待审/回退与解禁处置、缓存清理以及管理员命令/菜单配置变更。
 - **`debug`**：额外输出完整的 AI Decisions 2 请求 JSON（`request_json`）与原始响应 JSON（`response_json`）、采集到的用户资料（`profile_json`）、完整评分明细与概率分布（`scores_json`）、当前生效阈值与权重（`thresholds_json`）、L1/L2 缓存命中与 `singleflight` 去重记录。所有密钥、Token、HTTP 请求头以及图片原始二进制/base64 字节均会自动脱敏省略。
 
-## 后续扩展：Mini App / 回退验证流程
+## 可选扩展：Web Captcha（Telegram Mini App + Cloudflare Turnstile）
 
-对于 **难以确定 (`borderline`) / AI 报错 (`api_error`) / AI 超时 (`timeout`)** 情况，本版本默认保持待审并写入 `pending_verifications` 表。后续只需：
+对于 **难以确定 (`borderline`) / AI 报错 (`api_error`) / AI 超时 (`timeout`)** 且群策略为 `pending` 的情况，默认保持待审并写入 `pending_verifications` 表。可在 `config.yaml` 中启用 `web_captcha` 作为备用人机验证：
 
-1. 实现 `bot.FallbackHandler` 接口（例如向用户发送打开 Telegram Mini App 的引导按钮并记录 `external_ref`）。
-2. 在 Mini App 后端完成 CAPTCHA 验证后调用 `service.ResolvePending(ctx, chatID, userID, approve, externalRef)` 完成放行或拒绝。
+1. **监听与 TLS**：启用后会独立监听 `web_captcha.listen_addr`（默认 `:8081`），支持 `tls.enabled: true` 直接终止 TLS，或置于 Cloudflare Tunnel / Nginx / Caddy 反向代理后（需设置 `trust_proxy_headers: true`）。
+2. **`join_request` 模式**：
+   - 默认模式：私聊 `user_chat_id` 发送带 `WebApp` 按钮的验证提示。
+   - **Guard Bot 模式（`guard_bot_mode: true`）**：收到带 `query_id` 的入群申请时立即通过 `sendChatJoinRequestWebApp` 弹出 Mini App；网页实时显示“正在审核 / 已通过 / 已拒绝”状态，仅在 AI 无法确定或出错/超时（且策略为 `pending`）时渲染 Cloudflare Turnstile。
+3. **`post_join` 模式（`startapp` 直链）**：管理员在 `@BotFather` 配置好 Mini App URL 后，群内发送 `https://t.me/<bot>/<miniapp_short_name>?startapp=<token>`（未填 `miniapp_short_name` 时使用主 Mini App 链接 `https://t.me/<bot>?startapp=<token>`）。
+4. **超时与重试**：在 `challenge_ttl` 内允许重试（默认最多 `max_attempts: 5` 次）；`on_timeout: reject`（默认）会自动拒绝入群申请或在 `post_join` 模式下踢出（**不会永久封禁**）。
+5. **安全校验**：严格校验 Telegram `initData` 的 HMAC-SHA256 签名与 `auth_date` 时效、禁止重复参数、强绑定 `user.id`（及 Guard Bot `chat_join_request_query_id` / `start_param`）、服务端 `/siteverify` 校验 `hostname` 与 `action`、原子状态流转防重放并发绕过，并设置严格 CSP 与 `Referrer-Policy: no-referrer`。
 
 详见 [docs/architecture.md](docs/architecture.md)。

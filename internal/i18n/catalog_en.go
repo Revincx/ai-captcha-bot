@@ -234,4 +234,11 @@ var catalogEN = map[Key]string{
 	KeyToastCacheCleared:  "Cleared %d cached entries",
 	KeyToastCacheDisabled: "Cache is disabled",
 	KeyToastBotLangSet:    "Bot language: %s",
+
+	KeyFallbackDMJoinPrompt:        "<b>🛡 Join Verification</b>\nYou requested to join <b>%s</b>.\n\nPlease tap the button below within <b>%d min</b> to complete a quick human check. Unverified requests are automatically declined after timeout.",
+	KeyFallbackGroupPostJoinPrompt: "👋 Welcome, %s!\nPlease tap the button below within <b>%d min</b> to complete a quick human check and unlock messaging. Otherwise you will be removed from the group.",
+	KeyFallbackBtnVerify:           "🛡 Verify Now",
+	KeyFallbackDMApproved:          "✅ Your verification for <b>%s</b> is complete. Welcome!",
+	KeyFallbackDMExpired:           "⌛ Your verification link for <b>%s</b> has expired. Please request to join again.",
+	KeyFallbackDMRejected:          "🚫 Your join request for <b>%s</b> was not approved.",
 }

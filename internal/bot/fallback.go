@@ -19,15 +19,16 @@ const (
 // FallbackRequest carries all information needed by a future fallback verification flow
 // (for example, prompting the user to open a Telegram Mini App CAPTCHA).
 type FallbackRequest struct {
-	PendingID  string
-	ChatID     int64
-	UserID     int64
-	UserChatID int64
-	Mode       domain.VerificationMode
-	Reason     FallbackReason
-	Profile    domain.UserProfile
-	Evaluation *domain.EvaluationResult
-	Err        error
+	PendingID   string
+	ChatID      int64
+	UserID      int64
+	UserChatID  int64
+	Mode        domain.VerificationMode
+	Reason      FallbackReason
+	GroupConfig domain.GroupConfig
+	Profile     domain.UserProfile
+	Evaluation  *domain.EvaluationResult
+	Err         error
 }
 
 // FallbackOutcome describes the action taken by a FallbackHandler.

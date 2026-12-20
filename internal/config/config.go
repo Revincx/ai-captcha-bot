@@ -2,7 +2,9 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,15 +25,58 @@ const (
 	DefaultGoogleModel     = "gemini-decision-2"
 	DefaultOpenRouterModel = "google/gemini-decision-2"
 	DefaultGCPLocation     = "global"
+
+	DefaultWebCaptchaListenAddr    = ":8081"
+	DefaultWebCaptchaChallengeTTL  = 5 * time.Minute
+	DefaultWebCaptchaInitDataAge   = 5 * time.Minute
+	DefaultWebCaptchaOnTimeout     = "reject"
+	DefaultWebCaptchaMaxAttempts   = 5
+	DefaultTurnstileVerifyURL      = "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+	DefaultTurnstileVerifyTimeout  = 10 * time.Second
+	WebCaptchaOnTimeoutReject      = "reject"
+	WebCaptchaOnTimeoutKeepPending = "keep_pending"
 )
 
+var miniAppShortNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
+
 type Config struct {
-	Telegram TelegramConfig `yaml:"telegram"`
-	AI       AIConfig       `yaml:"ai"`
-	Storage  StorageConfig  `yaml:"storage"`
-	Cache    CacheConfig    `yaml:"cache"`
-	Defaults DefaultsConfig `yaml:"defaults"`
-	Log      LogConfig      `yaml:"log"`
+	Telegram   TelegramConfig   `yaml:"telegram"`
+	AI         AIConfig         `yaml:"ai"`
+	Storage    StorageConfig    `yaml:"storage"`
+	Cache      CacheConfig      `yaml:"cache"`
+	WebCaptcha WebCaptchaConfig `yaml:"web_captcha"`
+	Defaults   DefaultsConfig   `yaml:"defaults"`
+	Log        LogConfig        `yaml:"log"`
+}
+
+type WebCaptchaConfig struct {
+	Enabled           bool            `yaml:"enabled"`
+	ListenAddr        string          `yaml:"listen_addr"`
+	PublicURL         string          `yaml:"public_url"`
+	MiniAppShortName  string          `yaml:"miniapp_short_name"`
+	GuardBotMode      bool            `yaml:"guard_bot_mode"`
+	ChallengeTTL      time.Duration   `yaml:"challenge_ttl"`
+	InitDataMaxAge    time.Duration   `yaml:"init_data_max_age"`
+	OnTimeout         string          `yaml:"on_timeout"`
+	MaxAttempts       int             `yaml:"max_attempts"`
+	TrustProxyHeaders bool            `yaml:"trust_proxy_headers"`
+	TLS               WebTLSConfig    `yaml:"tls"`
+	Turnstile         TurnstileConfig `yaml:"turnstile"`
+}
+
+type WebTLSConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
+type TurnstileConfig struct {
+	SiteKey           string        `yaml:"site_key"`
+	SecretKey         string        `yaml:"secret_key"`
+	VerifyURL         string        `yaml:"verify_url"`
+	Timeout           time.Duration `yaml:"timeout"`
+	ExpectedHostname  string        `yaml:"expected_hostname"`
+	SkipHostnameCheck bool          `yaml:"skip_hostname_check"`
 }
 
 type TelegramConfig struct {
@@ -142,6 +187,15 @@ func (c *Config) applyEnvOverrides() {
 	if v := strings.TrimSpace(os.Getenv("BOT_SQLITE_PATH")); v != "" {
 		c.Storage.SQLitePath = v
 	}
+	if v := strings.TrimSpace(os.Getenv("BOT_WEB_CAPTCHA_PUBLIC_URL")); v != "" {
+		c.WebCaptcha.PublicURL = v
+	}
+	if v := strings.TrimSpace(os.Getenv("BOT_TURNSTILE_SITE_KEY")); v != "" {
+		c.WebCaptcha.Turnstile.SiteKey = v
+	}
+	if v := strings.TrimSpace(os.Getenv("BOT_TURNSTILE_SECRET_KEY")); v != "" {
+		c.WebCaptcha.Turnstile.SecretKey = v
+	}
 }
 
 func (c *Config) applyDefaults() {
@@ -201,6 +255,41 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Cache.KeyMode == "" {
 		c.Cache.KeyMode = CacheKeyUserGroup
+	}
+
+	c.WebCaptcha.PublicURL = strings.TrimRight(strings.TrimSpace(c.WebCaptcha.PublicURL), "/")
+	c.WebCaptcha.ListenAddr = strings.TrimSpace(c.WebCaptcha.ListenAddr)
+	c.WebCaptcha.MiniAppShortName = strings.TrimSpace(c.WebCaptcha.MiniAppShortName)
+	if c.WebCaptcha.ListenAddr == "" {
+		c.WebCaptcha.ListenAddr = DefaultWebCaptchaListenAddr
+	}
+	if c.WebCaptcha.ChallengeTTL <= 0 {
+		c.WebCaptcha.ChallengeTTL = DefaultWebCaptchaChallengeTTL
+	}
+	if c.WebCaptcha.InitDataMaxAge <= 0 {
+		c.WebCaptcha.InitDataMaxAge = DefaultWebCaptchaInitDataAge
+	}
+	c.WebCaptcha.OnTimeout = strings.ToLower(strings.TrimSpace(c.WebCaptcha.OnTimeout))
+	if c.WebCaptcha.OnTimeout == "" {
+		c.WebCaptcha.OnTimeout = DefaultWebCaptchaOnTimeout
+	}
+	if c.WebCaptcha.MaxAttempts <= 0 {
+		c.WebCaptcha.MaxAttempts = DefaultWebCaptchaMaxAttempts
+	}
+	c.WebCaptcha.Turnstile.SiteKey = strings.TrimSpace(c.WebCaptcha.Turnstile.SiteKey)
+	c.WebCaptcha.Turnstile.SecretKey = strings.TrimSpace(c.WebCaptcha.Turnstile.SecretKey)
+	c.WebCaptcha.Turnstile.VerifyURL = strings.TrimSpace(c.WebCaptcha.Turnstile.VerifyURL)
+	if c.WebCaptcha.Turnstile.VerifyURL == "" {
+		c.WebCaptcha.Turnstile.VerifyURL = DefaultTurnstileVerifyURL
+	}
+	if c.WebCaptcha.Turnstile.Timeout <= 0 {
+		c.WebCaptcha.Turnstile.Timeout = DefaultTurnstileVerifyTimeout
+	}
+	c.WebCaptcha.Turnstile.ExpectedHostname = strings.TrimSpace(c.WebCaptcha.Turnstile.ExpectedHostname)
+	if c.WebCaptcha.Turnstile.ExpectedHostname == "" && !c.WebCaptcha.Turnstile.SkipHostnameCheck && c.WebCaptcha.PublicURL != "" {
+		if u, err := url.Parse(c.WebCaptcha.PublicURL); err == nil && u.Hostname() != "" {
+			c.WebCaptcha.Turnstile.ExpectedHostname = u.Hostname()
+		}
 	}
 
 	if c.Defaults.Mode == "" {
@@ -281,6 +370,62 @@ func (c *Config) Validate() error {
 	}
 	if _, ok := i18n.ParseBotLanguageSetting(c.Defaults.BotLanguage); !ok {
 		return fmt.Errorf("defaults.bot_language %q is invalid (expected auto, zh-hans, zh-hant, or en)", c.Defaults.BotLanguage)
+	}
+
+	if err := c.validateWebCaptcha(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *Config) validateWebCaptcha() error {
+	wc := c.WebCaptcha
+	if wc.GuardBotMode && !wc.Enabled {
+		return fmt.Errorf("web_captcha.guard_bot_mode requires web_captcha.enabled to be true")
+	}
+	if !wc.Enabled {
+		return nil
+	}
+	if wc.PublicURL == "" {
+		return fmt.Errorf("web_captcha.public_url is required when web_captcha.enabled is true")
+	}
+	u, err := url.Parse(wc.PublicURL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" {
+		return fmt.Errorf("web_captcha.public_url %q must be a valid https:// URL", wc.PublicURL)
+	}
+	if wc.ListenAddr == "" {
+		return fmt.Errorf("web_captcha.listen_addr is required when web_captcha.enabled is true")
+	}
+	if c.Telegram.Mode == "webhook" && wc.ListenAddr == c.Telegram.ListenAddr {
+		return fmt.Errorf("web_captcha.listen_addr %q conflicts with telegram.listen_addr", wc.ListenAddr)
+	}
+	if wc.Turnstile.SiteKey == "" {
+		return fmt.Errorf("web_captcha.turnstile.site_key is required when web_captcha.enabled is true")
+	}
+	if wc.Turnstile.SecretKey == "" {
+		return fmt.Errorf("web_captcha.turnstile.secret_key is required when web_captcha.enabled is true")
+	}
+	if wc.TLS.Enabled {
+		if strings.TrimSpace(wc.TLS.CertFile) == "" || strings.TrimSpace(wc.TLS.KeyFile) == "" {
+			return fmt.Errorf("web_captcha.tls.cert_file and web_captcha.tls.key_file are required when tls.enabled is true")
+		}
+	}
+	switch wc.OnTimeout {
+	case WebCaptchaOnTimeoutReject, WebCaptchaOnTimeoutKeepPending:
+	default:
+		return fmt.Errorf("web_captcha.on_timeout %q must be %q or %q", wc.OnTimeout, WebCaptchaOnTimeoutReject, WebCaptchaOnTimeoutKeepPending)
+	}
+	if wc.ChallengeTTL < 30*time.Second {
+		return fmt.Errorf("web_captcha.challenge_ttl must be at least 30s")
+	}
+	if wc.InitDataMaxAge < 30*time.Second {
+		return fmt.Errorf("web_captcha.init_data_max_age must be at least 30s")
+	}
+	if wc.MaxAttempts < 1 {
+		return fmt.Errorf("web_captcha.max_attempts must be at least 1")
+	}
+	if wc.MiniAppShortName != "" && !miniAppShortNameRe.MatchString(wc.MiniAppShortName) {
+		return fmt.Errorf("web_captcha.miniapp_short_name %q is invalid (expected 3-32 chars of letters, digits, _ or -)", wc.MiniAppShortName)
 	}
 	return nil
 }

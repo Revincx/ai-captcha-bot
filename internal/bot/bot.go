@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
+	tu "github.com/mymmrac/telego/telegoutil"
 
 	"github.com/revincx/ai-captcha-bot/internal/cache"
 	"github.com/revincx/ai-captcha-bot/internal/config"
@@ -40,8 +42,9 @@ type Service struct {
 	adminCacheMu sync.RWMutex
 	adminCache   map[adminCacheKey]adminCacheEntry
 
-	chatCacheMu sync.RWMutex
-	chatCache   map[int64]chatMetaEntry
+	chatCacheMu  sync.RWMutex
+	chatCache    map[int64]chatMetaEntry
+	pendingLocks sync.Map
 }
 
 type adminCacheKey struct {
@@ -95,6 +98,47 @@ func NewService(
 		adminCache: make(map[adminCacheKey]adminCacheEntry),
 		chatCache:  make(map[int64]chatMetaEntry),
 	}
+}
+
+// SetFallbackHandler replaces the active FallbackHandler (typically called during startup assembly).
+func (s *Service) SetFallbackHandler(h FallbackHandler) {
+	if h == nil {
+		s.fallback = NewKeepPendingFallbackHandler()
+		return
+	}
+	s.fallback = h
+}
+
+// BotUsername returns the authenticated bot username (populated during Run).
+func (s *Service) BotUsername() string {
+	return s.botUsername
+}
+
+// GetGroupTitle returns a cached best-effort title for chatID.
+func (s *Service) GetGroupTitle(ctx context.Context, chatID int64) string {
+	if s.bot == nil {
+		return ""
+	}
+	title, _ := s.getChatMeta(ctx, chatID)
+	return title
+}
+
+// GetGroupBotLanguage returns the configured Bot UI display language for chatID.
+func (s *Service) GetGroupBotLanguage(ctx context.Context, chatID int64) string {
+	if s.store != nil && s.store.Groups != nil {
+		if cfg, err := s.getGroupConfig(ctx, chatID); err == nil {
+			return cfg.BotLanguage
+		}
+	}
+	if s.cfg != nil {
+		return s.cfg.Defaults.BotLanguage
+	}
+	return i18n.BotLangAuto
+}
+
+func (s *Service) lockPending(id string) *sync.Mutex {
+	v, _ := s.pendingLocks.LoadOrStore(id, &sync.Mutex{})
+	return v.(*sync.Mutex)
 }
 
 // Run starts receiving Telegram updates (long polling or webhook) and blocks until ctx is cancelled.
@@ -168,6 +212,10 @@ func (s *Service) Run(ctx context.Context) error {
 	s.registerHandlers(bh)
 
 	s.logger.Info("bot handler started", "mode", s.cfg.Telegram.Mode)
+
+	if s.cfg != nil && s.cfg.WebCaptcha.Enabled {
+		go s.StartPendingExpirySweeper(ctx)
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -300,11 +348,24 @@ func (s *Service) getGroupConfig(ctx context.Context, chatID int64) (domain.Grou
 	return cfg, nil
 }
 
-// ResolvePending finalizes a held pending verification (for example after a future Mini App CAPTCHA passes or fails).
+// ResolvePending finalizes a held pending verification (for example after a Mini App CAPTCHA passes or fails).
 func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, approve bool, externalRef string) error {
 	pending, found, err := s.store.Pending.GetActive(ctx, chatID, userID)
 	if err != nil {
 		return fmt.Errorf("load active pending %d/%d: %w", chatID, userID, err)
+	}
+	if !found {
+		return fmt.Errorf("no active pending verification for chat %d user %d", chatID, userID)
+	}
+
+	mu := s.lockPending(pending.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Re-check inside lock to avoid races with expiry sweeper or duplicate submissions.
+	pending, found, err = s.store.Pending.GetActive(ctx, chatID, userID)
+	if err != nil {
+		return fmt.Errorf("reload active pending %d/%d: %w", chatID, userID, err)
 	}
 	if !found {
 		return fmt.Errorf("no active pending verification for chat %d user %d", chatID, userID)
@@ -321,13 +382,23 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		status = store.PendingStatusApproved
 		switch pending.Mode {
 		case domain.ModeJoinRequest:
-			if err := s.bot.ApproveChatJoinRequest(ctx, &telego.ApproveChatJoinRequestParams{
-				ChatID: telego.ChatID{ID: chatID},
-				UserID: userID,
-			}); err != nil {
-				return err
+			if pending.QueryID != "" {
+				if err := s.bot.AnswerChatJoinRequestQuery(ctx, &telego.AnswerChatJoinRequestQueryParams{
+					ChatJoinRequestQueryID: pending.QueryID,
+					Result:                 "approve",
+				}); err != nil {
+					return err
+				}
+				action = "guard_approve_pending"
+			} else {
+				if err := s.bot.ApproveChatJoinRequest(ctx, &telego.ApproveChatJoinRequestParams{
+					ChatID: telego.ChatID{ID: chatID},
+					UserID: userID,
+				}); err != nil {
+					return err
+				}
+				action = "approve_pending"
 			}
-			action = "approve_pending"
 		case domain.ModePostJoin:
 			if err := s.restoreMemberPermissions(ctx, chatID, userID); err != nil {
 				return err
@@ -340,13 +411,23 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		status = store.PendingStatusRejected
 		switch pending.Mode {
 		case domain.ModeJoinRequest:
-			if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
-				ChatID: telego.ChatID{ID: chatID},
-				UserID: userID,
-			}); err != nil {
-				return err
+			if pending.QueryID != "" {
+				if err := s.bot.AnswerChatJoinRequestQuery(ctx, &telego.AnswerChatJoinRequestQueryParams{
+					ChatJoinRequestQueryID: pending.QueryID,
+					Result:                 "decline",
+				}); err != nil {
+					return err
+				}
+				action = "guard_decline_pending"
+			} else {
+				if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+					ChatID: telego.ChatID{ID: chatID},
+					UserID: userID,
+				}); err != nil {
+					return err
+				}
+				action = "decline_pending"
 			}
-			action = "decline_pending"
 		case domain.ModePostJoin:
 			act, err := s.applyPostJoinFailAction(ctx, chatID, userID, groupCfg.FailAction)
 			if err != nil {
@@ -358,9 +439,15 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		}
 	}
 
-	if err := s.store.Pending.UpdateStatus(ctx, pending.ID, status, externalRef); err != nil {
+	transitioned, err := s.store.Pending.TransitionStatus(ctx, pending.ID, store.PendingStatusActive, status, externalRef)
+	if err != nil {
 		s.logger.Warn("update pending status failed", "id", pending.ID, "err", err)
+	} else if !transitioned {
+		s.logger.Warn("pending status already transitioned", "id", pending.ID, "target", status)
 	}
+
+	s.cleanupPromptMessage(ctx, *pending, groupCfg, status)
+
 	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 		ChatID: chatID,
 		UserID: userID,
@@ -387,6 +474,177 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 	return nil
 }
 
+// StartPendingExpirySweeper periodically enforces Web Captcha challenge timeouts until ctx is cancelled.
+func (s *Service) StartPendingExpirySweeper(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			expired, err := s.store.Pending.ListExpiredActive(ctx, now, 100)
+			if err != nil {
+				s.logger.WarnContext(ctx, "list expired pending verifications failed", "err", err)
+				continue
+			}
+			for _, p := range expired {
+				if err := s.ExpirePending(ctx, p); err != nil {
+					s.logger.WarnContext(ctx, "expire pending verification failed", "id", p.ID, "err", err)
+				}
+			}
+		}
+	}
+}
+
+// ExpirePending handles a single timed-out verification record according to web_captcha.on_timeout.
+// When on_timeout is "reject" (default), join requests are declined and post_join members are kicked
+// (never permanently banned).
+func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification) error {
+	mu := s.lockPending(p.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	cur, found, err := s.store.Pending.GetByExternalRef(ctx, p.ExternalRef)
+	if err != nil {
+		return err
+	}
+	if !found && p.Status == store.PendingStatusActive {
+		cur, found, err = s.store.Pending.GetActive(ctx, p.ChatID, p.UserID)
+		if err != nil {
+			return err
+		}
+	}
+	if !found {
+		return nil
+	}
+	if cur.Status != store.PendingStatusActive && cur.Status != store.PendingStatusEvaluating {
+		return nil
+	}
+
+	onTimeout := config.DefaultWebCaptchaOnTimeout
+	if s.cfg != nil && s.cfg.WebCaptcha.OnTimeout != "" {
+		onTimeout = s.cfg.WebCaptcha.OnTimeout
+	}
+
+	groupCfg, err := s.getGroupConfig(ctx, cur.ChatID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "load group config during expiry failed", "chat_id", cur.ChatID, "err", err)
+	}
+
+	var action string
+	switch onTimeout {
+	case config.WebCaptchaOnTimeoutKeepPending:
+		action = "timeout_keep_pending"
+		if cur.Mode == domain.ModeJoinRequest && cur.QueryID != "" {
+			if err := s.bot.AnswerChatJoinRequestQuery(ctx, &telego.AnswerChatJoinRequestQueryParams{
+				ChatJoinRequestQueryID: cur.QueryID,
+				Result:                 "queue",
+			}); err != nil {
+				s.logger.WarnContext(ctx, "guard bot queue on timeout failed", "id", cur.ID, "err", err)
+			}
+		}
+	default: // reject (never permanently ban)
+		switch cur.Mode {
+		case domain.ModeJoinRequest:
+			if cur.QueryID != "" {
+				if err := s.bot.AnswerChatJoinRequestQuery(ctx, &telego.AnswerChatJoinRequestQueryParams{
+					ChatJoinRequestQueryID: cur.QueryID,
+					Result:                 "decline",
+				}); err != nil {
+					s.logger.WarnContext(ctx, "guard bot decline on timeout failed", "id", cur.ID, "err", err)
+				}
+				action = "timeout_guard_decline"
+			} else {
+				if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+					ChatID: telego.ChatID{ID: cur.ChatID},
+					UserID: cur.UserID,
+				}); err != nil {
+					s.logger.WarnContext(ctx, "decline join_request on timeout failed", "id", cur.ID, "err", err)
+				}
+				action = "timeout_decline"
+			}
+		case domain.ModePostJoin:
+			// Always kick on captcha timeout — never permanently ban even if group fail_action is ban.
+			if _, err := s.applyPostJoinFailAction(ctx, cur.ChatID, cur.UserID, domain.FailActionKick); err != nil {
+				s.logger.WarnContext(ctx, "kick post_join member on timeout failed", "id", cur.ID, "err", err)
+			}
+			action = "timeout_kick"
+		default:
+			action = "timeout_expired"
+		}
+	}
+
+	// Always transition out of active/evaluating so expired entries never retry infinitely.
+	transitioned, err := s.store.Pending.TransitionStatus(ctx, cur.ID, cur.Status, store.PendingStatusExpired, cur.ExternalRef)
+	if err != nil {
+		return err
+	}
+	if !transitioned {
+		return nil
+	}
+
+	s.cleanupPromptMessage(ctx, *cur, groupCfg, store.PendingStatusExpired)
+
+	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+		ChatID:    cur.ChatID,
+		UserID:    cur.UserID,
+		Mode:      cur.Mode,
+		Verdict:   "timeout",
+		Action:    action,
+		Result:    cur.Result,
+		CreatedAt: time.Now().UTC(),
+	})
+	s.logger.InfoContext(ctx, "pending verification expired",
+		"chat_id", cur.ChatID,
+		"user_id", cur.UserID,
+		"pending_id", cur.ID,
+		"mode", string(cur.Mode),
+		"on_timeout", onTimeout,
+		"action", action,
+		"external_ref", cur.ExternalRef,
+	)
+	return nil
+}
+
+func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerification, groupCfg domain.GroupConfig, finalStatus string) {
+	if s.bot == nil || p.MessageID <= 0 {
+		return
+	}
+	switch p.Mode {
+	case domain.ModePostJoin:
+		_ = s.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
+			ChatID:    tu.ID(p.ChatID),
+			MessageID: p.MessageID,
+		})
+	case domain.ModeJoinRequest:
+		if p.UserChatID == 0 {
+			return
+		}
+		loc := i18n.ResolveLocale(groupCfg.BotLanguage, "")
+		title := s.GetGroupTitle(ctx, p.ChatID)
+		if title == "" {
+			title = fmt.Sprintf("%d", p.ChatID)
+		}
+		var key i18n.Key
+		switch finalStatus {
+		case store.PendingStatusApproved:
+			key = i18n.KeyFallbackDMApproved
+		case store.PendingStatusRejected:
+			key = i18n.KeyFallbackDMRejected
+		default:
+			key = i18n.KeyFallbackDMExpired
+		}
+		_, _ = s.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
+			ChatID:    tu.ID(p.UserChatID),
+			MessageID: p.MessageID,
+			Text:      i18n.T(loc, key, html.EscapeString(title)),
+			ParseMode: telego.ModeHTML,
+		})
+	}
+}
+
 func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req FallbackRequest) error {
 	pending := store.PendingVerification{
 		ID:         req.PendingID,
@@ -401,6 +659,13 @@ func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req Fallba
 	outcome, fbErr := s.fallback.Handle(ctx, req)
 	if fbErr != nil {
 		s.logger.WarnContext(ctx, "fallback handler failed; keeping pending", "chat_id", req.ChatID, "user_id", req.UserID, "reason", req.Reason, "err", fbErr)
+		// Preserve pre-persisted external_ref/expires_at if the fallback handler generated them before failing.
+		if outcome.ExternalRef != "" {
+			pending.ExternalRef = outcome.ExternalRef
+		}
+		if !outcome.ExpiresAt.IsZero() {
+			pending.ExpiresAt = outcome.ExpiresAt
+		}
 	} else {
 		pending.MessageID = outcome.MessageID
 		pending.ExternalRef = outcome.ExternalRef

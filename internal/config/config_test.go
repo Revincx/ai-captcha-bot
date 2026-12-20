@@ -130,3 +130,159 @@ cache:
 		})
 	}
 }
+
+func TestParse_WebCaptchaDefaultsAndEnv(t *testing.T) {
+	t.Setenv("BOT_WEB_CAPTCHA_PUBLIC_URL", "https://cap.example.com/")
+	t.Setenv("BOT_TURNSTILE_SITE_KEY", "site-key-env")
+	t.Setenv("BOT_TURNSTILE_SECRET_KEY", "secret-key-env")
+
+	yamlCfg := `
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: aistudio, api_key: k }
+web_captcha:
+  enabled: true
+  guard_bot_mode: true
+  miniapp_short_name: "verify_app"
+`
+	cfg, err := Parse([]byte(yamlCfg))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if cfg.WebCaptcha.ListenAddr != ":8081" {
+		t.Fatalf("unexpected listen_addr: %q", cfg.WebCaptcha.ListenAddr)
+	}
+	if cfg.WebCaptcha.PublicURL != "https://cap.example.com" {
+		t.Fatalf("expected trimmed public_url, got %q", cfg.WebCaptcha.PublicURL)
+	}
+	if cfg.WebCaptcha.Turnstile.ExpectedHostname != "cap.example.com" {
+		t.Fatalf("expected derived hostname cap.example.com, got %q", cfg.WebCaptcha.Turnstile.ExpectedHostname)
+	}
+	if cfg.WebCaptcha.Turnstile.SiteKey != "site-key-env" || cfg.WebCaptcha.Turnstile.SecretKey != "secret-key-env" {
+		t.Fatalf("env overrides not applied: %+v", cfg.WebCaptcha.Turnstile)
+	}
+	if cfg.WebCaptcha.OnTimeout != WebCaptchaOnTimeoutReject || cfg.WebCaptcha.MaxAttempts != 5 {
+		t.Fatalf("unexpected timeout/attempts defaults: %+v", cfg.WebCaptcha)
+	}
+	if cfg.WebCaptcha.ChallengeTTL != 5*time.Minute || cfg.WebCaptcha.InitDataMaxAge != 5*time.Minute {
+		t.Fatalf("unexpected TTL defaults: %+v", cfg.WebCaptcha)
+	}
+}
+
+func TestParse_WebCaptchaValidationErrors(t *testing.T) {
+	base := `
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: aistudio, api_key: k }
+`
+	cases := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{
+			name: "guard bot without enabled",
+			yaml: base + `
+web_captcha:
+  enabled: false
+  guard_bot_mode: true
+`,
+			want: "guard_bot_mode requires web_captcha.enabled",
+		},
+		{
+			name: "http public_url rejected",
+			yaml: base + `
+web_captcha:
+  enabled: true
+  public_url: "http://example.com"
+  turnstile: { site_key: s, secret_key: k }
+`,
+			want: "https://",
+		},
+		{
+			name: "missing turnstile keys",
+			yaml: base + `
+web_captcha:
+  enabled: true
+  public_url: "https://example.com"
+`,
+			want: "site_key is required",
+		},
+		{
+			name: "tls enabled missing files",
+			yaml: base + `
+web_captcha:
+  enabled: true
+  public_url: "https://example.com"
+  tls: { enabled: true }
+  turnstile: { site_key: s, secret_key: k }
+`,
+			want: "cert_file and web_captcha.tls.key_file",
+		},
+		{
+			name: "webhook port conflict",
+			yaml: `
+telegram: { token: "t", mode: webhook, webhook_url: "https://tg.example.com/wh", listen_addr: ":8081" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: aistudio, api_key: k }
+web_captcha:
+  enabled: true
+  listen_addr: ":8081"
+  public_url: "https://cap.example.com"
+  turnstile: { site_key: s, secret_key: k }
+`,
+			want: "conflicts with telegram.listen_addr",
+		},
+		{
+			name: "invalid on_timeout",
+			yaml: base + `
+web_captcha:
+  enabled: true
+  public_url: "https://example.com"
+  on_timeout: "ban"
+  turnstile: { site_key: s, secret_key: k }
+`,
+			want: "on_timeout",
+		},
+		{
+			name: "invalid miniapp_short_name",
+			yaml: base + `
+web_captcha:
+  enabled: true
+  public_url: "https://example.com"
+  miniapp_short_name: "a!"
+  turnstile: { site_key: s, secret_key: k }
+`,
+			want: "miniapp_short_name",
+		},
+		{
+			name: "too short challenge_ttl",
+			yaml: base + `
+web_captcha:
+  enabled: true
+  public_url: "https://example.com"
+  challenge_ttl: 5s
+  turnstile: { site_key: s, secret_key: k }
+`,
+			want: "challenge_ttl",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(tc.yaml))
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.want)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got %q", tc.want, err.Error())
+			}
+		})
+	}
+}

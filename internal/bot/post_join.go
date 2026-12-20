@@ -157,15 +157,16 @@ func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.
 		}
 		action = act
 	default:
-		// Keep muted/restricted and invoke pluggable FallbackHandler hook (reserved for future Mini App CAPTCHA).
+		// Keep muted/restricted and invoke pluggable FallbackHandler hook (e.g. Mini App CAPTCHA).
 		if err := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
-			PendingID:  makePendingID(chatID, user.ID, domain.ModePostJoin),
-			ChatID:     chatID,
-			UserID:     user.ID,
-			Mode:       domain.ModePostJoin,
-			Reason:     FallbackReasonBorderline,
-			Profile:    profile,
-			Evaluation: evalRes,
+			PendingID:   makePendingID(chatID, user.ID, domain.ModePostJoin),
+			ChatID:      chatID,
+			UserID:      user.ID,
+			Mode:        domain.ModePostJoin,
+			Reason:      FallbackReasonBorderline,
+			GroupConfig: groupCfg,
+			Profile:     profile,
+			Evaluation:  evalRes,
 		}); err != nil {
 			s.logger.Warn("record pending post_join failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 		}
@@ -215,13 +216,14 @@ func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.Group
 		action = "fail_closed_" + act
 	default:
 		_ = s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
-			PendingID: makePendingID(chatID, user.ID, domain.ModePostJoin),
-			ChatID:    chatID,
-			UserID:    user.ID,
-			Mode:      domain.ModePostJoin,
-			Reason:    reason,
-			Profile:   profile,
-			Err:       evalErr,
+			PendingID:   makePendingID(chatID, user.ID, domain.ModePostJoin),
+			ChatID:      chatID,
+			UserID:      user.ID,
+			Mode:        domain.ModePostJoin,
+			Reason:      reason,
+			GroupConfig: groupCfg,
+			Profile:     profile,
+			Err:         evalErr,
 		})
 	}
 

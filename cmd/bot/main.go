@@ -18,6 +18,7 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/evaluator"
 	"github.com/revincx/ai-captcha-bot/internal/provider"
 	"github.com/revincx/ai-captcha-bot/internal/store"
+	"github.com/revincx/ai-captcha-bot/internal/webcaptcha"
 )
 
 func main() {
@@ -91,8 +92,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Default fallback keeps borderline/error/timeout entries pending in SQLite
-	// until a future fallback verification flow (e.g. Telegram Mini App CAPTCHA) is plugged in.
+	// Default fallback keeps borderline/error/timeout entries pending in SQLite.
+	// When web_captcha.enabled is true, attach the Telegram Mini App Cloudflare Turnstile handler
+	// and run its HTTP/HTTPS server alongside the bot.
 	svc := bot.NewService(
 		tgBot,
 		cfg,
@@ -103,6 +105,54 @@ func main() {
 		bot.NewKeepPendingFallbackHandler(),
 		logger,
 	)
+
+	if cfg.WebCaptcha.Enabled {
+		svc.SetFallbackHandler(bot.NewWebCaptchaFallbackHandler(
+			tgBot,
+			st.Pending,
+			cfg.WebCaptcha,
+			svc.BotUsername,
+			logger,
+		))
+		webSrv, err := webcaptcha.NewServer(cfg.WebCaptcha, cfg.Telegram.Token, st.Pending, svc, logger)
+		if err != nil {
+			logger.Error("init web captcha server failed", "err", err)
+			os.Exit(1)
+		}
+		logger.Info("web captcha fallback enabled",
+			"listen_addr", cfg.WebCaptcha.ListenAddr,
+			"public_url", cfg.WebCaptcha.PublicURL,
+			"tls_enabled", cfg.WebCaptcha.TLS.Enabled,
+			"guard_bot_mode", cfg.WebCaptcha.GuardBotMode,
+			"on_timeout", cfg.WebCaptcha.OnTimeout,
+			"challenge_ttl", cfg.WebCaptcha.ChallengeTTL.String(),
+		)
+
+		runCtx, runCancel := context.WithCancel(ctx)
+		defer runCancel()
+
+		errCh := make(chan error, 2)
+		go func() {
+			errCh <- webSrv.Start(runCtx)
+		}()
+		go func() {
+			errCh <- svc.Run(runCtx)
+		}()
+
+		firstErr := <-errCh
+		runCancel()
+		secondErr := <-errCh
+		if firstErr != nil {
+			logger.Error("service stopped with error", "err", firstErr)
+			os.Exit(1)
+		}
+		if secondErr != nil {
+			logger.Error("service stopped with error", "err", secondErr)
+			os.Exit(1)
+		}
+		logger.Info("bot and web captcha server shut down gracefully")
+		return
+	}
 
 	if err := svc.Run(ctx); err != nil {
 		logger.Error("bot stopped with error", "err", err)

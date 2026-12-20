@@ -12,19 +12,21 @@ import (
 )
 
 const (
-	PendingStatusActive   = "pending"
-	PendingStatusApproved = "approved"
-	PendingStatusRejected = "rejected"
-	PendingStatusExpired  = "expired"
+	PendingStatusEvaluating = "evaluating"
+	PendingStatusActive     = "pending"
+	PendingStatusApproved   = "approved"
+	PendingStatusRejected   = "rejected"
+	PendingStatusExpired    = "expired"
 )
 
 // PendingVerification tracks users/join-requests held pending for uncertain/error/timeout cases
-// and reserves fields (UserChatID, ExternalRef) for future Mini App CAPTCHA fallback integration.
+// and stores fields (UserChatID, QueryID, ExternalRef, MessageID) for Mini App CAPTCHA & Guard Bot flows.
 type PendingVerification struct {
 	ID          string
 	ChatID      int64
 	UserID      int64
 	UserChatID  int64
+	QueryID     string
 	Mode        domain.VerificationMode
 	Reason      string
 	Status      string
@@ -66,10 +68,11 @@ func (r *PendingRepo) Upsert(ctx context.Context, p PendingVerification) error {
 	_, err := r.db.ExecContext(
 		ctx,
 		`INSERT INTO pending_verifications
-		   (id, chat_id, user_id, user_chat_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		   (id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   user_chat_id = excluded.user_chat_id,
+		   query_id     = excluded.query_id,
 		   reason       = excluded.reason,
 		   status       = excluded.status,
 		   external_ref = excluded.external_ref,
@@ -77,7 +80,7 @@ func (r *PendingRepo) Upsert(ctx context.Context, p PendingVerification) error {
 		   result_json  = excluded.result_json,
 		   expires_at   = excluded.expires_at,
 		   updated_at   = excluded.updated_at`,
-		p.ID, p.ChatID, p.UserID, p.UserChatID, string(p.Mode), p.Reason, p.Status,
+		p.ID, p.ChatID, p.UserID, p.UserChatID, p.QueryID, string(p.Mode), p.Reason, p.Status,
 		p.ExternalRef, p.MessageID, resultJSON, expiresUnix, p.CreatedAt.Unix(), p.UpdatedAt.Unix(),
 	)
 	if err != nil {
@@ -89,7 +92,7 @@ func (r *PendingRepo) Upsert(ctx context.Context, p PendingVerification) error {
 func (r *PendingRepo) GetActive(ctx context.Context, chatID, userID int64) (*PendingVerification, bool, error) {
 	row := r.db.QueryRowContext(
 		ctx,
-		`SELECT id, chat_id, user_id, user_chat_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
 		 FROM pending_verifications
 		 WHERE chat_id = ? AND user_id = ? AND status = ?
 		 ORDER BY updated_at DESC LIMIT 1`,
@@ -103,6 +106,79 @@ func (r *PendingRepo) GetActive(ctx context.Context, chatID, userID int64) (*Pen
 		return nil, false, err
 	}
 	return p, true, nil
+}
+
+// GetByExternalRef looks up the latest verification record matching externalRef regardless of status
+// so the Mini App can render evaluating/approved/rejected/expired/challenge states accurately.
+func (r *PendingRepo) GetByExternalRef(ctx context.Context, externalRef string) (*PendingVerification, bool, error) {
+	if externalRef == "" {
+		return nil, false, nil
+	}
+	row := r.db.QueryRowContext(
+		ctx,
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		 FROM pending_verifications
+		 WHERE external_ref = ?
+		 ORDER BY updated_at DESC LIMIT 1`,
+		externalRef,
+	)
+	p, err := scanPending(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return p, true, nil
+}
+
+// TransitionStatus atomically moves a pending record from fromStatus to toStatus.
+// Returns (true, nil) if the row transitioned, or (false, nil) if it was no longer in fromStatus.
+func (r *PendingRepo) TransitionStatus(ctx context.Context, id, fromStatus, toStatus, externalRef string) (bool, error) {
+	res, err := r.db.ExecContext(
+		ctx,
+		`UPDATE pending_verifications
+		 SET status = ?, external_ref = COALESCE(NULLIF(?, ''), external_ref), updated_at = ?
+		 WHERE id = ? AND status = ?`,
+		toStatus, externalRef, time.Now().UTC().Unix(), id, fromStatus,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// ListExpiredActive returns pending or evaluating records whose expires_at timestamp has passed.
+func (r *PendingRepo) ListExpiredActive(ctx context.Context, now time.Time, limit int) ([]PendingVerification, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := r.db.QueryContext(
+		ctx,
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		 FROM pending_verifications
+		 WHERE status IN (?, ?) AND expires_at > 0 AND expires_at <= ?
+		 ORDER BY expires_at ASC LIMIT ?`,
+		PendingStatusActive, PendingStatusEvaluating, now.UTC().Unix(), limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []PendingVerification
+	for rows.Next() {
+		p, err := scanPending(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
 }
 
 func (r *PendingRepo) UpdateStatus(ctx context.Context, id, status, externalRef string) error {
@@ -132,7 +208,7 @@ func (r *PendingRepo) ListActiveByGroup(ctx context.Context, chatID int64, limit
 	}
 	rows, err := r.db.QueryContext(
 		ctx,
-		`SELECT id, chat_id, user_id, user_chat_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
 		 FROM pending_verifications
 		 WHERE chat_id = ? AND status = ?
 		 ORDER BY updated_at DESC LIMIT ?`,
@@ -163,7 +239,7 @@ func scanPending(row scannable) (*PendingVerification, error) {
 	var mode, resultJSON string
 	var expiresUnix, createdUnix, updatedUnix int64
 	if err := row.Scan(
-		&p.ID, &p.ChatID, &p.UserID, &p.UserChatID, &mode, &p.Reason, &p.Status,
+		&p.ID, &p.ChatID, &p.UserID, &p.UserChatID, &p.QueryID, &mode, &p.Reason, &p.Status,
 		&p.ExternalRef, &p.MessageID, &resultJSON, &expiresUnix, &createdUnix, &updatedUnix,
 	); err != nil {
 		return nil, err
