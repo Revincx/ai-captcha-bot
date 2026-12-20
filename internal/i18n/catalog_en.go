@@ -79,8 +79,9 @@ var catalogEN = map[Key]string{
 	KeyCmdModeInvalid:    "Invalid mode. Use: <code>off</code>, <code>join_request</code>, or <code>post_join</code>.",
 	KeyCmdModeSwitchFail: "Failed to switch mode.",
 	KeyCmdModeSwitched:   "✅ Verification mode switched to: <b>%s</b>\n",
-	KeyCmdCheckUsage:     "Usage: reply to a user's message with /check, or send <code>/check &lt;user_id&gt;</code>.",
-	KeyCmdCheckFailed:    "⚠️ Evaluation failed. Please try again later.",
+	KeyCmdCheckUsage:      "Usage: reply to a user's message with /check, or send <code>/check &lt;user_id&gt;</code>.",
+	KeyCmdCheckFailed:     "⚠️ Evaluation failed. Please try again later.",
+	KeyCmdCheckAIDisabled: "ℹ️ Automated AI evaluation is disabled; all verifications go directly to Web Captcha.",
 	KeyCmdCacheStats: "<b>🗄️ Cache Status</b>\nEnabled: %s | TTL: %s | Key Mode: <code>%s</code>\nActive entries in this group: <b>%d</b>\n\n" +
 		"Clear commands:\n<code>/cache clear</code> — Clear group\n<code>/cache clear &lt;user_id&gt;</code> — Clear user",
 	KeyCmdCacheDisabled:   "Cache is disabled.",

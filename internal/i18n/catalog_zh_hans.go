@@ -79,8 +79,9 @@ var catalogZhHans = map[Key]string{
 	KeyCmdModeInvalid:    "参数不对，请填写: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。",
 	KeyCmdModeSwitchFail: "切换失败，请稍后重试。",
 	KeyCmdModeSwitched:   "✅ 已将本群验证方式改为: <b>%s</b>\n",
-	KeyCmdCheckUsage:     "用法: 回复某人的消息发送 /check，或发送 <code>/check &lt;用户ID&gt;</code>。",
-	KeyCmdCheckFailed:    "⚠️ 检查失败，请稍后再试。",
+	KeyCmdCheckUsage:      "用法: 回复某人的消息发送 /check，或发送 <code>/check &lt;用户ID&gt;</code>。",
+	KeyCmdCheckFailed:     "⚠️ 检查失败，请稍后再试。",
+	KeyCmdCheckAIDisabled: "ℹ️ 当前未开启智能评分，所有验证均直接使用人机验证，无法试测评分结果。",
 	KeyCmdCacheStats: "<b>🗄️ 缓存状态</b>\n开关: %s | 缓存时长: %s | 匹配方式: %s\n本群当前缓存: <b>%d</b> 条\n\n" +
 		"清理命令:\n<code>/cache clear</code> — 清空本群缓存\n<code>/cache clear &lt;用户ID&gt;</code> — 清空指定用户缓存",
 	KeyCmdCacheDisabled:   "缓存当前未开启。",

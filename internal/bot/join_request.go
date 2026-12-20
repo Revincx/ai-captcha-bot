@@ -45,10 +45,14 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 	)
 
 	// Telegram Guard Bot mode: open the Mini App immediately (within Telegram's 10s deadline)
-	// while AI evaluation runs. The Mini App shows live review status and only renders
-	// Cloudflare Turnstile if AI returns borderline / error / timeout (policy=pending).
+	// while AI evaluation runs (or directly activate Turnstile when AI is disabled).
 	if s.cfg != nil && s.cfg.WebCaptcha.Enabled && s.cfg.WebCaptcha.GuardBotMode && req.QueryID != "" {
 		return s.handleGuardBotJoinRequest(ctx, groupCfg, req)
+	}
+
+	// When AI evaluation is disabled, route directly to Web Captcha fallback.
+	if !s.isAIEnabled() {
+		return s.handleJoinRequestDirectCaptcha(ctx, groupCfg, req)
 	}
 
 	profile := s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
@@ -247,15 +251,67 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 	return nil
 }
 
+func (s *Service) handleJoinRequestDirectCaptcha(ctx context.Context, groupCfg domain.GroupConfig, req telego.ChatJoinRequest) error {
+	chatID := req.Chat.ID
+	userID := req.From.ID
+	profile := domain.UserProfile{
+		UserID:       req.From.ID,
+		IsBot:        req.From.IsBot,
+		FirstName:    req.From.FirstName,
+		LastName:     req.From.LastName,
+		Username:     req.From.Username,
+		LanguageCode: req.From.LanguageCode,
+		ChatID:       chatID,
+		ChatTitle:    req.Chat.Title,
+		JoinSource:   "join_request",
+		ObservedAt:   time.Now().UTC(),
+	}
+	if err := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
+		PendingID:   makePendingID(chatID, userID, domain.ModeJoinRequest),
+		ChatID:      chatID,
+		UserID:      userID,
+		UserChatID:  req.UserChatID,
+		Mode:        domain.ModeJoinRequest,
+		Reason:      FallbackReasonDirectCaptcha,
+		GroupConfig: groupCfg,
+		Profile:     profile,
+	}); err != nil {
+		s.logger.WarnContext(ctx, "direct web captcha fallback for join_request failed", "chat_id", chatID, "user_id", userID, "err", err)
+	}
+	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+		ChatID:    chatID,
+		UserID:    userID,
+		Username:  req.From.Username,
+		Mode:      domain.ModeJoinRequest,
+		Verdict:   string(FallbackReasonDirectCaptcha),
+		Action:    "web_captcha",
+		CreatedAt: time.Now().UTC(),
+	})
+	s.logger.InfoContext(ctx, "join_request routed directly to web captcha",
+		"chat_id", chatID,
+		"user_id", userID,
+		"username", req.From.Username,
+	)
+	return nil
+}
+
 func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain.GroupConfig, req telego.ChatJoinRequest) error {
 	chatID := req.Chat.ID
 	userID := req.From.ID
 	pendingID := makePendingID(chatID, userID, domain.ModeJoinRequest)
+	aiEnabled := s.isAIEnabled()
 
 	rawToken, externalRef, err := webcaptcha.GenerateToken()
 	if err != nil {
 		s.logger.ErrorContext(ctx, "guard bot generate token failed", "chat_id", chatID, "user_id", userID, "err", err)
 		return nil
+	}
+
+	initialStatus := store.PendingStatusEvaluating
+	initialReason := "evaluating"
+	if !aiEnabled {
+		initialStatus = store.PendingStatusActive
+		initialReason = string(FallbackReasonDirectCaptcha)
 	}
 
 	expiresAt := time.Now().UTC().Add(s.cfg.WebCaptcha.ChallengeTTL)
@@ -266,12 +322,12 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		UserChatID:  req.UserChatID,
 		QueryID:     req.QueryID,
 		Mode:        domain.ModeJoinRequest,
-		Reason:      "evaluating",
-		Status:      store.PendingStatusEvaluating,
+		Reason:      initialReason,
+		Status:      initialStatus,
 		ExternalRef: externalRef,
 		ExpiresAt:   expiresAt,
 	}); err != nil {
-		s.logger.ErrorContext(ctx, "guard bot upsert evaluating pending failed", "chat_id", chatID, "user_id", userID, "err", err)
+		s.logger.ErrorContext(ctx, "guard bot upsert pending failed", "chat_id", chatID, "user_id", userID, "err", err)
 		return nil
 	}
 
@@ -281,10 +337,11 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		ChatJoinRequestQueryID: req.QueryID,
 		WebAppURL:              verifyURL,
 	}); err != nil {
-		s.logger.WarnContext(ctx, "sendChatJoinRequestWebApp failed; continuing AI evaluation",
+		s.logger.WarnContext(ctx, "sendChatJoinRequestWebApp failed",
 			"chat_id", chatID,
 			"user_id", userID,
 			"external_ref", externalRef,
+			"ai_enabled", aiEnabled,
 			"err", err,
 		)
 	} else {
@@ -292,7 +349,21 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 			"chat_id", chatID,
 			"user_id", userID,
 			"external_ref", externalRef,
+			"ai_enabled", aiEnabled,
 		)
+	}
+
+	if !aiEnabled {
+		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+			ChatID:    chatID,
+			UserID:    userID,
+			Username:  req.From.Username,
+			Mode:      domain.ModeJoinRequest,
+			Verdict:   string(FallbackReasonDirectCaptcha),
+			Action:    "guard_web_captcha",
+			CreatedAt: time.Now().UTC(),
+		})
+		return nil
 	}
 
 	profile := s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)

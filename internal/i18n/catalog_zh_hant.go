@@ -79,8 +79,9 @@ var catalogZhHant = map[Key]string{
 	KeyCmdModeInvalid:    "參數不對，請填寫: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。",
 	KeyCmdModeSwitchFail: "切換失敗，請稍後再試。",
 	KeyCmdModeSwitched:   "✅ 已將本群驗證方式改為: <b>%s</b>\n",
-	KeyCmdCheckUsage:     "用法: 回覆某人的訊息傳送 /check，或傳送 <code>/check &lt;使用者ID&gt;</code>。",
-	KeyCmdCheckFailed:    "⚠️ 檢查失敗，請稍後再試。",
+	KeyCmdCheckUsage:      "用法: 回覆某人的訊息傳送 /check，或傳送 <code>/check &lt;使用者ID&gt;</code>。",
+	KeyCmdCheckFailed:     "⚠️ 檢查失敗，請稍後再試。",
+	KeyCmdCheckAIDisabled: "ℹ️ 目前未開啟智慧評分，所有驗證均直接使用人機驗證，無法試測評分結果。",
 	KeyCmdCacheStats: "<b>🗄️ 快取狀態</b>\n開關: %s | 快取時長: %s | 比對方式: %s\n本群目前快取: <b>%d</b> 筆\n\n" +
 		"清理指令:\n<code>/cache clear</code> — 清空本群快取\n<code>/cache clear &lt;使用者ID&gt;</code> — 清空指定使用者快取",
 	KeyCmdCacheDisabled:   "快取目前未開啟。",

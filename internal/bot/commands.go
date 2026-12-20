@@ -160,6 +160,10 @@ func (s *Service) handleCheckCommand(ctx *th.Context, msg telego.Message) error 
 		return nil
 	}
 	loc := s.resolveLocale(cfg, msg.From)
+	if !s.isAIEnabled() {
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdCheckAIDisabled))
+		return nil
+	}
 
 	var targetUser telego.User
 	_, _, args := tu.ParseCommand(msg.Text)

@@ -90,6 +90,7 @@ const (
 	KeyCmdModeSwitched    Key = "cmd.mode.switched"
 	KeyCmdCheckUsage      Key = "cmd.check.usage"
 	KeyCmdCheckFailed     Key = "cmd.check.failed"
+	KeyCmdCheckAIDisabled Key = "cmd.check.ai_disabled"
 	KeyCmdCacheStats      Key = "cmd.cache.stats"
 	KeyCmdCacheDisabled   Key = "cmd.cache.disabled"
 	KeyCmdCacheBadUserID  Key = "cmd.cache.bad_user_id"

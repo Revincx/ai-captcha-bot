@@ -11,9 +11,10 @@ import (
 type FallbackReason string
 
 const (
-	FallbackReasonBorderline FallbackReason = "borderline"
-	FallbackReasonAPIError   FallbackReason = "api_error"
-	FallbackReasonTimeout    FallbackReason = "timeout"
+	FallbackReasonBorderline    FallbackReason = "borderline"
+	FallbackReasonAPIError      FallbackReason = "api_error"
+	FallbackReasonTimeout       FallbackReason = "timeout"
+	FallbackReasonDirectCaptcha FallbackReason = "direct_captcha"
 )
 
 // FallbackRequest carries all information needed by a future fallback verification flow

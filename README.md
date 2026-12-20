@@ -99,7 +99,9 @@ make build
 
 ## 可选扩展：Web Captcha（Telegram Mini App + Cloudflare Turnstile）
 
-对于 **难以确定 (`borderline`) / AI 报错 (`api_error`) / AI 超时 (`timeout`)** 且群策略为 `pending` 的情况，默认保持待审并写入 `pending_verifications` 表。可在 `config.yaml` 中启用 `web_captcha` 作为备用人机验证：
+- `ai.enabled`（默认 `true`）与 `web_captcha.enabled`（默认 `false`）**至少需开启一项**程序才允许启动。
+- 当 `ai.enabled: false` 且 `web_captcha.enabled: true` 时，无需配置任何 AI Provider / API Key，所有新入群验证将直接走 Web Captcha（Guard Bot 模式下立即展示 Turnstile，普通 `join_request` 直接私聊发按钮，`post_join` 禁言后发 `startapp` 直链）。
+- 当两者同时开启时，对于 **难以确定 (`borderline`) / AI 报错 (`api_error`) / AI 超时 (`timeout`)** 且群策略为 `pending` 的情况自动回退至 Web Captcha：
 
 1. **监听与 TLS**：启用后会独立监听 `web_captcha.listen_addr`（默认 `:8081`），支持 `tls.enabled: true` 直接终止 TLS，或置于 Cloudflare Tunnel / Nginx / Caddy 反向代理后（需设置 `trust_proxy_headers: true`）。
 2. **`join_request` 模式**：

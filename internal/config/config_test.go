@@ -286,3 +286,51 @@ web_captcha:
 		})
 	}
 }
+
+func TestParse_AIDisabledAndMutualRequirement(t *testing.T) {
+	// 1. Default ai.enabled is true when omitted.
+	cfgDefault, err := Parse([]byte(`
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: aistudio, api_key: k }
+`))
+	if err != nil {
+		t.Fatalf("Parse default ai.enabled: %v", err)
+	}
+	if !cfgDefault.AI.IsEnabled() {
+		t.Fatal("expected ai.enabled default to be true")
+	}
+
+	// 2. Both ai.enabled=false and web_captcha.enabled=false must fail.
+	_, err = Parse([]byte(`
+telegram: { token: "t" }
+ai:
+  enabled: false
+web_captcha:
+  enabled: false
+`))
+	if err == nil || !strings.Contains(err.Error(), "at least one of ai.enabled or web_captcha.enabled") {
+		t.Fatalf("expected mutual requirement error, got %v", err)
+	}
+
+	// 3. ai.enabled=false with web_captcha.enabled=true succeeds with zero AI providers configured.
+	cfgWebOnly, err := Parse([]byte(`
+telegram: { token: "t" }
+ai:
+  enabled: false
+web_captcha:
+  enabled: true
+  public_url: "https://cap.example.com"
+  turnstile:
+    site_key: "site-k"
+    secret_key: "sec-k"
+`))
+	if err != nil {
+		t.Fatalf("Parse web-captcha-only config failed: %v", err)
+	}
+	if cfgWebOnly.AI.IsEnabled() || !cfgWebOnly.WebCaptcha.Enabled {
+		t.Fatalf("unexpected flags: ai=%v web=%v", cfgWebOnly.AI.IsEnabled(), cfgWebOnly.WebCaptcha.Enabled)
+	}
+}

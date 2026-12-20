@@ -13,7 +13,10 @@ telegram:
   bot_owner_ids: []
 
 ai:
-  # Must match one of the keys in providers below
+  # Enable AI evaluation (defaults to true). When false, web_captcha.enabled must be true
+  # and all incoming verifications will directly use Web Captcha without calling AI APIs.
+  enabled: true
+  # Must match one of the keys in providers below (required when ai.enabled is true)
   default_provider: aistudio
   # Internal server-side routing flag (not exposed in Telegram bot UI)
   allow_group_provider_override: false

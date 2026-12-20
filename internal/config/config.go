@@ -91,11 +91,20 @@ type TelegramConfig struct {
 }
 
 type AIConfig struct {
+	Enabled                    *bool                     `yaml:"enabled"`
 	DefaultProvider            string                    `yaml:"default_provider"`
 	AllowGroupProviderOverride bool                      `yaml:"allow_group_provider_override"`
 	Timeout                    time.Duration             `yaml:"timeout"`
 	MaxRetries                 int                       `yaml:"max_retries"`
 	Providers                  map[string]ProviderConfig `yaml:"providers"`
+}
+
+// IsEnabled reports whether AI evaluation is enabled (defaults to true when omitted).
+func (a AIConfig) IsEnabled() bool {
+	if a.Enabled == nil {
+		return true
+	}
+	return *a.Enabled
 }
 
 type ProviderConfig struct {
@@ -212,6 +221,10 @@ func (c *Config) applyDefaults() {
 		c.Telegram.MaxAvatarBytes = 2 * 1024 * 1024
 	}
 
+	if c.AI.Enabled == nil {
+		tr := true
+		c.AI.Enabled = &tr
+	}
 	if c.AI.Timeout <= 0 {
 		c.AI.Timeout = 15 * time.Second
 	}
@@ -334,19 +347,25 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("telegram.mode %q must be polling or webhook", c.Telegram.Mode)
 	}
 
-	if len(c.AI.Providers) == 0 {
-		return fmt.Errorf("ai.providers must contain at least one provider")
-	}
-	if strings.TrimSpace(c.AI.DefaultProvider) == "" {
-		return fmt.Errorf("ai.default_provider is required")
-	}
-	if _, ok := c.AI.Providers[c.AI.DefaultProvider]; !ok {
-		return fmt.Errorf("ai.default_provider %q not found in ai.providers", c.AI.DefaultProvider)
+	if !c.AI.IsEnabled() && !c.WebCaptcha.Enabled {
+		return fmt.Errorf("at least one of ai.enabled or web_captcha.enabled must be true")
 	}
 
-	for name, p := range c.AI.Providers {
-		if err := validateProvider(name, p); err != nil {
-			return err
+	if c.AI.IsEnabled() {
+		if len(c.AI.Providers) == 0 {
+			return fmt.Errorf("ai.providers must contain at least one provider")
+		}
+		if strings.TrimSpace(c.AI.DefaultProvider) == "" {
+			return fmt.Errorf("ai.default_provider is required")
+		}
+		if _, ok := c.AI.Providers[c.AI.DefaultProvider]; !ok {
+			return fmt.Errorf("ai.default_provider %q not found in ai.providers", c.AI.DefaultProvider)
+		}
+
+		for name, p := range c.AI.Providers {
+			if err := validateProvider(name, p); err != nil {
+				return err
+			}
 		}
 	}
 

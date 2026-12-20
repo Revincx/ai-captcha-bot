@@ -40,6 +40,8 @@ func main() {
 		"log_format", cfg.Log.Format,
 		"telegram_mode", cfg.Telegram.Mode,
 		"sqlite_path", cfg.Storage.SQLitePath,
+		"ai_enabled", cfg.AI.IsEnabled(),
+		"web_captcha_enabled", cfg.WebCaptcha.Enabled,
 		"cache_key_mode", cfg.Cache.KeyMode,
 		"cache_default_ttl", cfg.Cache.DefaultTTL.String(),
 		"default_provider", cfg.AI.DefaultProvider,
@@ -63,28 +65,37 @@ func main() {
 		}
 	}()
 
-	decCache := cache.NewDecisionCache(st.Cache, cfg.Cache.KeyMode, cfg.Cache.MemoryMaxEntries, logger)
-	decCache.StartCleaner(ctx, cfg.Cache.CleanupInterval)
-	logger.Info("decision cache initialized",
-		"key_mode", cfg.Cache.KeyMode,
-		"max_entries", cfg.Cache.MemoryMaxEntries,
-		"cleanup_interval", cfg.Cache.CleanupInterval.String(),
+	var (
+		decCache *cache.DecisionCache
+		registry *provider.Registry
+		eval     *evaluator.Evaluator
 	)
+	if cfg.AI.IsEnabled() {
+		decCache = cache.NewDecisionCache(st.Cache, cfg.Cache.KeyMode, cfg.Cache.MemoryMaxEntries, logger)
+		decCache.StartCleaner(ctx, cfg.Cache.CleanupInterval)
+		logger.Info("decision cache initialized",
+			"key_mode", cfg.Cache.KeyMode,
+			"max_entries", cfg.Cache.MemoryMaxEntries,
+			"cleanup_interval", cfg.Cache.CleanupInterval.String(),
+		)
 
-	registry, err := provider.NewRegistry(ctx, cfg.AI, nil, logger)
-	if err != nil {
-		logger.Error("init AI provider registry failed", "err", err)
-		os.Exit(1)
-	}
-	summaries := make([]string, 0, len(registry.Names()))
-	for _, name := range registry.Names() {
-		if info, ok := registry.Info(name); ok {
-			summaries = append(summaries, fmt.Sprintf("%s(%s/%s)", info.Name, info.Type, info.Model))
+		registry, err = provider.NewRegistry(ctx, cfg.AI, nil, logger)
+		if err != nil {
+			logger.Error("init AI provider registry failed", "err", err)
+			os.Exit(1)
 		}
-	}
-	logger.Info("AI providers initialized", "default", registry.DefaultName(), "providers", summaries)
+		summaries := make([]string, 0, len(registry.Names()))
+		for _, name := range registry.Names() {
+			if info, ok := registry.Info(name); ok {
+				summaries = append(summaries, fmt.Sprintf("%s(%s/%s)", info.Name, info.Type, info.Model))
+			}
+		}
+		logger.Info("AI providers initialized", "default", registry.DefaultName(), "providers", summaries)
 
-	eval := evaluator.New(registry, decCache, cfg.AI.AllowGroupProviderOverride, cfg.AI.Timeout, logger)
+		eval = evaluator.New(registry, decCache, cfg.AI.AllowGroupProviderOverride, cfg.AI.Timeout, logger)
+	} else {
+		logger.Info("AI evaluation disabled; incoming verifications will directly use web captcha")
+	}
 
 	tgBot, err := telego.NewBot(cfg.Telegram.Token)
 	if err != nil {

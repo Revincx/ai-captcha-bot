@@ -389,3 +389,75 @@ func TestGuardBotJoinRequest_ApproveAndBorderline(t *testing.T) {
 		t.Fatalf("expected second guard approve after ResolvePending, got %+v", answers)
 	}
 }
+
+func TestAIDisabled_RoutesDirectlyToWebCaptcha(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	mockTG := newMockTelegramAPI(t)
+	tgBot := mockTG.newBot(t)
+
+	aiOff := false
+	cfg := &config.Config{
+		AI: config.AIConfig{Enabled: &aiOff},
+		WebCaptcha: config.WebCaptchaConfig{
+			Enabled:          true,
+			PublicURL:        "https://cap.example.com",
+			MiniAppShortName: "verify_app",
+			GuardBotMode:     true,
+			ChallengeTTL:     5 * time.Minute,
+			OnTimeout:        config.WebCaptchaOnTimeoutReject,
+		},
+	}
+
+	svc := NewService(tgBot, cfg, st, nil, nil, nil, nil, slog.Default())
+	svc.botUsername = "direct_captcha_bot"
+	svc.SetFallbackHandler(NewWebCaptchaFallbackHandler(tgBot, st.Pending, cfg.WebCaptcha, svc.BotUsername, slog.Default()))
+
+	// 1. Guard Bot join_request with AI disabled -> immediately active pending (skips evaluating) + sendChatJoinRequestWebApp
+	groupJR := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{Mode: domain.ModeJoinRequest})
+	_ = st.Groups.Save(ctx, groupJR)
+	if err := svc.handleGuardBotJoinRequest(ctx, groupJR, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: -1001, Title: "Direct Group"},
+		From:       telego.User{ID: 601, FirstName: "GuardUser"},
+		UserChatID: 6010,
+		QueryID:    "jrq_direct_601",
+	}); err != nil {
+		t.Fatalf("handleGuardBotJoinRequest: %v", err)
+	}
+	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 1 {
+		t.Fatalf("expected sendChatJoinRequestWebApp called once")
+	}
+	if len(mockTG.findCalls("answerChatJoinRequestQuery")) != 0 {
+		t.Fatalf("expected no immediate answer when AI is disabled")
+	}
+	pGuard, ok, err := st.Pending.GetActive(ctx, -1001, 601)
+	if err != nil || !ok || pGuard.Status != store.PendingStatusActive || pGuard.Reason != string(FallbackReasonDirectCaptcha) {
+		t.Fatalf("expected active direct_captcha guard record, got ok=%v p=%+v err=%v", ok, pGuard, err)
+	}
+
+	// 2. Standard join_request (no query_id) with AI disabled -> directly sends DM WebApp button
+	if err := svc.handleJoinRequestDirectCaptcha(ctx, groupJR, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: -1001, Title: "Direct Group"},
+		From:       telego.User{ID: 602, FirstName: "DMUser"},
+		UserChatID: 6020,
+	}); err != nil {
+		t.Fatalf("handleJoinRequestDirectCaptcha: %v", err)
+	}
+	pDM, ok, err := st.Pending.GetActive(ctx, -1001, 602)
+	if err != nil || !ok || pDM.Reason != string(FallbackReasonDirectCaptcha) || pDM.MessageID != 777 {
+		t.Fatalf("expected active direct_captcha DM record, got ok=%v p=%+v err=%v", ok, pDM, err)
+	}
+	sends := mockTG.findCalls("sendMessage")
+	if len(sends) != 1 {
+		t.Fatalf("expected 1 DM sendMessage, got %d", len(sends))
+	}
+	rawKB, _ := json.Marshal(sends[0].body["reply_markup"])
+	if !strings.Contains(string(rawKB), `"web_app"`) {
+		t.Fatalf("expected web_app button in DM, got %s", rawKB)
+	}
+}

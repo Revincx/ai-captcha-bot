@@ -114,6 +114,18 @@ func (s *Service) BotUsername() string {
 	return s.botUsername
 }
 
+// isAIEnabled reports whether AI evaluation is active. When false, incoming verifications
+// bypass AI scoring and route directly to the Web Captcha fallback handler.
+func (s *Service) isAIEnabled() bool {
+	if s.evaluator == nil {
+		return false
+	}
+	if s.cfg != nil {
+		return s.cfg.AI.IsEnabled()
+	}
+	return true
+}
+
 // GetGroupTitle returns a cached best-effort title for chatID.
 func (s *Service) GetGroupTitle(ctx context.Context, chatID int64) string {
 	if s.bot == nil {

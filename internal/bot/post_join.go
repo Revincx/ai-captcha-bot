@@ -63,11 +63,53 @@ func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpda
 		"from_id", update.From.ID,
 	)
 
-	// Restrict immediately to prevent spam bursts during AI evaluation latency.
+	// Restrict immediately to prevent spam bursts during evaluation / captcha completion.
 	if err := s.restrictMemberAll(ctx, chatID, user.ID); err != nil {
 		s.logger.WarnContext(ctx, "pre-restrict new member failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 	} else {
 		s.logger.DebugContext(ctx, "new member pre-restricted during evaluation", "chat_id", chatID, "user_id", user.ID)
+	}
+
+	// When AI evaluation is disabled, route directly to Web Captcha fallback.
+	if !s.isAIEnabled() {
+		profile := domain.UserProfile{
+			UserID:       user.ID,
+			IsBot:        user.IsBot,
+			FirstName:    user.FirstName,
+			LastName:     user.LastName,
+			Username:     user.Username,
+			LanguageCode: user.LanguageCode,
+			ChatID:       chatID,
+			ChatTitle:    update.Chat.Title,
+			JoinSource:   "post_join",
+			ObservedAt:   time.Now().UTC(),
+		}
+		if err := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
+			PendingID:   makePendingID(chatID, user.ID, domain.ModePostJoin),
+			ChatID:      chatID,
+			UserID:      user.ID,
+			Mode:        domain.ModePostJoin,
+			Reason:      FallbackReasonDirectCaptcha,
+			GroupConfig: groupCfg,
+			Profile:     profile,
+		}); err != nil {
+			s.logger.WarnContext(ctx, "direct web captcha fallback for post_join failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+		}
+		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+			ChatID:    chatID,
+			UserID:    user.ID,
+			Username:  user.Username,
+			Mode:      domain.ModePostJoin,
+			Verdict:   string(FallbackReasonDirectCaptcha),
+			Action:    "web_captcha",
+			CreatedAt: time.Now().UTC(),
+		})
+		s.logger.InfoContext(ctx, "post_join routed directly to web captcha",
+			"chat_id", chatID,
+			"user_id", user.ID,
+			"username", user.Username,
+		)
+		return nil
 	}
 
 	profile := s.collectUserProfile(ctx, chatID, user, nil, "post_join", groupCfg.EnableAvatarImage)
