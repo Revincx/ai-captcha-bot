@@ -1,0 +1,272 @@
+package evaluator
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/revincx/ai-captcha-bot/internal/cache"
+	"github.com/revincx/ai-captcha-bot/internal/domain"
+	"github.com/revincx/ai-captcha-bot/internal/provider"
+)
+
+// Evaluator orchestrates provider selection, two-tier caching, Gemini Decision 2 invocation,
+// and deterministic multi-dimensional policy verdict calculation.
+type Evaluator struct {
+	registry              *provider.Registry
+	cache                 *cache.DecisionCache
+	allowProviderOverride bool
+	timeout               time.Duration
+}
+
+func New(registry *provider.Registry, decisionCache *cache.DecisionCache, allowProviderOverride bool, timeout time.Duration) *Evaluator {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	return &Evaluator{
+		registry:              registry,
+		cache:                 decisionCache,
+		allowProviderOverride: allowProviderOverride,
+		timeout:               timeout,
+	}
+}
+
+// ResolveProvider selects the effective provider for a group configuration.
+func (e *Evaluator) ResolveProvider(groupCfg domain.GroupConfig) provider.Provider {
+	if e.allowProviderOverride && groupCfg.ProviderName != "" {
+		if p, ok := e.registry.Get(groupCfg.ProviderName); ok {
+			return p
+		}
+	}
+	return e.registry.Default()
+}
+
+// Evaluate scores a user profile against groupCfg using cache (unless bypassCache=true).
+// Cached raw dimensional scores are always re-checked against the group's current thresholds
+// so threshold adjustments take effect immediately without wasting AI API calls.
+func (e *Evaluator) Evaluate(
+	ctx context.Context,
+	groupCfg domain.GroupConfig,
+	profile domain.UserProfile,
+	bypassCache bool,
+) (*domain.EvaluationResult, error) {
+	prov := e.ResolveProvider(groupCfg)
+	if prov == nil {
+		return nil, fmt.Errorf("no AI provider available")
+	}
+
+	profileHash := profile.ProfileHash()
+	compute := func(c context.Context) (*domain.EvaluationResult, error) {
+		callCtx, cancel := context.WithTimeout(c, e.timeout)
+		defer cancel()
+
+		req := BuildDecisionRequest(groupCfg, profile, prov.Model())
+		resp, err := prov.Decide(callCtx, req)
+		if err != nil {
+			return nil, err
+		}
+		res := mapAnswersToResult(groupCfg, req, resp, prov, profileHash)
+		return &res, nil
+	}
+
+	var res *domain.EvaluationResult
+	var err error
+	if e.cache != nil && groupCfg.CacheEnabled && !bypassCache {
+		ttl := time.Duration(groupCfg.CacheTTLSec) * time.Second
+		params := cache.KeyParams{
+			ChatID:            groupCfg.ChatID,
+			UserID:            profile.UserID,
+			ProviderName:      prov.Name(),
+			Model:             prov.Model(),
+			PolicyFingerprint: groupCfg.PolicyFingerprint(),
+			ProfileHash:       profileHash,
+		}
+		res, err = e.cache.GetOrCompute(ctx, params, ttl, compute)
+	} else {
+		res, err = compute(ctx)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// Always recompute deterministic verdict against current group thresholds/weights.
+	evaluated := *res
+	ApplyPolicy(groupCfg, &evaluated)
+	return &evaluated, nil
+}
+
+func mapAnswersToResult(
+	groupCfg domain.GroupConfig,
+	req *provider.DecisionRequest,
+	resp *provider.DecisionResponse,
+	prov provider.Provider,
+	profileHash string,
+) domain.EvaluationResult {
+	res := domain.EvaluationResult{
+		ProviderName: prov.Name(),
+		ProviderType: prov.Type(),
+		Model:        resp.Model,
+		InputTokens:  resp.Usage.InputTokens,
+		OutputTokens: resp.Usage.OutputTokens,
+		LatencyMs:    resp.LatencyMs,
+		EvaluatedAt:  time.Now().UTC(),
+		ProfileHash:  profileHash,
+	}
+
+	if q, ok := req.Questions[qSpamScore]; ok {
+		if a, exists := resp.Answers[qSpamScore]; exists {
+			res.Spam = normalizeScoreAnswer(a, len(q.ScoreCriteria))
+		}
+	}
+	if q, ok := req.Questions[qCrawlingBotScore]; ok {
+		if a, exists := resp.Answers[qCrawlingBotScore]; exists {
+			res.CrawlingBot = normalizeScoreAnswer(a, len(q.ScoreCriteria))
+		}
+	}
+	if q, ok := req.Questions[qLanguageMatchScore]; ok {
+		if a, exists := resp.Answers[qLanguageMatchScore]; exists {
+			res.LanguageMatch = normalizeScoreAnswer(a, len(q.ScoreCriteria))
+		}
+	}
+	if a, exists := resp.Answers[qDetectedLanguage]; exists {
+		res.DetectedLanguage = a.Choice
+		res.DetectedLanguageConfidence = a.Confidence
+	}
+	if q, ok := req.Questions[qAuthenticityScore]; ok {
+		if a, exists := resp.Answers[qAuthenticityScore]; exists {
+			res.ProfileAuthenticity = normalizeScoreAnswer(a, len(q.ScoreCriteria))
+		}
+	}
+	if _, ok := req.Questions[qAvatarRisk]; ok {
+		if a, exists := resp.Answers[qAvatarRisk]; exists && a.Noul != nil {
+			val := clamp01(*a.Noul)
+			res.AvatarRisk = &domain.DimensionScore{
+				Enabled:    true,
+				Score:      val,
+				RawScore:   *a.Noul,
+				Confidence: a.Confidence,
+			}
+		}
+	}
+	if a, exists := resp.Answers[qOverallRisk]; exists {
+		res.OverallRiskChoice = a.Choice
+		res.OverallRiskConfidence = a.Confidence
+	}
+
+	_ = groupCfg
+	return res
+}
+
+func normalizeScoreAnswer(a provider.Answer, numLevels int) domain.DimensionScore {
+	ds := domain.DimensionScore{
+		Enabled:       true,
+		Confidence:    a.Confidence,
+		Probabilities: a.Probabilities,
+	}
+	if a.Score == nil {
+		return ds
+	}
+	ds.RawScore = *a.Score
+	denom := float64(numLevels - 1)
+	if denom <= 0 {
+		denom = 4
+	}
+	ds.Score = clamp01(*a.Score / denom)
+	return ds
+}
+
+// ApplyPolicy computes CompositeRisk, Verdict, and human-readable Reasons deterministically.
+func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
+	var weightedSum float64
+	var weightTotal float64
+
+	if res.Spam.Enabled && cfg.EnableSpam {
+		weightedSum += res.Spam.Score * cfg.WeightSpam
+		weightTotal += cfg.WeightSpam
+	}
+	if res.CrawlingBot.Enabled && cfg.EnableCrawlingBot {
+		weightedSum += res.CrawlingBot.Score * cfg.WeightCrawlingBot
+		weightTotal += cfg.WeightCrawlingBot
+	}
+	if res.LanguageMatch.Enabled && cfg.EnableLanguage && len(normalizeLangs(cfg.AllowedLanguages)) > 0 {
+		langRisk := clamp01(1.0 - res.LanguageMatch.Score)
+		weightedSum += langRisk * cfg.WeightLanguage
+		weightTotal += cfg.WeightLanguage
+	}
+	if res.ProfileAuthenticity.Enabled && cfg.EnableAuthenticity {
+		authRisk := clamp01(1.0 - res.ProfileAuthenticity.Score)
+		weightedSum += authRisk * cfg.WeightAuthenticity
+		weightTotal += cfg.WeightAuthenticity
+	}
+
+	composite := 0.0
+	if weightTotal > 0 {
+		composite = clamp01(weightedSum / weightTotal)
+	}
+
+	reasons := make([]string, 0, 5)
+	hardReject := false
+
+	if res.Spam.Enabled && cfg.EnableSpam && res.Spam.Score >= cfg.SpamRejectThreshold {
+		hardReject = true
+		reasons = append(reasons, fmt.Sprintf("spam_score=%.2f >= %.2f", res.Spam.Score, cfg.SpamRejectThreshold))
+	}
+	if res.CrawlingBot.Enabled && cfg.EnableCrawlingBot && res.CrawlingBot.Score >= cfg.CrawlingBotRejectThreshold {
+		hardReject = true
+		reasons = append(reasons, fmt.Sprintf("crawling_bot_score=%.2f >= %.2f", res.CrawlingBot.Score, cfg.CrawlingBotRejectThreshold))
+	}
+	if res.LanguageMatch.Enabled && cfg.EnableLanguage && len(normalizeLangs(cfg.AllowedLanguages)) > 0 {
+		langRisk := clamp01(1.0 - res.LanguageMatch.Score)
+		if langRisk >= cfg.LanguageMismatchThreshold {
+			hardReject = true
+			reasons = append(reasons, fmt.Sprintf("language_mismatch=%.2f >= %.2f (detected=%s)", langRisk, cfg.LanguageMismatchThreshold, res.DetectedLanguage))
+		}
+	}
+	if res.AvatarRisk != nil && res.AvatarRisk.Enabled && cfg.EnableAvatarImage {
+		if res.AvatarRisk.Score >= 0.85 {
+			composite = math.Max(composite, clamp01(0.5*composite+0.5*res.AvatarRisk.Score))
+			reasons = append(reasons, fmt.Sprintf("avatar_risk=%.2f (high)", res.AvatarRisk.Score))
+		} else if res.AvatarRisk.Score >= 0.65 {
+			composite = math.Max(composite, clamp01(composite+0.10))
+			reasons = append(reasons, fmt.Sprintf("avatar_risk=%.2f (elevated)", res.AvatarRisk.Score))
+		}
+	}
+
+	res.CompositeRisk = round2(composite)
+
+	if res.CompositeRisk >= cfg.CompositeRejectThreshold {
+		hardReject = true
+		reasons = append(reasons, fmt.Sprintf("composite_risk=%.2f >= %.2f", res.CompositeRisk, cfg.CompositeRejectThreshold))
+	}
+
+	switch {
+	case hardReject:
+		res.Verdict = domain.VerdictReject
+	case res.CompositeRisk >= cfg.BorderlineThreshold || res.OverallRiskChoice == "suspicious":
+		res.Verdict = domain.VerdictBorderline
+		if len(reasons) == 0 {
+			reasons = append(reasons, fmt.Sprintf("borderline_risk=%.2f >= %.2f", res.CompositeRisk, cfg.BorderlineThreshold))
+		}
+	default:
+		res.Verdict = domain.VerdictApprove
+	}
+	res.Reasons = reasons
+}
+
+func clamp01(v float64) float64 {
+	if math.IsNaN(v) {
+		return 0
+	}
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+func round2(v float64) float64 {
+	return math.Round(v*100) / 100
+}

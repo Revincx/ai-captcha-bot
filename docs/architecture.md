@@ -1,0 +1,91 @@
+# Architecture
+
+## Overview
+
+```mermaid
+flowchart TD
+    TG["Telegram Bot API (Telego v1)"] -->|"chat_join_request"| JR["JoinRequest Handler"]
+    TG -->|"chat_member"| PJ["PostJoin Handler"]
+    TG -->|"message / callback_query"| ADM["Admin Commands & Inline Menu"]
+
+    JR -->|"mode == join_request"| COL["Profile Collector\n(User + Bio + GetChat + Avatar)"]
+    PJ -->|"mode == post_join\n(Restrict first)"| COL
+
+    COL --> EV["Evaluator Service"]
+    EV --> CACHE["Two-Tier Cache\n(L1 Memory + L2 SQLite + singleflight)"]
+    CACHE -->|"Miss"| PROV["Provider Registry"]
+
+    PROV --> P1["AI Studio\ngenerativelanguage.googleapis.com/v1beta/decisions"]
+    PROV --> P2["GCP Agent Platform\naiplatform.googleapis.com/v1beta1/.../decisions"]
+    PROV --> P3["OpenRouter\nopenrouter.ai/api/v1/decisions"]
+
+    EV --> POL["Policy Engine\n(Per-dimension Thresholds + Weighted Risk)"]
+    POL -->|"Approve"| OK["Approve / Unrestrict"]
+    POL -->|"Reject"| REJ["Decline / Kick / Ban / Mute"]
+    POL -->|"Borderline / Error / Timeout"| FB["FallbackHandler Hook\n(Default: Keep Pending + DB Record)"]
+
+    ADM --> STORE["SQLite Store\n(group_configs / decision_cache / pending_verifications / audit_logs)"]
+    JR --> STORE
+    PJ --> STORE
+    CACHE --> STORE
+```
+
+## Mutually Exclusive Verification Modes
+
+Every group stores exactly one `VerificationMode` value in `group_configs.mode`:
+
+| Mode | Trigger Update | Other Trigger | Default Uncertain / Error Behavior |
+| :--- | :--- | :--- | :--- |
+| `off` | Ignored | Ignored | N/A |
+| `join_request` | `chat_join_request` | `chat_member` ignored | Leave Telegram join request pending + persist `pending_verifications` |
+| `post_join` | `chat_member` (new join) | `chat_join_request` ignored | Keep user restricted/muted + persist `pending_verifications` |
+
+In `post_join` mode, users approved by an admin manually adding them (`From.ID != user.ID` and `From` is a group admin) are skipped so normal admin invites are never interrupted. Immediately upon detecting a new self-join, the bot calls `RestrictChatMember` before invoking the AI API to prevent spam bursts during evaluation latency.
+
+## Multi-Dimensional Scoring Model
+
+A single forward pass to Gemini Decision 2 (`0` output tokens) evaluates:
+
+| Question Key | Type | Scale / Values | Risk Conversion |
+| :--- | :--- | :--- | :--- |
+| `spam_score` | `score` | 5 levels (`0..4`) | `norm = raw / 4` (higher = riskier) |
+| `crawling_bot_score` | `score` | 5 levels (`0..4`) | `norm = raw / 4` (higher = riskier) |
+| `language_match_score` | `score` | 5 levels (`0..4`) | `langRisk = 1 - raw / 4` (when `AllowedLanguages` is set) |
+| `detected_language` | `choice` | `zh/en/ja/ko/ru/es/ar/other/unknown` | Informational + shown in reports |
+| `profile_authenticity_score` | `score` | 5 levels (`0..4`) | `authRisk = 1 - raw / 4` |
+| `avatar_risk` | `noul` | `[0, 1]` | Included when avatar image is attached; high risk boosts composite score & adds reason |
+| `overall_risk` | `choice` | `safe/suspicious/high_risk` | `suspicious` forces at least `borderline` |
+
+### Deterministic Policy Verdict
+
+1. Hard reject if any enabled dimension meets its reject threshold (`spam`, `crawling_bot`, `language_mismatch`) or `composite_risk >= composite_reject_threshold`.
+2. Else borderline if `composite_risk >= borderline_threshold` or `overall_risk == "suspicious"`.
+3. Else approve.
+
+## Two-Tier Cache & Deduplication
+
+- **L1 Cache**: In-memory concurrent TTL map bounded by `cache.memory_max_entries` (default `4096`), evicting expired entries first and oldest entries when full.
+- **L2 Cache**: SQLite `decision_cache` table surviving restarts, pruned periodically by a background goroutine.
+- **Deduplication**: `golang.org/x/sync/singleflight.Group` guarantees concurrent events for the same key issue at most one upstream AI request.
+- **Key Modes**:
+  - `user_group` (default): `sha256(chat_id | user_id | provider | model | policy_fingerprint)` — resists malicious profile churn exhausting API quota.
+  - `profile_aware`: appends `profile_hash` so changing name/bio/avatar invalidates cache immediately.
+
+## SQLite Schema
+
+1. `group_configs`: `chat_id` (PK), `mode`, `config_json`, `updated_at`
+2. `decision_cache`: `cache_key` (PK), `chat_id`, `user_id`, `profile_hash`, `result_json`, `expires_at`, `created_at`
+3. `pending_verifications`: `id` (PK), `chat_id`, `user_id`, `user_chat_id`, `mode`, `reason`, `status`, `external_ref`, `message_id`, `result_json`, `expires_at`, `created_at`, `updated_at`
+4. `audit_logs`: `id` (PK autoincrement), `chat_id`, `user_id`, `username`, `mode`, `verdict`, `action`, `composite_risk`, `from_cache`, `provider`, `result_json`, `created_at`
+
+## Pending / Fallback Extension Contract
+
+```go
+type FallbackHandler interface {
+    Handle(ctx context.Context, req FallbackRequest) (FallbackOutcome, error)
+}
+```
+
+- Invoked for `borderline`, `api_error`, and `timeout` outcomes when the group's policy resolves to `pending`.
+- Default implementation (`KeepPendingFallbackHandler`) leaves the request pending / user restricted without calling any extra Telegram APIs.
+- `Service.ResolvePending(ctx, chatID, userID, approve, externalRef)` finalizes a pending verification once an external flow (e.g., Telegram Mini App CAPTCHA) completes.

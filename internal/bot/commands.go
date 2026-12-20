@@ -1,0 +1,350 @@
+package bot
+
+import (
+	"context"
+	"fmt"
+	"html"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mymmrac/telego"
+	th "github.com/mymmrac/telego/telegohandler"
+	tu "github.com/mymmrac/telego/telegoutil"
+
+	"github.com/revincx/ai-captcha-bot/internal/domain"
+)
+
+func (s *Service) handleStartCommand(ctx *th.Context, msg telego.Message) error {
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) > 0 && strings.HasPrefix(args[0], "cfg_") && msg.Chat.Type == telego.ChatTypePrivate {
+		targetID, err := strconv.ParseInt(strings.TrimPrefix(args[0], "cfg_"), 10, 64)
+		if err == nil && msg.From != nil {
+			if !s.isGroupAdmin(ctx, targetID, msg.From.ID, 0) {
+				s.replyHTML(ctx, msg, "⛔ 你不是该群管理员，无法配置该群。")
+				return nil
+			}
+			cfg, err := s.getGroupConfig(ctx, targetID)
+			if err != nil {
+				s.replyHTML(ctx, msg, "读取群配置失败。")
+				return nil
+			}
+			text, kb := s.renderMenuPage(ctx, cfg, "home", false)
+			_, _ = s.bot.SendMessage(ctx, tu.Message(tu.ID(msg.Chat.ID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb))
+			return nil
+		}
+	}
+
+	s.replyHTML(ctx, msg,
+		"<b>👋 AI Captcha Bot</b>\n"+
+			"基于 Gemini Decisions 2 API 的 Telegram 入群验证机器人。\n\n"+
+			"• 将 Bot 加入群组并授予管理员权限\n"+
+			"• 在群内发送 /settings 打开按钮配置面板\n"+
+			"• 支持 <code>join_request</code> 与 <code>post_join</code> 两种互斥验证模式\n"+
+			"• 使用 /help 查看完整命令说明")
+	return nil
+}
+
+func (s *Service) handleHelpCommand(ctx *th.Context, msg telego.Message) error {
+	s.replyHTML(ctx, msg,
+		"<b>📖 命令与权限说明</b>\n\n"+
+			"<b>管理员命令</b>\n"+
+			"/settings 或 /config — 打开交互式按钮配置面板\n"+
+			"/mode [off|join_request|post_join] — 查看或互斥切换验证模式\n"+
+			"/status — 查看当前群配置、Provider、缓存与近 24h 统计\n"+
+			"/check [user_id] — 回复用户消息或指定 ID 试运行多维度打分\n"+
+			"/cache [stats|clear [user_id]] — 查看或清空本群/指定用户缓存\n"+
+			"/setlang &lt;zh,en|off&gt; — 设置允许语言或关闭语言匹配评分\n"+
+			"/setprompt &lt;规则文本|clear&gt; — 设置本群自定义补充规则\n\n"+
+			"<b>所需管理员权限</b>\n"+
+			"• <code>join_request</code>: 邀请用户 (Invite Users)\n"+
+			"• <code>post_join</code>: 限制/封禁用户 (Restrict Members)\n"+
+			"• 建议均开启「删除消息 (Delete Messages)」")
+	return nil
+}
+
+func (s *Service) handleSettingsCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	cfg, err := s.getGroupConfig(ctx, msg.Chat.ID)
+	if err != nil {
+		s.replyHTML(ctx, msg, "读取群配置失败。")
+		return nil
+	}
+	isGroup := msg.Chat.Type != telego.ChatTypePrivate
+	text, kb := s.renderMenuPage(ctx, cfg, "home", isGroup)
+	_, _ = s.bot.SendMessage(ctx, tu.Message(tu.ID(msg.Chat.ID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb))
+	return nil
+}
+
+func (s *Service) handleModeCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	cfg, err := s.getGroupConfig(ctx, msg.Chat.ID)
+	if err != nil {
+		s.replyHTML(ctx, msg, "读取群配置失败。")
+		return nil
+	}
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) == 0 {
+		warnings := s.checkBotPermissions(ctx, msg.Chat.ID, cfg.Mode)
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "当前验证模式: <b>%s</b>\n", formatModeShort(cfg.Mode))
+		sb.WriteString("可选值: <code>off</code> | <code>join_request</code> | <code>post_join</code>（同一群严格互斥）")
+		if len(warnings) > 0 {
+			sb.WriteString("\n\n<b>⚠️ 权限提醒</b>\n")
+			for _, w := range warnings {
+				fmt.Fprintf(&sb, "- %s\n", html.EscapeString(w))
+			}
+		}
+		s.replyHTML(ctx, msg, sb.String())
+		return nil
+	}
+
+	target := domain.VerificationMode(strings.ToLower(strings.TrimSpace(args[0])))
+	if !target.Valid() {
+		s.replyHTML(ctx, msg, "无效模式，请使用: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。")
+		return nil
+	}
+	cfg, err = s.store.Groups.SetMode(ctx, cfg, target)
+	if err != nil {
+		s.replyHTML(ctx, msg, "切换模式失败。")
+		return nil
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "✅ 已切换本群验证模式为: <b>%s</b>\n", formatModeShort(cfg.Mode))
+	if warnings := s.checkBotPermissions(ctx, msg.Chat.ID, cfg.Mode); len(warnings) > 0 {
+		sb.WriteString("\n<b>⚠️ 权限提醒</b>\n")
+		for _, w := range warnings {
+			fmt.Fprintf(&sb, "- %s\n", html.EscapeString(w))
+		}
+	}
+	s.replyHTML(ctx, msg, sb.String())
+	return nil
+}
+
+func (s *Service) handleStatusCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	cfg, err := s.getGroupConfig(ctx, msg.Chat.ID)
+	if err != nil {
+		s.replyHTML(ctx, msg, "读取群配置失败。")
+		return nil
+	}
+	prov := s.evaluator.ResolveProvider(cfg)
+	cacheCount := 0
+	if s.cache != nil {
+		cacheCount, _ = s.cache.GroupEntryCount(ctx, msg.Chat.ID)
+	}
+	pendingCount, _ := s.store.Pending.CountActiveByGroup(ctx, msg.Chat.ID)
+	stats, _ := s.store.Audit.StatsSince(ctx, msg.Chat.ID, time.Now().UTC().Add(-24*time.Hour))
+	warnings := s.checkBotPermissions(ctx, msg.Chat.ID, cfg.Mode)
+
+	s.replyHTML(ctx, msg, FormatStatusReport(cfg, prov.Name(), prov.Model(), cacheCount, pendingCount, stats, warnings))
+	return nil
+}
+
+func (s *Service) handleCheckCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	cfg, err := s.getGroupConfig(ctx, msg.Chat.ID)
+	if err != nil {
+		s.replyHTML(ctx, msg, "读取群配置失败。")
+		return nil
+	}
+
+	var targetUser telego.User
+	_, _, args := tu.ParseCommand(msg.Text)
+	switch {
+	case msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil:
+		targetUser = *msg.ReplyToMessage.From
+	case len(args) > 0:
+		uid, parseErr := strconv.ParseInt(args[0], 10, 64)
+		if parseErr != nil {
+			s.replyHTML(ctx, msg, "用法: 回复某用户消息发送 /check，或发送 <code>/check &lt;user_id&gt;</code>。")
+			return nil
+		}
+		targetUser.ID = uid
+		if member, err := s.bot.GetChatMember(ctx, &telego.GetChatMemberParams{
+			ChatID: telego.ChatID{ID: msg.Chat.ID},
+			UserID: uid,
+		}); err == nil && member != nil {
+			targetUser = member.MemberUser()
+		} else if fullInfo, err := s.bot.GetChat(ctx, &telego.GetChatParams{ChatID: telego.ChatID{ID: uid}}); err == nil && fullInfo != nil {
+			targetUser.FirstName = fullInfo.FirstName
+			targetUser.LastName = fullInfo.LastName
+			targetUser.Username = fullInfo.Username
+		}
+	default:
+		s.replyHTML(ctx, msg, "用法: 回复某用户消息发送 /check，或发送 <code>/check &lt;user_id&gt;</code>。")
+		return nil
+	}
+
+	profile := s.collectUserProfile(ctx, msg.Chat.ID, targetUser, nil, "manual_check", cfg.EnableAvatarImage)
+	res, err := s.evaluator.Evaluate(ctx, cfg, profile, false)
+	if err != nil {
+		s.replyHTML(ctx, msg, fmt.Sprintf("⚠️ 评估失败: <code>%s</code>", html.EscapeString(err.Error())))
+		return nil
+	}
+	s.replyHTML(ctx, msg, FormatEvaluationReport(profile, res))
+	return nil
+}
+
+func (s *Service) handleCacheCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) == 0 || strings.EqualFold(args[0], "stats") {
+		cfg, _ := s.getGroupConfig(ctx, msg.Chat.ID)
+		count := 0
+		if s.cache != nil {
+			count, _ = s.cache.GroupEntryCount(ctx, msg.Chat.ID)
+		}
+		keyMode := ""
+		if s.cache != nil {
+			keyMode = s.cache.KeyMode()
+		}
+		s.replyHTML(ctx, msg, fmt.Sprintf(
+			"<b>🗄️ 缓存状态</b>\n开关: %s | TTL: %s | Key 模式: <code>%s</code>\n本群活跃缓存条数: <b>%d</b>\n\n清理命令:\n<code>/cache clear</code> — 清空本群\n<code>/cache clear &lt;user_id&gt;</code> — 清空指定用户",
+			boolCN(cfg.CacheEnabled), formatTTL(cfg.CacheTTLSec), html.EscapeString(keyMode), count,
+		))
+		return nil
+	}
+	if strings.EqualFold(args[0], "clear") {
+		if s.cache == nil {
+			s.replyHTML(ctx, msg, "缓存未启用。")
+			return nil
+		}
+		if len(args) >= 2 {
+			uid, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil {
+				s.replyHTML(ctx, msg, "无效 user_id。")
+				return nil
+			}
+			n, err := s.cache.InvalidateUser(ctx, msg.Chat.ID, uid)
+			if err != nil {
+				s.replyHTML(ctx, msg, "清理缓存失败。")
+				return nil
+			}
+			s.replyHTML(ctx, msg, fmt.Sprintf("✅ 已清理用户 <code>%d</code> 的缓存 (%d 条)。", uid, n))
+			return nil
+		}
+		n, err := s.cache.InvalidateGroup(ctx, msg.Chat.ID)
+		if err != nil {
+			s.replyHTML(ctx, msg, "清理缓存失败。")
+			return nil
+		}
+		s.replyHTML(ctx, msg, fmt.Sprintf("✅ 已清空本群缓存 (%d 条)。", n))
+		return nil
+	}
+	s.replyHTML(ctx, msg, "用法: <code>/cache stats</code> | <code>/cache clear [user_id]</code>")
+	return nil
+}
+
+func (s *Service) handleSetLangCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	cfg, err := s.getGroupConfig(ctx, msg.Chat.ID)
+	if err != nil {
+		s.replyHTML(ctx, msg, "读取群配置失败。")
+		return nil
+	}
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) == 0 {
+		s.replyHTML(ctx, msg, fmt.Sprintf("当前允许语言: %s\n用法: <code>/setlang zh,en</code> 或 <code>/setlang off</code>", formatLangs(cfg.AllowedLanguages)))
+		return nil
+	}
+	raw := strings.ToLower(strings.TrimSpace(args[0]))
+	if raw == "off" || raw == "clear" || raw == "none" {
+		cfg.AllowedLanguages = nil
+	} else {
+		parts := strings.Split(raw, ",")
+		langs := make([]string, 0, len(parts))
+		for _, p := range parts {
+			if t := strings.TrimSpace(p); t != "" {
+				langs = append(langs, t)
+			}
+		}
+		cfg.AllowedLanguages = langs
+	}
+	if err := s.store.Groups.Save(ctx, cfg); err != nil {
+		s.replyHTML(ctx, msg, "保存语言设置失败。")
+		return nil
+	}
+	s.replyHTML(ctx, msg, fmt.Sprintf("✅ 允许语言已更新为: %s", formatLangs(cfg.AllowedLanguages)))
+	return nil
+}
+
+func (s *Service) handleSetPromptCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	cfg, err := s.getGroupConfig(ctx, msg.Chat.ID)
+	if err != nil {
+		s.replyHTML(ctx, msg, "读取群配置失败。")
+		return nil
+	}
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) == 0 {
+		cur := "未设置"
+		if cfg.CustomRules != "" {
+			cur = html.EscapeString(cfg.CustomRules)
+		}
+		s.replyHTML(ctx, msg, fmt.Sprintf("当前自定义规则: <i>%s</i>\n用法: <code>/setprompt 规则文本</code> 或 <code>/setprompt clear</code>", cur))
+		return nil
+	}
+	text := strings.TrimSpace(strings.Join(args, " "))
+	if strings.EqualFold(text, "clear") || strings.EqualFold(text, "off") {
+		cfg.CustomRules = ""
+	} else {
+		if len([]rune(text)) > 600 {
+			s.replyHTML(ctx, msg, "规则文本请控制在 600 字以内。")
+			return nil
+		}
+		cfg.CustomRules = text
+	}
+	if err := s.store.Groups.Save(ctx, cfg); err != nil {
+		s.replyHTML(ctx, msg, "保存规则失败。")
+		return nil
+	}
+	if cfg.CustomRules == "" {
+		s.replyHTML(ctx, msg, "✅ 已清除本群自定义规则。")
+	} else {
+		s.replyHTML(ctx, msg, fmt.Sprintf("✅ 已更新本群自定义规则:\n<i>%s</i>", html.EscapeString(cfg.CustomRules)))
+	}
+	return nil
+}
+
+func (s *Service) requireGroupAdmin(ctx context.Context, msg telego.Message) bool {
+	if msg.Chat.Type == telego.ChatTypePrivate {
+		s.replyHTML(ctx, msg, "请在群组内使用该命令，或在群内发送 /settings 后点击「在私聊中配置」。")
+		return false
+	}
+	var userID int64
+	if msg.From != nil {
+		userID = msg.From.ID
+	}
+	var senderChatID int64
+	if msg.SenderChat != nil {
+		senderChatID = msg.SenderChat.ID
+	}
+	if !s.isGroupAdmin(ctx, msg.Chat.ID, userID, senderChatID) {
+		s.replyHTML(ctx, msg, "⛔ 仅群管理员可使用此命令。")
+		return false
+	}
+	return true
+}
+
+func (s *Service) replyHTML(ctx context.Context, msg telego.Message, text string) {
+	_, _ = s.bot.SendMessage(ctx,
+		tu.Message(tu.ID(msg.Chat.ID), text).
+			WithParseMode(telego.ModeHTML).
+			WithReplyParameters(&telego.ReplyParameters{MessageID: msg.MessageID}),
+	)
+}

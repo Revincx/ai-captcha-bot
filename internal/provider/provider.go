@@ -1,0 +1,290 @@
+package provider
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/revincx/ai-captcha-bot/internal/config"
+)
+
+// InputKind identifies the modality of an input part.
+type InputKind string
+
+const (
+	KindText  InputKind = "text"
+	KindImage InputKind = "image"
+)
+
+// InputPart is a single text or binary image segment in a shared decision input.
+type InputPart struct {
+	Kind     InputKind
+	Text     string
+	MIMEType string
+	Data     []byte
+}
+
+// QuestionType enumerates Gemini Decisions API question types.
+type QuestionType string
+
+const (
+	QuestionNoul   QuestionType = "noul"
+	QuestionChoice QuestionType = "choice"
+	QuestionScore  QuestionType = "score"
+)
+
+// QuestionSpec defines one independent typed question for a single-pass decision request.
+type QuestionSpec struct {
+	Type           QuestionType
+	Instructions   string
+	ChoiceCriteria map[string]string
+	ScoreCriteria  []string
+}
+
+// DecisionRequest is the provider-agnostic request passed to any Gemini Decisions 2 provider.
+type DecisionRequest struct {
+	Model     string
+	Input     []InputPart
+	Questions map[string]QuestionSpec
+}
+
+// Answer represents a normalized response for a single question.
+type Answer struct {
+	Type          QuestionType
+	Noul          *float64
+	Choice        string
+	Score         *float64
+	Confidence    float64
+	Probabilities map[string]float64
+	Legend        map[string]string
+}
+
+// Usage captures token accounting returned by the Decisions API.
+type Usage struct {
+	InputTokens  int
+	OutputTokens int
+	TotalTokens  int
+}
+
+// DecisionResponse is the provider-agnostic response returned by a Provider.
+type DecisionResponse struct {
+	Model     string
+	Answers   map[string]Answer
+	Usage     Usage
+	LatencyMs int64
+}
+
+// Provider is the unified interface implemented by AI Studio, GCP Agent Platform, and OpenRouter.
+type Provider interface {
+	Name() string
+	Type() string
+	Model() string
+	Decide(ctx context.Context, req *DecisionRequest) (*DecisionResponse, error)
+}
+
+// ProviderInfo exposes safe, non-secret metadata about a registered provider.
+type ProviderInfo struct {
+	Name  string
+	Type  string
+	Model string
+}
+
+// APIError represents an HTTP error returned by an upstream provider.
+type APIError struct {
+	Provider   string
+	StatusCode int
+	Message    string
+	Retryable  bool
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("provider %s returned HTTP %d: %s", e.Provider, e.StatusCode, e.Message)
+}
+
+// Registry holds all configured named providers.
+type Registry struct {
+	defaultName string
+	providers   map[string]Provider
+}
+
+// NewRegistry constructs all configured providers from AIConfig.
+func NewRegistry(ctx context.Context, aiCfg config.AIConfig, httpClient *http.Client) (*Registry, error) {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: aiCfg.Timeout}
+	}
+	r := &Registry{
+		defaultName: aiCfg.DefaultProvider,
+		providers:   make(map[string]Provider, len(aiCfg.Providers)),
+	}
+	for name, pCfg := range aiCfg.Providers {
+		p, err := newProvider(ctx, name, pCfg, httpClient, aiCfg.MaxRetries)
+		if err != nil {
+			return nil, fmt.Errorf("init provider %q: %w", name, err)
+		}
+		r.providers[name] = p
+	}
+	if _, ok := r.providers[r.defaultName]; !ok {
+		return nil, fmt.Errorf("default provider %q is not registered", r.defaultName)
+	}
+	return r, nil
+}
+
+func newProvider(ctx context.Context, name string, cfg config.ProviderConfig, client *http.Client, maxRetries int) (Provider, error) {
+	switch cfg.Type {
+	case config.ProviderAIStudio:
+		return NewAIStudioProvider(name, cfg, client, maxRetries)
+	case config.ProviderGCPAgentPlatform:
+		return NewGCPAgentPlatformProvider(ctx, name, cfg, client, maxRetries)
+	case config.ProviderOpenRouter:
+		return NewOpenRouterProvider(name, cfg, client, maxRetries)
+	default:
+		return nil, fmt.Errorf("unsupported provider type %q", cfg.Type)
+	}
+}
+
+func (r *Registry) Default() Provider {
+	return r.providers[r.defaultName]
+}
+
+func (r *Registry) DefaultName() string {
+	return r.defaultName
+}
+
+func (r *Registry) Get(name string) (Provider, bool) {
+	if name == "" {
+		return r.Default(), true
+	}
+	p, ok := r.providers[name]
+	return p, ok
+}
+
+func (r *Registry) Names() []string {
+	names := make([]string, 0, len(r.providers))
+	for k := range r.providers {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (r *Registry) Info(name string) (ProviderInfo, bool) {
+	p, ok := r.Get(name)
+	if !ok {
+		return ProviderInfo{}, false
+	}
+	return ProviderInfo{
+		Name:  p.Name(),
+		Type:  p.Type(),
+		Model: p.Model(),
+	}, true
+}
+
+// doJSONPostWithRetry sends a JSON POST request and retries transient 429/5xx/network failures.
+func doJSONPostWithRetry(
+	ctx context.Context,
+	client *http.Client,
+	providerName string,
+	url string,
+	payload []byte,
+	setHeaders func(req *http.Request) error,
+	maxRetries int,
+) ([]byte, int64, error) {
+	if maxRetries < 0 {
+		maxRetries = 0
+	}
+
+	var lastErr error
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			backoff := time.Duration(1<<uint(attempt-1)) * 300 * time.Millisecond
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, 0, ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		start := time.Now()
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(payload))
+		if err != nil {
+			return nil, 0, err
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		if setHeaders != nil {
+			if err := setHeaders(httpReq); err != nil {
+				return nil, 0, err
+			}
+		}
+
+		resp, err := client.Do(httpReq)
+		if err != nil {
+			lastErr = err
+			if errors.Is(ctx.Err(), context.Canceled) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return nil, time.Since(start).Milliseconds(), ctx.Err()
+			}
+			continue
+		}
+
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+		resp.Body.Close()
+		latencyMs := time.Since(start).Milliseconds()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return body, latencyMs, nil
+		}
+
+		apiErr := &APIError{
+			Provider:   providerName,
+			StatusCode: resp.StatusCode,
+			Message:    extractErrorMessage(body),
+			Retryable:  resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500,
+		}
+		lastErr = apiErr
+		if !apiErr.Retryable {
+			return nil, latencyMs, apiErr
+		}
+	}
+	return nil, 0, lastErr
+}
+
+func extractErrorMessage(body []byte) string {
+	var parsed struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &parsed); err == nil {
+		if parsed.Error.Message != "" {
+			return truncateString(parsed.Error.Message, 500)
+		}
+		if parsed.Message != "" {
+			return truncateString(parsed.Message, 500)
+		}
+	}
+	s := strings.TrimSpace(string(body))
+	if s == "" {
+		return "empty error response"
+	}
+	return truncateString(s, 500)
+}
+
+func truncateString(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	return s[:max] + "..."
+}

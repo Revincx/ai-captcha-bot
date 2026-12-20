@@ -1,0 +1,26 @@
+# Binaries & build outputs
+bin/
+ai-captcha-bot
+*.exe
+*.out
+coverage.*
+
+# Local configs & secrets
+config.yaml
+config.local.yaml
+.env
+.env.local
+credentials*.json
+*service-account*.json
+
+# Runtime data (SQLite)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp

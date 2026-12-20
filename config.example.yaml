@@ -1,0 +1,94 @@
+telegram:
+  token: "${TELEGRAM_BOT_TOKEN}"
+  # polling | webhook
+  mode: polling
+  # Required only when mode is webhook
+  webhook_url: ""
+  webhook_secret: ""
+  listen_addr: ":8080"
+  download_timeout: 10s
+  # Maximum avatar image size downloaded for multimodal scoring (bytes)
+  max_avatar_bytes: 2097152
+  # Optional global bot owner Telegram user IDs (always treated as admin)
+  bot_owner_ids: []
+
+ai:
+  # Must match one of the keys in providers below
+  default_provider: aistudio
+  # Allow group admins to switch between configured named providers (never exposes keys)
+  allow_group_provider_override: true
+  timeout: 15s
+  # Retry count for transient HTTP 429 / 5xx / network errors
+  max_retries: 1
+  providers:
+    aistudio:
+      type: aistudio
+      model: gemini-decision-2
+      # Optional endpoint override
+      base_url: ""
+      api_key: "${GEMINI_API_KEY}"
+
+    gcp_vertex:
+      type: gcp_agent_platform
+      model: gemini-decision-2
+      # Default location is "global" -> https://aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/global/decisions
+      # Regional example: "us-central1" -> https://us-central1-aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/us-central1/decisions
+      project_id: "${GCP_PROJECT_ID}"
+      location: global
+      # Auth precedence: credentials_json -> credentials_file -> access_token -> api_key -> ADC
+      credentials_file: ""
+      credentials_json: ""
+      access_token: ""
+      api_key: ""
+      base_url: ""
+
+    openrouter:
+      type: openrouter
+      model: google/gemini-decision-2
+      base_url: ""
+      api_key: "${OPENROUTER_API_KEY}"
+      http_referer: ""
+      app_title: "ai-captcha-bot"
+
+storage:
+  sqlite_path: "./data/bot.db"
+
+cache:
+  default_ttl: 1h
+  memory_max_entries: 4096
+  cleanup_interval: 10m
+  # user_group (default, resists profile churn) | profile_aware (invalidates when profile changes)
+  key_mode: user_group
+
+defaults:
+  # Mutually exclusive initial mode for new groups: off | join_request | post_join
+  mode: off
+  enable_spam: true
+  enable_crawling_bot: true
+  enable_language: true
+  enable_authenticity: true
+  enable_avatar_image: true
+  weight_spam: 0.45
+  weight_crawling_bot: 0.35
+  weight_language: 0.10
+  weight_authenticity: 0.10
+  spam_reject_threshold: 0.75
+  crawling_bot_reject_threshold: 0.75
+  language_mismatch_threshold: 0.85
+  composite_reject_threshold: 0.70
+  borderline_threshold: 0.45
+  # post_join rejection action: kick | ban | mute
+  fail_action: kick
+  # borderline action: pending (default, reserved for future fallback/Mini App) | reject | approve
+  borderline_action: pending
+  # AI error/timeout policy: pending (default, reserved for future fallback/Mini App) | fail_open | fail_closed
+  error_policy: pending
+  allowed_languages: []
+  cache_enabled: true
+  cache_ttl_sec: 3600
+
+log:
+  # debug | info | warn | error
+  level: info
+  # text | json
+  format: text

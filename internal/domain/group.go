@@ -1,0 +1,265 @@
+package domain
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+)
+
+// VerificationMode defines the mutually exclusive verification mode for a group.
+type VerificationMode string
+
+const (
+	ModeOff         VerificationMode = "off"
+	ModeJoinRequest VerificationMode = "join_request"
+	ModePostJoin    VerificationMode = "post_join"
+)
+
+func (m VerificationMode) Valid() bool {
+	switch m {
+	case ModeOff, ModeJoinRequest, ModePostJoin:
+		return true
+	default:
+		return false
+	}
+}
+
+func (m VerificationMode) Label() string {
+	switch m {
+	case ModeOff:
+		return "关闭 (off)"
+	case ModeJoinRequest:
+		return "入群申请审批 (join_request)"
+	case ModePostJoin:
+		return "加入后验证 (post_join)"
+	default:
+		return string(m)
+	}
+}
+
+// FailAction defines how rejected users are handled in post_join mode.
+type FailAction string
+
+const (
+	FailActionKick FailAction = "kick"
+	FailActionBan  FailAction = "ban"
+	FailActionMute FailAction = "mute"
+)
+
+func (a FailAction) Valid() bool {
+	switch a {
+	case FailActionKick, FailActionBan, FailActionMute:
+		return true
+	default:
+		return false
+	}
+}
+
+// BorderlineAction defines how uncertain users are handled.
+type BorderlineAction string
+
+const (
+	BorderlinePending BorderlineAction = "pending"
+	BorderlineReject  BorderlineAction = "reject"
+	BorderlineApprove BorderlineAction = "approve"
+)
+
+func (a BorderlineAction) Valid() bool {
+	switch a {
+	case BorderlinePending, BorderlineReject, BorderlineApprove:
+		return true
+	default:
+		return false
+	}
+}
+
+// ErrorPolicy defines how AI API errors or timeouts are handled.
+type ErrorPolicy string
+
+const (
+	ErrorPolicyPending    ErrorPolicy = "pending"
+	ErrorPolicyFailOpen   ErrorPolicy = "fail_open"
+	ErrorPolicyFailClosed ErrorPolicy = "fail_closed"
+)
+
+func (p ErrorPolicy) Valid() bool {
+	switch p {
+	case ErrorPolicyPending, ErrorPolicyFailOpen, ErrorPolicyFailClosed:
+		return true
+	default:
+		return false
+	}
+}
+
+// GroupConfig holds all per-group verification settings.
+// Mode is strictly mutually exclusive: a group can only use one mode at a time.
+type GroupConfig struct {
+	ChatID       int64            `json:"chat_id"`
+	Mode         VerificationMode `json:"mode"`
+	ProviderName string           `json:"provider_name,omitempty"`
+
+	EnableSpam         bool `json:"enable_spam"`
+	EnableCrawlingBot  bool `json:"enable_crawling_bot"`
+	EnableLanguage     bool `json:"enable_language"`
+	EnableAuthenticity bool `json:"enable_authenticity"`
+	EnableAvatarImage  bool `json:"enable_avatar_image"`
+
+	WeightSpam         float64 `json:"weight_spam"`
+	WeightCrawlingBot  float64 `json:"weight_crawling_bot"`
+	WeightLanguage     float64 `json:"weight_language"`
+	WeightAuthenticity float64 `json:"weight_authenticity"`
+
+	SpamRejectThreshold        float64 `json:"spam_reject_threshold"`
+	CrawlingBotRejectThreshold float64 `json:"crawling_bot_reject_threshold"`
+	LanguageMismatchThreshold  float64 `json:"language_mismatch_threshold"`
+	CompositeRejectThreshold   float64 `json:"composite_reject_threshold"`
+	BorderlineThreshold        float64 `json:"borderline_threshold"`
+
+	FailAction       FailAction       `json:"fail_action"`
+	BorderlineAction BorderlineAction `json:"borderline_action"`
+	ErrorPolicy      ErrorPolicy      `json:"error_policy"`
+
+	AllowedLanguages []string `json:"allowed_languages,omitempty"`
+	GroupDescription string   `json:"group_description,omitempty"`
+	CustomRules      string   `json:"custom_rules,omitempty"`
+
+	CacheEnabled bool `json:"cache_enabled"`
+	CacheTTLSec  int  `json:"cache_ttl_sec"`
+
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// GroupDefaults provides default field values for newly initialized group configs.
+type GroupDefaults struct {
+	Mode                       VerificationMode
+	EnableSpam                 bool
+	EnableCrawlingBot          bool
+	EnableLanguage             bool
+	EnableAuthenticity         bool
+	EnableAvatarImage          bool
+	WeightSpam                 float64
+	WeightCrawlingBot          float64
+	WeightLanguage             float64
+	WeightAuthenticity         float64
+	SpamRejectThreshold        float64
+	CrawlingBotRejectThreshold float64
+	LanguageMismatchThreshold  float64
+	CompositeRejectThreshold   float64
+	BorderlineThreshold        float64
+	FailAction                 FailAction
+	BorderlineAction           BorderlineAction
+	ErrorPolicy                ErrorPolicy
+	AllowedLanguages           []string
+	CacheEnabled               bool
+	CacheTTLSec                int
+}
+
+// DefaultGroupConfig constructs a GroupConfig initialized from GroupDefaults.
+func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
+	langs := make([]string, len(d.AllowedLanguages))
+	copy(langs, d.AllowedLanguages)
+	return GroupConfig{
+		ChatID:                     chatID,
+		Mode:                       d.Mode,
+		EnableSpam:                 d.EnableSpam,
+		EnableCrawlingBot:          d.EnableCrawlingBot,
+		EnableLanguage:             d.EnableLanguage,
+		EnableAuthenticity:         d.EnableAuthenticity,
+		EnableAvatarImage:          d.EnableAvatarImage,
+		WeightSpam:                 d.WeightSpam,
+		WeightCrawlingBot:          d.WeightCrawlingBot,
+		WeightLanguage:             d.WeightLanguage,
+		WeightAuthenticity:         d.WeightAuthenticity,
+		SpamRejectThreshold:        d.SpamRejectThreshold,
+		CrawlingBotRejectThreshold: d.CrawlingBotRejectThreshold,
+		LanguageMismatchThreshold:  d.LanguageMismatchThreshold,
+		CompositeRejectThreshold:   d.CompositeRejectThreshold,
+		BorderlineThreshold:        d.BorderlineThreshold,
+		FailAction:                 d.FailAction,
+		BorderlineAction:           d.BorderlineAction,
+		ErrorPolicy:                d.ErrorPolicy,
+		AllowedLanguages:           langs,
+		CacheEnabled:               d.CacheEnabled,
+		CacheTTLSec:                d.CacheTTLSec,
+		UpdatedAt:                  time.Now().UTC(),
+	}
+}
+
+// ApplyPreset updates risk thresholds to one of: relaxed, balanced, strict.
+func (g *GroupConfig) ApplyPreset(preset string) error {
+	switch strings.ToLower(strings.TrimSpace(preset)) {
+	case "relaxed":
+		g.SpamRejectThreshold = 0.85
+		g.CrawlingBotRejectThreshold = 0.85
+		g.LanguageMismatchThreshold = 0.92
+		g.CompositeRejectThreshold = 0.80
+		g.BorderlineThreshold = 0.60
+	case "balanced":
+		g.SpamRejectThreshold = 0.75
+		g.CrawlingBotRejectThreshold = 0.75
+		g.LanguageMismatchThreshold = 0.85
+		g.CompositeRejectThreshold = 0.70
+		g.BorderlineThreshold = 0.45
+	case "strict":
+		g.SpamRejectThreshold = 0.60
+		g.CrawlingBotRejectThreshold = 0.60
+		g.LanguageMismatchThreshold = 0.75
+		g.CompositeRejectThreshold = 0.55
+		g.BorderlineThreshold = 0.35
+	default:
+		return fmt.Errorf("unknown preset %q (expected relaxed, balanced, or strict)", preset)
+	}
+	return nil
+}
+
+// PolicyFingerprint returns a stable SHA-256 hex digest of prompt-affecting policy fields.
+// Threshold adjustments alone do not invalidate cached AI scores since scores are re-evaluated
+// deterministically against current thresholds.
+func (g GroupConfig) PolicyFingerprint() string {
+	langs := make([]string, 0, len(g.AllowedLanguages))
+	for _, l := range g.AllowedLanguages {
+		n := strings.ToLower(strings.TrimSpace(l))
+		if n != "" {
+			langs = append(langs, n)
+		}
+	}
+	sort.Strings(langs)
+
+	payload := struct {
+		EnableSpam         bool     `json:"es"`
+		EnableCrawlingBot  bool     `json:"eb"`
+		EnableLanguage     bool     `json:"el"`
+		EnableAuthenticity bool     `json:"ea"`
+		EnableAvatarImage  bool     `json:"ev"`
+		AllowedLanguages   []string `json:"langs"`
+		GroupDescription   string   `json:"gd"`
+		CustomRules        string   `json:"cr"`
+	}{
+		EnableSpam:         g.EnableSpam,
+		EnableCrawlingBot:  g.EnableCrawlingBot,
+		EnableLanguage:     g.EnableLanguage,
+		EnableAuthenticity: g.EnableAuthenticity,
+		EnableAvatarImage:  g.EnableAvatarImage,
+		AllowedLanguages:   langs,
+		GroupDescription:   strings.TrimSpace(g.GroupDescription),
+		CustomRules:        strings.TrimSpace(g.CustomRules),
+	}
+	raw, _ := json.Marshal(payload)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// ClampThreshold keeps a threshold strictly inside [0.05, 0.99].
+func ClampThreshold(v float64) float64 {
+	if v < 0.05 {
+		return 0.05
+	}
+	if v > 0.99 {
+		return 0.99
+	}
+	return float64(int(v*100+0.5)) / 100
+}
