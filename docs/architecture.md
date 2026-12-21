@@ -88,7 +88,7 @@ type FallbackHandler interface {
 }
 ```
 
-- At least one of `ai.enabled` (default `true`) or `web_captcha.enabled` (default `false`) must be enabled at startup. When `ai.enabled: false`, incoming joins bypass AI evaluation and route directly to Web Captcha (`status = "pending"`, reason `direct_captcha`).
+- At least one of `ai.enabled` (default `true`) or `web_captcha.enabled` (default `false`) must be enabled at startup. When `ai.enabled: false`—or when a group admin enables per-group `force_captcha` (via `/forcecaptcha on` or `/settings` → Mode submenu while `web_captcha.enabled: true`)—incoming joins bypass AI evaluation and route directly to Web Captcha (`status = "pending"`, reason `direct_captcha`).
 - When `web_captcha.enabled: false`, `KeepPendingFallbackHandler` leaves the request pending / user restricted without calling any extra Telegram APIs.
 - When `web_captcha.enabled: true`, `WebCaptchaFallbackHandler` pairs with `internal/webcaptcha.Server` (HTTP or direct TLS 1.2+), and Bot panels (`/settings`, `/status`, `/check`) dynamically display `pending` policies as Web Captcha verification:
   - **`join_request` (standard)**: pre-persists SHA-256 `external_ref` (`"wc:" + sha256(token)`) and sends a DM `WebApp` button to `user_chat_id`.

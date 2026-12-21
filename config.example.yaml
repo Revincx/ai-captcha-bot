@@ -107,6 +107,8 @@ web_captcha:
 defaults:
   # Mutually exclusive initial mode for new groups: off | join_request | post_join
   mode: off
+  # Skip AI evaluation and always require Web Captcha for new groups (effective only when web_captcha.enabled is true)
+  force_captcha: false
   enable_spam: true
   enable_crawling_bot: true
   enable_language: true

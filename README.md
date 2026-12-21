@@ -75,6 +75,7 @@ make build
 | `/help` | 显示命令与权限说明 |
 | `/settings` / `/config` | 打开交互式 Inline Keyboard 配置面板 |
 | `/mode [off\|join_request\|post_join]` | 查看或互斥切换验证模式（附带 Bot 权限自检） |
+| `/forcecaptcha [on\|off]` | 群级开关「强制网页人机验证」（跳过 AI 评分，全部使用 Web Captcha；仅在配置开启 `web_captcha` 时可用） |
 | `/status` | 查看当前群模式、Bot 界面语言、允许用户语言、阈值、缓存统计、待审数量与近 24h 审核统计 |
 | `/check [user_id]` | 回复某用户消息或指定 `user_id` 试运行多维度打分（显示缓存命中与耗时，不暴露底层 Provider/模型） |
 | `/cache [stats\|clear [user_id]]` | 查看缓存状态或清除指定用户/本群缓存 |
@@ -83,7 +84,7 @@ make build
 
 ## Inline Keyboard 配置菜单
 
-- **模式切换**：`关闭` / `入群申请` / `加入后验证`（互斥单选）
+- **模式切换**：`关闭` / `入群申请` / `加入后验证`（互斥单选）；启用 `web_captcha` 时同时提供群级「强制人机验证」开关按钮
 - **阈值与预设**：一键切换 `宽松 / 标准 / 严格` 预设，并支持微调 Spam、Crawling Bot、综合拒绝、灰区与语言不匹配阈值（±0.05）
 - **维度开关**：独立开关 Spamming、Crawling Bot、语言匹配、资料真实度、头像图片检测
 - **处置策略**：配置 `post_join` 拒绝动作（`kick` / `ban` / `mute`）、待定策略（`pending`：开启 Web Captcha 时显示并执行「网页人机验证」，未开启时「暂不处理」 / `reject` / `approve`）、异常策略（`pending` / `fail_open` / `fail_closed`）

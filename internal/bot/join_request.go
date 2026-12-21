@@ -50,8 +50,8 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 		return s.handleGuardBotJoinRequest(ctx, groupCfg, req)
 	}
 
-	// When AI evaluation is disabled, route directly to Web Captcha fallback.
-	if !s.isAIEnabled() {
+	// When AI evaluation is disabled (globally or via per-group ForceCaptcha), route directly to Web Captcha.
+	if !s.shouldUseAI(groupCfg) {
 		return s.handleJoinRequestDirectCaptcha(ctx, groupCfg, req)
 	}
 
@@ -299,7 +299,7 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 	chatID := req.Chat.ID
 	userID := req.From.ID
 	pendingID := makePendingID(chatID, userID, domain.ModeJoinRequest)
-	aiEnabled := s.isAIEnabled()
+	aiEnabled := s.shouldUseAI(groupCfg)
 
 	rawToken, externalRef, err := webcaptcha.GenerateToken()
 	if err != nil {

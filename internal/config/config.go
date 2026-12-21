@@ -135,6 +135,7 @@ type CacheConfig struct {
 
 type DefaultsConfig struct {
 	Mode                       string   `yaml:"mode"`
+	ForceCaptcha               *bool    `yaml:"force_captcha"`
 	EnableSpam                 *bool    `yaml:"enable_spam"`
 	EnableCrawlingBot          *bool    `yaml:"enable_crawling_bot"`
 	EnableLanguage             *bool    `json:"enable_language" yaml:"enable_language"`
@@ -489,6 +490,7 @@ func (c *Config) GroupDefaults() domain.GroupDefaults {
 	}
 	return domain.GroupDefaults{
 		Mode:                       domain.VerificationMode(c.Defaults.Mode),
+		ForceCaptcha:               boolOr(c.Defaults.ForceCaptcha, false),
 		EnableSpam:                 boolOr(c.Defaults.EnableSpam, true),
 		EnableCrawlingBot:          boolOr(c.Defaults.EnableCrawlingBot, true),
 		EnableLanguage:             boolOr(c.Defaults.EnableLanguage, true),

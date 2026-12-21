@@ -101,6 +101,7 @@ func (p ErrorPolicy) Valid() bool {
 type GroupConfig struct {
 	ChatID       int64            `json:"chat_id"`
 	Mode         VerificationMode `json:"mode"`
+	ForceCaptcha bool             `json:"force_captcha,omitempty"`
 	ProviderName string           `json:"provider_name,omitempty"`
 
 	EnableSpam         bool `json:"enable_spam"`
@@ -139,6 +140,7 @@ type GroupConfig struct {
 // GroupDefaults provides default field values for newly initialized group configs.
 type GroupDefaults struct {
 	Mode                       VerificationMode
+	ForceCaptcha               bool
 	EnableSpam                 bool
 	EnableCrawlingBot          bool
 	EnableLanguage             bool
@@ -173,6 +175,7 @@ func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
 	return GroupConfig{
 		ChatID:                     chatID,
 		Mode:                       d.Mode,
+		ForceCaptcha:               d.ForceCaptcha,
 		EnableSpam:                 d.EnableSpam,
 		EnableCrawlingBot:          d.EnableCrawlingBot,
 		EnableLanguage:             d.EnableLanguage,

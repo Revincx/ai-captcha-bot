@@ -22,6 +22,7 @@ func TestMenuCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
 		{"nav", "blang"},
 		{"mode", "jr"},
 		{"mode", "pj"},
+		{"mode", "fc"},
 		{"thresh", "p_bal"},
 		{"thresh", "lg-"},
 		{"thresh", "lg+"},

@@ -70,8 +70,8 @@ func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpda
 		s.logger.DebugContext(ctx, "new member pre-restricted during evaluation", "chat_id", chatID, "user_id", user.ID)
 	}
 
-	// When AI evaluation is disabled, route directly to Web Captcha fallback.
-	if !s.isAIEnabled() {
+	// When AI evaluation is disabled (globally or via per-group ForceCaptcha), route directly to Web Captcha.
+	if !s.shouldUseAI(groupCfg) {
 		profile := domain.UserProfile{
 			UserID:       user.ID,
 			IsBot:        user.IsBot,

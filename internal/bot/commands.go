@@ -46,7 +46,11 @@ func (s *Service) handleStartCommand(ctx *th.Context, msg telego.Message) error 
 
 func (s *Service) handleHelpCommand(ctx *th.Context, msg telego.Message) error {
 	loc := s.resolvePrivateOrChatLocale(ctx, msg.Chat.ID, msg.From)
-	s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdHelp))
+	text := i18n.T(loc, i18n.KeyCmdHelp)
+	if s.isWebCaptchaEnabled() {
+		text += i18n.T(loc, i18n.KeyCmdHelpForceCaptcha)
+	}
+	s.replyHTML(ctx, msg, text)
 	return nil
 }
 
@@ -123,6 +127,57 @@ func (s *Service) handleModeCommand(ctx *th.Context, msg telego.Message) error {
 	}
 	s.replyHTML(ctx, msg, sb.String())
 	return nil
+}
+
+func (s *Service) handleForceCaptchaCommand(ctx *th.Context, msg telego.Message) error {
+	if !s.requireGroupAdmin(ctx, msg) {
+		return nil
+	}
+	cfg, err := s.getGroupConfig(ctx, msg.Chat.ID)
+	if err != nil {
+		loc := i18n.DetectLocale(userLangCode(msg.From))
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCommonReadErr))
+		return nil
+	}
+	loc := s.resolveLocale(cfg, msg.From)
+	if !s.isWebCaptchaEnabled() {
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdForceCaptchaUnavailable))
+		return nil
+	}
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) == 0 {
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdForceCaptchaCurrent, formatBool(loc, cfg.ForceCaptcha)))
+		return nil
+	}
+
+	val, ok := parseOnOff(args[0])
+	if !ok {
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdForceCaptchaInvalid))
+		return nil
+	}
+	cfg.ForceCaptcha = val
+	if err := s.store.Groups.Save(ctx, cfg); err != nil {
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCommonSaveErr))
+		return nil
+	}
+	s.logger.InfoContext(ctx, "group force_captcha updated via command",
+		"chat_id", msg.Chat.ID,
+		"actor_id", msgActorID(msg),
+		"force_captcha", cfg.ForceCaptcha,
+	)
+	s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdForceCaptchaUpdated, formatBool(loc, cfg.ForceCaptcha)))
+	return nil
+}
+
+func parseOnOff(raw string) (bool, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "on", "true", "1", "yes", "enable", "enabled", "开启", "開啟":
+		return true, true
+	case "off", "false", "0", "no", "disable", "disabled", "关闭", "關閉":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func (s *Service) handleStatusCommand(ctx *th.Context, msg telego.Message) error {

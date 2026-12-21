@@ -519,3 +519,134 @@ func TestBotPanelAndReports_WebCaptchaAwareWording(t *testing.T) {
 		t.Fatalf("expected borderline verdict to show 需人机验证 when web captcha enabled:\n%s", evalOn)
 	}
 }
+
+func TestForceCaptcha_MenuVisibilityToggleAndRuntimeBypass(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	mockTG := newMockTelegramAPI(t)
+	tgBot := mockTG.newBot(t)
+
+	groupCfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode: domain.ModeJoinRequest,
+	})
+	_ = st.Groups.Save(ctx, groupCfg)
+
+	// 1. When web_captcha is disabled: mode menu hides Force Captcha button and ignores op="fc".
+	svcOff := &Service{
+		bot:    tgBot,
+		cfg:    &config.Config{WebCaptcha: config.WebCaptchaConfig{Enabled: false}},
+		store:  st,
+		logger: slog.Default(),
+	}
+	modeTextOff, modeKBOff := svcOff.renderMenuPage(ctx, groupCfg, "mode", false, i18n.LocaleZhHans)
+	if strings.Contains(modeTextOff, "强制人机验证") {
+		t.Fatalf("mode menu must hide force_captcha when web_captcha disabled:\n%s", modeTextOff)
+	}
+	for _, row := range modeKBOff.InlineKeyboard {
+		for _, btn := range row {
+			if strings.HasSuffix(btn.CallbackData, ":mode:fc") {
+				t.Fatalf("mode menu must not render fc button when web_captcha disabled")
+			}
+		}
+	}
+	if _, changed := svcOff.applyMenuOp(ctx, &groupCfg, "mode", "fc", i18n.LocaleZhHans, "zh-CN"); changed || groupCfg.ForceCaptcha {
+		t.Fatalf("fc callback must not toggle when web_captcha disabled")
+	}
+
+	// 2. When web_captcha is enabled: mode menu renders Force Captcha button and toggles cleanly.
+	aiOn := true
+	aiCalls := 0
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		aiCalls++
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer aiSrv.Close()
+
+	cfgOn := &config.Config{
+		Telegram: config.TelegramConfig{Token: "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi", DownloadTimeout: 2 * time.Second},
+		AI: config.AIConfig{
+			Enabled:         &aiOn,
+			DefaultProvider: "aistudio",
+			Timeout:         5 * time.Second,
+			Providers: map[string]config.ProviderConfig{
+				"aistudio": {Type: config.ProviderAIStudio, Model: "gemini-decision-2", APIKey: "k", BaseURL: aiSrv.URL},
+			},
+		},
+		WebCaptcha: config.WebCaptchaConfig{
+			Enabled:      true,
+			PublicURL:    "https://cap.example.com",
+			GuardBotMode: true,
+			ChallengeTTL: 5 * time.Minute,
+			OnTimeout:    config.WebCaptchaOnTimeoutReject,
+		},
+	}
+	registry, err := provider.NewRegistry(ctx, cfgOn.AI, aiSrv.Client(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	eval := evaluator.New(registry, nil, false, 5*time.Second, slog.Default())
+	svcOn := NewService(tgBot, cfgOn, st, nil, registry, eval, nil, slog.Default())
+	svcOn.botUsername = "force_cap_bot"
+	svcOn.SetFallbackHandler(NewWebCaptchaFallbackHandler(tgBot, st.Pending, cfgOn.WebCaptcha, svcOn.BotUsername, slog.Default()))
+
+	modeTextOn, modeKBOn := svcOn.renderMenuPage(ctx, groupCfg, "mode", false, i18n.LocaleZhHans)
+	if !strings.Contains(modeTextOn, "强制人机验证") {
+		t.Fatalf("mode menu should show force_captcha status when web_captcha enabled:\n%s", modeTextOn)
+	}
+	foundFC := false
+	for _, row := range modeKBOn.InlineKeyboard {
+		for _, btn := range row {
+			if strings.HasSuffix(btn.CallbackData, ":mode:fc") {
+				foundFC = true
+			}
+		}
+	}
+	if !foundFC {
+		t.Fatalf("mode menu missing fc toggle button when web_captcha enabled")
+	}
+
+	toast, changed := svcOn.applyMenuOp(ctx, &groupCfg, "mode", "fc", i18n.LocaleZhHans, "zh-CN")
+	if !changed || !groupCfg.ForceCaptcha || !strings.Contains(toast, "已开启强制人机验证") {
+		t.Fatalf("unexpected fc toggle on: changed=%v fc=%v toast=%q", changed, groupCfg.ForceCaptcha, toast)
+	}
+
+	// Status report includes Force Captcha state when web_captcha is enabled.
+	statusText := FormatStatusReportWithFallback(i18n.LocaleZhHans, groupCfg, 0, 0, store.AuditStats{}, nil, true)
+	if !strings.Contains(statusText, "强制人机验证: <b>开启</b>") {
+		t.Fatalf("status report missing force_captcha state:\n%s", statusText)
+	}
+
+	// 3. With AI enabled globally AND groupCfg.ForceCaptcha == true, Guard Bot skips AI completely.
+	if svcOn.shouldUseAI(groupCfg) {
+		t.Fatal("shouldUseAI must return false when ForceCaptcha is true and web_captcha is enabled")
+	}
+	_ = svcOn.handleGuardBotJoinRequest(ctx, groupCfg, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: -1001, Title: "ForceCap Group"},
+		From:       telego.User{ID: 701, FirstName: "ForcedUser"},
+		UserChatID: 7010,
+		QueryID:    "jrq_force_701",
+	})
+	if aiCalls != 0 {
+		t.Fatalf("expected 0 AI API calls when ForceCaptcha is enabled, got %d", aiCalls)
+	}
+	p, ok, err := st.Pending.GetActive(ctx, -1001, 701)
+	if err != nil || !ok || p.Status != store.PendingStatusActive || p.Reason != string(FallbackReasonDirectCaptcha) {
+		t.Fatalf("expected active direct_captcha pending record, got ok=%v p=%+v err=%v", ok, p, err)
+	}
+
+	// 4. Parse helper check for /forcecaptcha command arguments.
+	if v, ok := parseOnOff("on"); !ok || !v {
+		t.Fatalf("parseOnOff(on) = (%v, %v)", v, ok)
+	}
+	if v, ok := parseOnOff("关闭"); !ok || v {
+		t.Fatalf("parseOnOff(关闭) = (%v, %v)", v, ok)
+	}
+	if _, ok := parseOnOff("maybe"); ok {
+		t.Fatal("parseOnOff(maybe) should fail")
+	}
+}

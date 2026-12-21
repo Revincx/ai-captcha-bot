@@ -257,6 +257,9 @@ func FormatStatusReportWithFallback(loc i18n.Locale, cfg domain.GroupConfig, cac
 	sb.WriteString(i18n.T(loc, i18n.KeyReportStatusTitle))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusChatID), cfg.ChatID)
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusMode), formatModeShort(loc, cfg.Mode))
+	if webCaptcha {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusForceCaptcha), formatBool(loc, cfg.ForceCaptcha))
+	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusBotLn), formatBotLangSetting(loc, cfg.BotLanguage, loc))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusUsrLn), formatLangs(loc, cfg.AllowedLanguages))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusCache), formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec), cacheCount)

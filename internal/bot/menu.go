@@ -144,6 +144,15 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 		case "pj":
 			cfg.Mode = domain.ModePostJoin
 			return i18n.T(loc, i18n.KeyToastModePJ), true
+		case "fc":
+			if !s.isWebCaptchaEnabled() {
+				return i18n.T(loc, i18n.KeyCmdForceCaptchaUnavailable), false
+			}
+			cfg.ForceCaptcha = !cfg.ForceCaptcha
+			if cfg.ForceCaptcha {
+				return i18n.T(loc, i18n.KeyToastForceCaptchaOn), true
+			}
+			return i18n.T(loc, i18n.KeyToastForceCaptchaOff), true
 		}
 	case "thresh":
 		switch op {
@@ -298,19 +307,27 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		warnings := s.checkBotPermissions(ctx, id, cfg.Mode, loc)
 		var sb strings.Builder
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeText), formatModeShort(loc, cfg.Mode))
+		if s.isWebCaptchaEnabled() {
+			fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeForceCaptchaLn), formatBool(loc, cfg.ForceCaptcha))
+		}
 		if len(warnings) > 0 {
 			fmt.Fprintf(&sb, "\n<b>%s</b>\n", i18n.T(loc, i18n.KeyPermHeader))
 			for _, w := range warnings {
 				fmt.Fprintf(&sb, "- %s\n", html.EscapeString(w))
 			}
 		}
-		kb := tu.InlineKeyboard(
+		rows := [][]telego.InlineKeyboardButton{
 			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeOff, i18n.T(loc, i18n.KeyMenuModeBtnOff))).WithCallbackData(encodeMenuCB(id, "mode", "off"))),
 			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeJoinRequest, i18n.T(loc, i18n.KeyMenuModeBtnJR))).WithCallbackData(encodeMenuCB(id, "mode", "jr"))),
 			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModePostJoin, i18n.T(loc, i18n.KeyMenuModeBtnPJ))).WithCallbackData(encodeMenuCB(id, "mode", "pj"))),
-			backRow,
-		)
-		return sb.String(), kb
+		}
+		if s.isWebCaptchaEnabled() {
+			rows = append(rows, tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(toggle(cfg.ForceCaptcha, i18n.T(loc, i18n.KeyMenuModeBtnForceCaptcha))).WithCallbackData(encodeMenuCB(id, "mode", "fc")),
+			))
+		}
+		rows = append(rows, backRow)
+		return sb.String(), &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 
 	case "thresh":
 		text := i18n.T(loc, i18n.KeyMenuThreshText,
@@ -487,6 +504,9 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			formatBorderlineAction(loc, cfg.BorderlineAction, webCap),
 			formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
 		)
+		if webCap {
+			text += i18n.T(loc, i18n.KeyMenuHomeForceCaptchaLine, formatBool(loc, cfg.ForceCaptcha))
+		}
 		lastRow := []telego.InlineKeyboardButton{
 			tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotLang)).WithCallbackData(encodeMenuCB(id, "nav", "blang")),
 		}

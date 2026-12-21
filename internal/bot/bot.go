@@ -130,6 +130,19 @@ func (s *Service) isWebCaptchaEnabled() bool {
 	return s.cfg != nil && s.cfg.WebCaptcha.Enabled
 }
 
+// shouldUseAI reports whether a group's incoming join should be evaluated by AI.
+// Returns false when AI is disabled globally or when the group enables ForceCaptcha
+// while Web Captcha is configured on the server.
+func (s *Service) shouldUseAI(groupCfg domain.GroupConfig) bool {
+	if !s.isAIEnabled() {
+		return false
+	}
+	if s.isWebCaptchaEnabled() && groupCfg.ForceCaptcha {
+		return false
+	}
+	return true
+}
+
 // GetGroupTitle returns a cached best-effort title for chatID.
 func (s *Service) GetGroupTitle(ctx context.Context, chatID int64) string {
 	if s.bot == nil {
@@ -261,6 +274,7 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleMessage(s.handleHelpCommand, th.CommandEqual("help"))
 	bh.HandleMessage(s.handleSettingsCommand, th.Or(th.CommandEqual("settings"), th.CommandEqual("config")))
 	bh.HandleMessage(s.handleModeCommand, th.CommandEqual("mode"))
+	bh.HandleMessage(s.handleForceCaptchaCommand, th.CommandEqual("forcecaptcha"))
 	bh.HandleMessage(s.handleStatusCommand, th.CommandEqual("status"))
 	bh.HandleMessage(s.handleCheckCommand, th.CommandEqual("check"))
 	bh.HandleMessage(s.handleCacheCommand, th.CommandEqual("cache"))
@@ -274,13 +288,18 @@ func (s *Service) registerCommands(ctx context.Context) {
 	enCmds := []telego.BotCommand{
 		{Command: "settings", Description: "Open interactive settings panel"},
 		{Command: "mode", Description: "Switch mode (off/join_request/post_join)"},
-		{Command: "status", Description: "View group settings and stats"},
-		{Command: "check", Description: "Dry-run user risk evaluation"},
-		{Command: "cache", Description: "View or clear evaluation cache"},
-		{Command: "setlang", Description: "Set bot display language (auto/zh-hans/zh-hant/en)"},
-		{Command: "setrules", Description: "Set custom group rules (highest priority)"},
-		{Command: "help", Description: "Show help and permissions"},
 	}
+	if s.isWebCaptchaEnabled() {
+		enCmds = append(enCmds, telego.BotCommand{Command: "forcecaptcha", Description: "Force Web Captcha for all joins (on/off)"})
+	}
+	enCmds = append(enCmds,
+		telego.BotCommand{Command: "status", Description: "View group settings and stats"},
+		telego.BotCommand{Command: "check", Description: "Dry-run user risk evaluation"},
+		telego.BotCommand{Command: "cache", Description: "View or clear evaluation cache"},
+		telego.BotCommand{Command: "setlang", Description: "Set bot display language (auto/zh-hans/zh-hant/en)"},
+		telego.BotCommand{Command: "setrules", Description: "Set custom group rules (highest priority)"},
+		telego.BotCommand{Command: "help", Description: "Show help and permissions"},
+	)
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: enCmds}); err != nil {
 		s.logger.Warn("setMyCommands (default/en) failed", "err", err)
 	} else {
@@ -290,13 +309,18 @@ func (s *Service) registerCommands(ctx context.Context) {
 	zhCmds := []telego.BotCommand{
 		{Command: "settings", Description: "打开设置面板"},
 		{Command: "mode", Description: "切换验证方式"},
-		{Command: "status", Description: "查看本群状态和统计"},
-		{Command: "check", Description: "测试某个用户的风险评分"},
-		{Command: "cache", Description: "查看或清空缓存"},
-		{Command: "setlang", Description: "设置界面语言"},
-		{Command: "setrules", Description: "设置本群自定义审核规则"},
-		{Command: "help", Description: "查看使用说明"},
 	}
+	if s.isWebCaptchaEnabled() {
+		zhCmds = append(zhCmds, telego.BotCommand{Command: "forcecaptcha", Description: "开关强制网页人机验证"})
+	}
+	zhCmds = append(zhCmds,
+		telego.BotCommand{Command: "status", Description: "查看本群状态和统计"},
+		telego.BotCommand{Command: "check", Description: "测试某个用户的风险评分"},
+		telego.BotCommand{Command: "cache", Description: "查看或清空缓存"},
+		telego.BotCommand{Command: "setlang", Description: "设置界面语言"},
+		telego.BotCommand{Command: "setrules", Description: "设置本群自定义审核规则"},
+		telego.BotCommand{Command: "help", Description: "查看使用说明"},
+	)
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{
 		Commands:     zhCmds,
 		LanguageCode: "zh",
