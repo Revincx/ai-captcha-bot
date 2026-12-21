@@ -851,3 +851,161 @@ func TestServer_ClosedStatusAndClassifiedResolveErrors(t *testing.T) {
 		t.Fatal("verify.html missing classified resolve error handlers")
 	}
 }
+
+func TestExternalAuthHandoff_SessionAndVerifyFlow(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	botToken := "987654:test_bot_token"
+
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(TurnstileResult{
+			Success:  true,
+			Hostname: "cap.example.com",
+			Action:   ExpectedAction,
+		})
+	}))
+	defer cfSrv.Close()
+
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	res := &fakeResolver{pendingRepo: st.Pending, groupTitle: "Desktop Group", groupLang: "zh-hans"}
+	cfg := config.WebCaptchaConfig{
+		Enabled:        true,
+		ListenAddr:     "127.0.0.1:0",
+		PublicURL:      "https://cap.example.com",
+		ChallengeTTL:   5 * time.Minute,
+		InitDataMaxAge: 5 * time.Minute,
+		OnTimeout:      config.WebCaptchaOnTimeoutReject,
+		MaxAttempts:    3,
+		Turnstile: config.TurnstileConfig{
+			SiteKey:          "site_test",
+			SecretKey:        "secret_test",
+			VerifyURL:        cfSrv.URL,
+			Timeout:          5 * time.Second,
+			ExpectedHostname: "cap.example.com",
+		},
+	}
+	srv, err := NewServer(cfg, botToken, st.Pending, res, slog.Default())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.nowFn = func() time.Time { return now }
+	srv.limiter = newIPRateLimiter(1000, time.Minute)
+
+	rawTok, ref, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	_ = st.Pending.Upsert(context.Background(), store.PendingVerification{
+		ID:          "-1001:555:join_request",
+		ChatID:      -1001,
+		UserID:      555,
+		QueryID:     "jrq_555",
+		Mode:        domain.ModeJoinRequest,
+		Reason:      "borderline",
+		Status:      store.PendingStatusActive,
+		ExternalRef: ref,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	})
+
+	userInit := signInitData(botToken, map[string]string{
+		"auth_date":                  strconv.FormatInt(now.Unix(), 10),
+		"user":                       makeUserJSON(555, false, "zh-CN"),
+		"chat_join_request_query_id": "jrq_555",
+	})
+
+	// 1. Telegram /api/session returns external_token on challenge state.
+	code, body, _ := postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: rawTok, InitData: userInit})
+	if code != http.StatusOK || body["state"] != "challenge" {
+		t.Fatalf("expected 200 challenge, got code=%d body=%v", code, body)
+	}
+	extTok, ok := body["external_token"].(string)
+	if !ok || extTok == "" {
+		t.Fatalf("expected non-empty external_token, got %v", body["external_token"])
+	}
+
+	// 2. External browser /api/session with external_auth (no init_data) succeeds and does NOT re-issue external_token.
+	code, body, _ = postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: rawTok, ExternalAuth: extTok})
+	if code != http.StatusOK || body["state"] != "challenge" || body["site_key"] != "site_test" {
+		t.Fatalf("expected external session 200 challenge, got code=%d body=%v", code, body)
+	}
+	if _, hasExt := body["external_token"]; hasExt {
+		t.Fatalf("external session must not re-issue external_token, got %v", body["external_token"])
+	}
+
+	// 3. Security negative cases.
+	// 3a. Neither init_data nor external_auth -> 401.
+	code, _, _ = postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: rawTok})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 with no auth, got %d", code)
+	}
+	// 3b. Tampered signature -> 401.
+	code, _, _ = postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: rawTok, ExternalAuth: extTok + "x"})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for tampered external_auth, got %d", code)
+	}
+	// 3c. Expired external_auth -> 401.
+	expiredExt, err := IssueExternalAuth(botToken, ExternalAuthPayload{
+		Ref: ref, UserID: 555, QueryID: "jrq_555", LanguageCode: "zh-CN", ExpiresAt: now.Add(-time.Second).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("IssueExternalAuth expired: %v", err)
+	}
+	code, _, _ = postAPI(t, srv.Handler(), "/api/verify", verifyRequest{Token: rawTok, ExternalAuth: expiredExt, CFTurnstileResponse: "ok"})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for expired external_auth, got %d", code)
+	}
+	// 3d. Paired with a different token -> 403 token_mismatch.
+	otherTok, _, _ := GenerateToken()
+	code, body, _ = postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: otherTok, ExternalAuth: extTok})
+	if code != http.StatusForbidden || body["code"] != "token_mismatch" {
+		t.Fatalf("expected 403 token_mismatch, got code=%d body=%v", code, body)
+	}
+	// 3e. Wrong user ID -> 403 user_mismatch.
+	wrongUserExt, _ := IssueExternalAuth(botToken, ExternalAuthPayload{
+		Ref: ref, UserID: 999, QueryID: "jrq_555", ExpiresAt: now.Add(5 * time.Minute).Unix(),
+	})
+	code, body, _ = postAPI(t, srv.Handler(), "/api/verify", verifyRequest{Token: rawTok, ExternalAuth: wrongUserExt, CFTurnstileResponse: "ok"})
+	if code != http.StatusForbidden || body["code"] != "user_mismatch" {
+		t.Fatalf("expected 403 user_mismatch for wrong uid, got code=%d body=%v", code, body)
+	}
+	// 3f. Wrong query_id -> 403 user_mismatch.
+	wrongQueryExt, _ := IssueExternalAuth(botToken, ExternalAuthPayload{
+		Ref: ref, UserID: 555, QueryID: "jrq_wrong", ExpiresAt: now.Add(5 * time.Minute).Unix(),
+	})
+	code, body, _ = postAPI(t, srv.Handler(), "/api/verify", verifyRequest{Token: rawTok, ExternalAuth: wrongQueryExt, CFTurnstileResponse: "ok"})
+	if code != http.StatusForbidden || body["code"] != "user_mismatch" {
+		t.Fatalf("expected 403 user_mismatch for wrong query_id, got code=%d body=%v", code, body)
+	}
+
+	// 4. External browser /api/verify succeeds and resolves pending once.
+	code, body, _ = postAPI(t, srv.Handler(), "/api/verify", verifyRequest{
+		Token: rawTok, ExternalAuth: extTok, CFTurnstileResponse: "ok",
+	})
+	if code != http.StatusOK || body["ok"] != true || body["state"] != "approved" {
+		t.Fatalf("expected external verify 200 approved, got code=%d body=%v", code, body)
+	}
+	if res.resolvedCalls != 1 {
+		t.Fatalf("expected 1 resolve call, got %d", res.resolvedCalls)
+	}
+
+	// 5. Non-challenge state (approved) must not include external_token.
+	code, body, _ = postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: rawTok, InitData: userInit})
+	if code != http.StatusOK || body["state"] != "approved" {
+		t.Fatalf("expected approved state, got code=%d body=%v", code, body)
+	}
+	if _, hasExt := body["external_token"]; hasExt {
+		t.Fatalf("approved session must not include external_token, got %v", body["external_token"])
+	}
+
+	// 6. Sanity check verify.html contains desktop openLink fallback hooks.
+	page := string(verifyPageHTML)
+	for _, needle := range []string{"tg.openLink", `"tdesktop"`, "STUCK_HINT_DELAY_MS", "external_auth", "externalOpenBtn"} {
+		if !strings.Contains(page, needle) {
+			t.Fatalf("verify.html missing expected external-browser hook %q", needle)
+		}
+	}
+}

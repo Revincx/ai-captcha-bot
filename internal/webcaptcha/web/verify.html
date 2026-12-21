@@ -123,6 +123,30 @@
       background: rgba(37, 99, 235, 0.08);
       color: var(--btn);
     }
+    .ext-hint {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--hint);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .ext-link {
+      display: inline;
+      padding: 0;
+      margin: 0;
+      border: none;
+      background: transparent;
+      color: var(--btn);
+      font-size: inherit;
+      font-weight: 600;
+      line-height: inherit;
+      text-decoration: underline;
+      cursor: pointer;
+    }
+    .ext-link:active { opacity: 0.75; }
     button.btn {
       margin-top: 18px;
       width: 100%;
@@ -155,6 +179,10 @@
       <p id="desc" class="desc">请稍候，正在确认你的入群状态。</p>
       <div id="turnstileBox" class="turnstile-box hidden"></div>
       <div id="notice" class="notice hidden"></div>
+      <div id="externalHint" class="ext-hint hidden">
+        <span id="externalHintText"></span>
+        <button id="externalOpenBtn" class="ext-link" type="button"></button>
+      </div>
       <div id="meta" class="meta hidden"></div>
       <button id="retryBtn" class="btn hidden" type="button">重新验证</button>
       <button id="closeBtn" class="btn secondary hidden" type="button">关闭页面</button>
@@ -176,6 +204,7 @@
           evalDesc: "系统正在快速核对你的资料，通常只需要几秒钟，请不要关闭页面。",
           approvedTitle: "已通过审核",
           approvedDesc: "你的入群验证已经通过，欢迎加入群组！",
+          approvedDescExternal: "你的入群验证已经通过，现在可以关闭此页面并返回 Telegram！",
           alreadyApprovedTitle: "已通过审核",
           alreadyApprovedDesc: "你的申请已由管理员提前通过，无需重复验证。",
           rejectedTitle: "入群申请未通过",
@@ -208,6 +237,9 @@
           resolveFail: "验证已提交，但暂时无法完成放行，请稍后重试。",
           networkErr: "网络连接不稳定，请稍后重试。",
           widgetLoadErr: "验证组件加载失败，请检查网络后点击重试。",
+          externalHintText: "如果验证长时间卡住或无法通过，",
+          externalOpenBtn: "点击此处使用外部浏览器进行验证",
+          externalOpenedMsg: "已在外部浏览器中打开验证页面，完成验证后此页面会自动更新。",
           remaining: "剩余时间：{s}",
           attemptsLeft: "剩余尝试次数：{n}",
           retryBtn: "重新验证",
@@ -225,6 +257,7 @@
           evalDesc: "系統正在快速核對你的資料，通常只需要幾秒鐘，請不要關閉頁面。",
           approvedTitle: "已通過審核",
           approvedDesc: "你的入群驗證已經通過，歡迎加入群組！",
+          approvedDescExternal: "你的入群驗證已經通過，現在可以關閉此頁面並返回 Telegram！",
           alreadyApprovedTitle: "已通過審核",
           alreadyApprovedDesc: "你的申請已由管理員提前通過，無需重複驗證。",
           rejectedTitle: "入群申請未通過",
@@ -257,6 +290,9 @@
           resolveFail: "驗證已提交，但暫時無法完成放行，請稍後重試。",
           networkErr: "網路連線不穩定，請稍後重試。",
           widgetLoadErr: "驗證元件載入失敗，請檢查網路後點擊重試。",
+          externalHintText: "如果驗證長時間卡住或無法通過，",
+          externalOpenBtn: "點擊此處使用外部瀏覽器進行驗證",
+          externalOpenedMsg: "已在外部瀏覽器中開啟驗證頁面，完成驗證後此頁面會自動更新。",
           remaining: "剩餘時間：{s}",
           attemptsLeft: "剩餘嘗試次數：{n}",
           retryBtn: "重新驗證",
@@ -274,6 +310,7 @@
           evalDesc: "Our automated check is running and usually finishes in a few seconds. Please keep this page open.",
           approvedTitle: "Approved",
           approvedDesc: "Your verification is complete. Welcome to the group!",
+          approvedDescExternal: "Your verification is complete. You can close this page and return to Telegram!",
           alreadyApprovedTitle: "Already approved",
           alreadyApprovedDesc: "Your request was already approved by an administrator. No further verification is needed.",
           rejectedTitle: "Request declined",
@@ -306,6 +343,9 @@
           resolveFail: "Check passed, but completing approval failed. Please retry.",
           networkErr: "Network error. Please try again.",
           widgetLoadErr: "Failed to load verification widget. Please check your connection and retry.",
+          externalHintText: "If verification is stuck or failing on Desktop,",
+          externalOpenBtn: "click here to verify in an external browser",
+          externalOpenedMsg: "Opened in your external browser. This page will update automatically once verified.",
           remaining: "Time left: {s}",
           attemptsLeft: "Attempts left: {n}",
           retryBtn: "Try again",
@@ -318,6 +358,7 @@
           pageTitle: "频道验证",
           evalTitle: "正在审核你加入频道的申请",
           approvedDesc: "你的验证已经通过，欢迎加入频道！",
+          approvedDescExternal: "你的验证已经通过，现在可以关闭此页面并返回 Telegram！",
           rejectedTitle: "加入频道申请未通过",
           rejectedDesc: "很抱歉，你加入频道的申请没有通过审核。",
           alreadyHandledDesc: "你加入频道的申请可能已被管理员提前处理、取消或已失效，无需继续验证。如果仍未加入，请重新申请或联系管理员。",
@@ -330,6 +371,7 @@
           pageTitle: "頻道驗證",
           evalTitle: "正在審核你加入頻道的申請",
           approvedDesc: "你的驗證已經通過，歡迎加入頻道！",
+          approvedDescExternal: "你的驗證已經通過，現在可以關閉此頁面並返回 Telegram！",
           rejectedTitle: "加入頻道申請未通過",
           rejectedDesc: "很抱歉，你加入頻道的申請沒有通過審核。",
           alreadyHandledDesc: "你加入頻道的申請可能已被管理員提前處理、取消或已失效，無需繼續驗證。如果仍未加入，請重新申請或聯絡管理員。",
@@ -342,6 +384,7 @@
           pageTitle: "Channel Verification",
           evalTitle: "Reviewing your channel request",
           approvedDesc: "Your verification is complete. Welcome to the channel!",
+          approvedDescExternal: "Your verification is complete. You can close this page and return to Telegram!",
           rejectedTitle: "Request declined",
           rejectedDesc: "Sorry, your request to join the channel was not approved.",
           alreadyHandledDesc: "Your request to join the channel may have already been handled by an administrator, withdrawn, or expired. If you have not joined yet, please request again or contact an admin.",
@@ -362,6 +405,33 @@
       }
 
       const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+      const inTelegram = Boolean(tg && tg.initData);
+
+      function extractExternalAuth() {
+        const hashParams = new URLSearchParams((window.location.hash || "").replace(/^#/, ""));
+        const fromHash = (hashParams.get("ext") || "").trim();
+        const searchParams = new URLSearchParams(window.location.search);
+        const fromSearch = (searchParams.get("ext") || "").trim();
+        const val = fromHash || fromSearch;
+        if (val) {
+          try {
+            if (fromHash) {
+              hashParams.delete("ext");
+              const nextHash = hashParams.toString();
+              searchParams.delete("ext");
+              const nextSearch = searchParams.toString();
+              window.history.replaceState(null, "", window.location.pathname + (nextSearch ? "?" + nextSearch : "") + (nextHash ? "#" + nextHash : ""));
+            } else if (fromSearch) {
+              searchParams.delete("ext");
+              const nextSearch = searchParams.toString();
+              window.history.replaceState(null, "", window.location.pathname + (nextSearch ? "?" + nextSearch : "") + (window.location.hash || ""));
+            }
+          } catch (_) {}
+        }
+        return val;
+      }
+
+      const externalAuth = extractExternalAuth();
       let lang = detectLang((tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.language_code) || navigator.language);
       let t = I18N[lang];
 
@@ -371,6 +441,9 @@
       const elDesc = document.getElementById("desc");
       const elTurnstile = document.getElementById("turnstileBox");
       const elNotice = document.getElementById("notice");
+      const elExternalHint = document.getElementById("externalHint");
+      const elExternalHintText = document.getElementById("externalHintText");
+      const elExternalOpenBtn = document.getElementById("externalOpenBtn");
       const elMeta = document.getElementById("meta");
       const elRetry = document.getElementById("retryBtn");
       const elClose = document.getElementById("closeBtn");
@@ -378,11 +451,21 @@
       let widgetId = null;
       let countdownTimer = null;
       let pollTimer = null;
+      let stuckTimer = null;
+      let externalPollTimer = null;
       let pollCount = 0;
       const MAX_POLLS = 40;
+      const STUCK_HINT_DELAY_MS = 8000;
       let currentSession = null;
+      let externalToken = "";
       let isChannel = false;
       let submitting = false;
+
+      function isDesktopPlatform() {
+        if (!inTelegram || !tg) return false;
+        const p = String(tg.platform || "").toLowerCase();
+        return p === "tdesktop" || p === "macos" || p === "unigram";
+      }
 
       function applyLocaleText() {
         const base = I18N[lang] || I18N["en"];
@@ -390,6 +473,8 @@
         document.title = t.pageTitle;
         elRetry.textContent = t.retryBtn;
         elClose.textContent = t.closeBtn;
+        elExternalHintText.textContent = t.externalHintText;
+        elExternalOpenBtn.textContent = t.externalOpenBtn;
       }
 
       function setLocale(code) {
@@ -432,13 +517,95 @@
         elNotice.className = isInfo ? "notice info" : "notice";
       }
 
+      function clearExternalTimers() {
+        if (stuckTimer) { clearTimeout(stuckTimer); stuckTimer = null; }
+        if (externalPollTimer) { clearTimeout(externalPollTimer); externalPollTimer = null; }
+      }
+
+      function hideExternalHint() {
+        elExternalHint.classList.add("hidden");
+      }
+
+      function maybeShowExternalHint() {
+        if (isDesktopPlatform() && externalToken && currentSession && !elTurnstile.classList.contains("hidden")) {
+          elExternalHint.classList.remove("hidden");
+        }
+      }
+
+      function startStuckTimer() {
+        if (stuckTimer) { clearTimeout(stuckTimer); stuckTimer = null; }
+        if (isDesktopPlatform() && externalToken) {
+          stuckTimer = setTimeout(maybeShowExternalHint, STUCK_HINT_DELAY_MS);
+        }
+      }
+
+      function buildAuthFields() {
+        return {
+          token: extractToken(),
+          init_data: inTelegram ? tg.initData : "",
+          external_auth: inTelegram ? "" : externalAuth
+        };
+      }
+
+      function buildExternalVerifyURL() {
+        return window.location.origin + window.location.pathname +
+          "?token=" + encodeURIComponent(extractToken()) +
+          "#ext=" + encodeURIComponent(externalToken);
+      }
+
+      function pollExternalCompletion() {
+        if (externalPollTimer) { clearTimeout(externalPollTimer); externalPollTimer = null; }
+        if (!inTelegram || !externalToken) return;
+        externalPollTimer = setTimeout(async () => {
+          externalPollTimer = null;
+          if (!currentSession || elTurnstile.classList.contains("hidden")) return;
+          if (!submitting) {
+            try {
+              const { status, data } = await postJSON("/api/session", buildAuthFields());
+              if (status === 200 && data) {
+                switch (data.state) {
+                  case "approved":
+                    showTerminal("ok", t.approvedTitle, t.approvedDesc, false);
+                    setTimeout(() => { try { tg.close(); } catch (_) {} }, 1800);
+                    return;
+                  case "rejected":
+                    showTerminal("err", t.rejectedTitle, t.rejectedDesc, false);
+                    return;
+                  case "handled":
+                    showTerminal("warn", t.alreadyHandledTitle, t.alreadyHandledDesc, false);
+                    return;
+                  case "expired":
+                    showTerminal("warn", t.expiredTitle, t.expiredDesc, false);
+                    return;
+                }
+              }
+            } catch (_) {}
+          }
+          pollExternalCompletion();
+        }, 3000);
+      }
+
+      function openInExternalBrowser() {
+        if (!externalToken) return;
+        const url = buildExternalVerifyURL();
+        if (tg && typeof tg.openLink === "function") {
+          try { tg.openLink(url); } catch (_) { window.open(url, "_blank", "noopener,noreferrer"); }
+        } else {
+          window.open(url, "_blank", "noopener,noreferrer");
+        }
+        setNotice(t.externalOpenedMsg, true);
+        pollExternalCompletion();
+      }
+
       function stopTimers() {
         if (countdownTimer) { clearInterval(countdownTimer); countdownTimer = null; }
         if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+        clearExternalTimers();
       }
 
       function showTerminal(iconKind, title, desc, showRetry) {
         stopTimers();
+        hideExternalHint();
         elTurnstile.classList.add("hidden");
         elMeta.classList.add("hidden");
         setNotice("");
@@ -446,7 +613,7 @@
         elTitle.textContent = title;
         elDesc.textContent = desc;
         elRetry.classList.toggle("hidden", !showRetry);
-        elClose.classList.toggle("hidden", !tg);
+        elClose.classList.toggle("hidden", !inTelegram);
       }
 
       function formatRemaining(sec) {
@@ -506,6 +673,7 @@
 
       function renderTurnstile(session) {
         elTurnstile.classList.remove("hidden");
+        startStuckTimer();
         const render = () => {
           if (!window.turnstile || typeof window.turnstile.render !== "function") {
             return false;
@@ -526,10 +694,17 @@
             "expired-callback": function () {
               setNotice(t.turnstileExpired, false);
               elRetry.classList.remove("hidden");
+              maybeShowExternalHint();
             },
             "error-callback": function () {
               setNotice(t.turnstileFail, false);
               elRetry.classList.remove("hidden");
+              maybeShowExternalHint();
+            },
+            "timeout-callback": function () {
+              setNotice(t.turnstileExpired, false);
+              elRetry.classList.remove("hidden");
+              maybeShowExternalHint();
             }
           });
           return true;
@@ -545,6 +720,7 @@
             clearInterval(wait);
             setNotice(t.widgetLoadErr, false);
             elRetry.classList.remove("hidden");
+            maybeShowExternalHint();
           }
         }, 250);
       }
@@ -556,18 +732,18 @@
         elRetry.classList.add("hidden");
 
         try {
-          const { status, data } = await postJSON("/api/verify", {
-            token: extractToken(),
-            init_data: tg.initData,
+          const { status, data } = await postJSON("/api/verify", Object.assign(buildAuthFields(), {
             cf_turnstile_response: cfToken
-          });
+          }));
           if (status === 200 && data.ok) {
             if (data.code === "already_approved") {
               showTerminal("ok", t.alreadyApprovedTitle, t.alreadyApprovedDesc, false);
             } else {
-              showTerminal("ok", t.approvedTitle, t.approvedDesc, false);
+              showTerminal("ok", t.approvedTitle, inTelegram ? t.approvedDesc : t.approvedDescExternal, false);
             }
-            setTimeout(() => { try { tg.close(); } catch (_) {} }, 1800);
+            if (inTelegram) {
+              setTimeout(() => { try { tg.close(); } catch (_) {} }, 1800);
+            }
             return;
           }
           if (data.state === "approved") {
@@ -620,6 +796,7 @@
           }
           setNotice(t.turnstileFail, false);
           elRetry.classList.remove("hidden");
+          maybeShowExternalHint();
           resetWidget();
         } catch (_) {
           showTerminal("warn", t.resolveTransientTitle, t.networkErr, true);
@@ -630,7 +807,7 @@
 
       async function loadSession() {
         stopTimers();
-        if (!tg || !tg.initData) {
+        if (!inTelegram && !externalAuth) {
           showTerminal("warn", t.notTgTitle, t.notTgDesc, false);
           return;
         }
@@ -641,10 +818,7 @@
         }
 
         try {
-          const { status, data } = await postJSON("/api/session", {
-            token: token,
-            init_data: tg.initData
-          });
+          const { status, data } = await postJSON("/api/session", buildAuthFields());
           if (data.chat_type === "channel") {
             isChannel = true;
             applyLocaleText();
@@ -671,7 +845,7 @@
 
           switch (data.state) {
             case "approved":
-              showTerminal("ok", t.approvedTitle, t.approvedDesc, false);
+              showTerminal("ok", t.approvedTitle, inTelegram ? t.approvedDesc : t.approvedDescExternal, false);
               return;
             case "rejected":
               showTerminal("err", t.rejectedTitle, t.rejectedDesc, false);
@@ -700,6 +874,8 @@
               return;
             case "challenge":
               currentSession = data;
+              externalToken = data.external_token || "";
+              hideExternalHint();
               if (typeof data.attempts_left === "number" && data.attempts_left <= 0) {
                 showTerminal("err", t.tooManyTitle, t.tooManyDesc, false);
                 return;
@@ -709,7 +885,7 @@
               elDesc.textContent = t.challengeDesc;
               setNotice("");
               elRetry.classList.add("hidden");
-              elClose.classList.remove("hidden");
+              elClose.classList.toggle("hidden", !inTelegram);
               if (updateMeta(data.expires_at, data.attempts_left)) {
                 renderTurnstile(data);
                 countdownTimer = setInterval(() => {
@@ -729,12 +905,15 @@
         if (!elTurnstile.classList.contains("hidden") && currentSession && widgetId !== null && window.turnstile) {
           setNotice("");
           elRetry.classList.add("hidden");
+          startStuckTimer();
           resetWidget();
         } else {
           pollCount = 0;
           loadSession();
         }
       });
+
+      elExternalOpenBtn.addEventListener("click", openInExternalBrowser);
 
       elClose.addEventListener("click", function () {
         if (tg) {

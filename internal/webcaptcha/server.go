@@ -197,28 +197,31 @@ func (s *Server) handleVerifyPage(w http.ResponseWriter, _ *http.Request) {
 }
 
 type sessionRequest struct {
-	Token    string `json:"token"`
-	InitData string `json:"init_data"`
+	Token        string `json:"token"`
+	InitData     string `json:"init_data"`
+	ExternalAuth string `json:"external_auth,omitempty"`
 }
 
 type sessionResponse struct {
-	State        string `json:"state"`
-	SiteKey      string `json:"site_key,omitempty"`
-	Action       string `json:"action,omitempty"`
-	GroupTitle   string `json:"group_title,omitempty"`
-	ChatType     string `json:"chat_type,omitempty"`
-	Mode         string `json:"mode,omitempty"`
-	Locale       string `json:"locale,omitempty"`
-	ExpiresAt    int64  `json:"expires_at,omitempty"`
-	RemainingSec int64  `json:"remaining_sec,omitempty"`
-	AttemptsLeft *int   `json:"attempts_left,omitempty"`
-	PollAfterMs  int    `json:"poll_after_ms,omitempty"`
-	Code         string `json:"code,omitempty"`
+	State         string `json:"state"`
+	SiteKey       string `json:"site_key,omitempty"`
+	Action        string `json:"action,omitempty"`
+	ExternalToken string `json:"external_token,omitempty"`
+	GroupTitle    string `json:"group_title,omitempty"`
+	ChatType      string `json:"chat_type,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+	Locale        string `json:"locale,omitempty"`
+	ExpiresAt     int64  `json:"expires_at,omitempty"`
+	RemainingSec  int64  `json:"remaining_sec,omitempty"`
+	AttemptsLeft  *int   `json:"attempts_left,omitempty"`
+	PollAfterMs   int    `json:"poll_after_ms,omitempty"`
+	Code          string `json:"code,omitempty"`
 }
 
 type verifyRequest struct {
 	Token               string `json:"token"`
 	InitData            string `json:"init_data"`
+	ExternalAuth        string `json:"external_auth,omitempty"`
 	CFTurnstileResponse string `json:"cf_turnstile_response"`
 }
 
@@ -247,16 +250,13 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	initData, err := ValidateInitData(req.InitData, s.botToken, now, s.cfg.InitDataMaxAge)
-	if err != nil {
-		s.logger.WarnContext(r.Context(), "web captcha initData rejected", "endpoint", "session", "ip", ip, "err", err)
-		writeJSON(w, http.StatusUnauthorized, sessionResponse{Code: "invalid_init_data"})
-		return
-	}
-
-	ref, statusCode, errCode := s.resolveTokenRef(req.Token, initData)
+	initData, ref, isExternal, statusCode, errCode, authErr := s.authenticateRequest(req.Token, req.InitData, req.ExternalAuth, now)
 	if statusCode != 0 {
-		s.logger.WarnContext(r.Context(), "web captcha token check failed", "endpoint", "session", "user_id", initData.User.ID, "code", errCode)
+		if errCode == "invalid_init_data" {
+			s.logger.WarnContext(r.Context(), "web captcha auth rejected", "endpoint", "session", "ip", ip, "err", authErr)
+		} else {
+			s.logger.WarnContext(r.Context(), "web captcha token check failed", "endpoint", "session", "code", errCode)
+		}
 		writeJSON(w, statusCode, sessionResponse{Code: errCode})
 		return
 	}
@@ -328,6 +328,31 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		resp.SiteKey = s.cfg.Turnstile.SiteKey
 		resp.Action = ExpectedAction
 		resp.AttemptsLeft = &left
+		if !isExternal {
+			extExp := pending.ExpiresAt.Unix()
+			if pending.ExpiresAt.IsZero() {
+				ttl := s.cfg.ChallengeTTL
+				if s.cfg.InitDataMaxAge > ttl {
+					ttl = s.cfg.InitDataMaxAge
+				}
+				if ttl < 5*time.Minute {
+					ttl = 5 * time.Minute
+				}
+				extExp = now.Add(ttl).Unix()
+			}
+			extTok, extErr := IssueExternalAuth(s.botToken, ExternalAuthPayload{
+				Ref:          ref,
+				UserID:       pending.UserID,
+				QueryID:      pending.QueryID,
+				LanguageCode: initData.User.LanguageCode,
+				ExpiresAt:    extExp,
+			})
+			if extErr != nil {
+				s.logger.WarnContext(r.Context(), "issue external auth token failed", "external_ref", ref, "err", extErr)
+			} else {
+				resp.ExternalToken = extTok
+			}
+		}
 		if !pending.ExpiresAt.IsZero() {
 			resp.ExpiresAt = pending.ExpiresAt.Unix()
 			rem := int64(pending.ExpiresAt.Sub(now).Seconds())
@@ -357,16 +382,13 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	initData, err := ValidateInitData(req.InitData, s.botToken, now, s.cfg.InitDataMaxAge)
-	if err != nil {
-		s.logger.WarnContext(r.Context(), "web captcha initData rejected", "endpoint", "verify", "ip", ip, "err", err)
-		writeJSON(w, http.StatusUnauthorized, verifyResponse{OK: false, Code: "invalid_init_data"})
-		return
-	}
-
-	ref, statusCode, errCode := s.resolveTokenRef(req.Token, initData)
+	initData, ref, _, statusCode, errCode, authErr := s.authenticateRequest(req.Token, req.InitData, req.ExternalAuth, now)
 	if statusCode != 0 {
-		s.logger.WarnContext(r.Context(), "web captcha token check failed", "endpoint", "verify", "user_id", initData.User.ID, "code", errCode)
+		if errCode == "invalid_init_data" {
+			s.logger.WarnContext(r.Context(), "web captcha auth rejected", "endpoint", "verify", "ip", ip, "err", authErr)
+		} else {
+			s.logger.WarnContext(r.Context(), "web captcha token check failed", "endpoint", "verify", "code", errCode)
+		}
 		writeJSON(w, statusCode, verifyResponse{OK: false, Code: errCode})
 		return
 	}
@@ -552,6 +574,37 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		"mode", string(pending.Mode),
 	)
 	writeJSON(w, http.StatusOK, verifyResponse{OK: true, State: "approved", Mode: string(pending.Mode)})
+}
+
+func (s *Server) authenticateRequest(reqToken, rawInitData, rawExternalAuth string, now time.Time) (initData *InitData, ref string, isExternal bool, httpStatus int, errCode string, err error) {
+	rawInitData = strings.TrimSpace(rawInitData)
+	rawExternalAuth = strings.TrimSpace(rawExternalAuth)
+	if rawInitData != "" {
+		initData, err = ValidateInitData(rawInitData, s.botToken, now, s.cfg.InitDataMaxAge)
+		if err != nil {
+			return nil, "", false, http.StatusUnauthorized, "invalid_init_data", err
+		}
+		ref, httpStatus, errCode = s.resolveTokenRef(reqToken, initData)
+		if httpStatus != 0 {
+			return nil, "", false, httpStatus, errCode, nil
+		}
+		return initData, ref, false, 0, "", nil
+	}
+	if rawExternalAuth != "" {
+		hashed, ok := HashToken(reqToken)
+		if !ok {
+			return nil, "", true, http.StatusBadRequest, "invalid_token", nil
+		}
+		initData, err = ValidateExternalAuth(rawExternalAuth, s.botToken, hashed, now)
+		if errors.Is(err, ErrExternalAuthTokenMismatch) {
+			return nil, "", true, http.StatusForbidden, "token_mismatch", err
+		}
+		if err != nil {
+			return nil, "", true, http.StatusUnauthorized, "invalid_init_data", err
+		}
+		return initData, hashed, true, 0, "", nil
+	}
+	return nil, "", false, http.StatusUnauthorized, "invalid_init_data", ErrInitDataEmpty
 }
 
 func (s *Server) resolveTokenRef(reqToken string, initData *InitData) (ref string, httpStatus int, errCode string) {
