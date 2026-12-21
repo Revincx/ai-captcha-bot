@@ -179,6 +179,25 @@ func FormatEvaluationReportWithFallback(loc i18n.Locale, profile domain.UserProf
 		}
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalBio), html.EscapeString(bio))
 	}
+	if profile.PersonalChat != nil {
+		ch := strings.TrimSpace(profile.PersonalChat.Title)
+		if profile.PersonalChat.Username != "" {
+			if ch != "" {
+				ch += " @" + profile.PersonalChat.Username
+			} else {
+				ch = "@" + profile.PersonalChat.Username
+			}
+		} else if ch == "" {
+			ch = fmt.Sprintf("%d", profile.PersonalChat.ID)
+		}
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalPersonalChat), html.EscapeString(ch))
+	}
+	if profile.ProfileAudioCount > 0 {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalAudios), profile.ProfileAudioCount)
+	}
+	if profile.ProfileGiftCount > 0 {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalGifts), profile.ProfileGiftCount)
+	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalAvatar), profile.ProfilePhotoCount)
 	if profile.Avatar != nil && len(profile.Avatar.Bytes) > 0 {
 		sb.WriteString(i18n.T(loc, i18n.KeyReportEvalAvatarIn))

@@ -5,6 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/mymmrac/telego"
@@ -12,10 +16,14 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/domain"
 )
 
-const chatMetaTTL = 10 * time.Minute
+const (
+	chatMetaTTL       = 10 * time.Minute
+	maxAudioNameRunes = 120
+)
 
-// collectUserProfile gathers all available Telegram metadata and optional avatar image for a user.
-// Extended calls (getChat / getUserProfilePhotos) are best-effort and never block verification.
+// collectUserProfile gathers available Telegram metadata and optional avatar image for a user.
+// Extended calls (getChat / getUserProfilePhotos / getUserProfileAudios / getUserGifts)
+// are best-effort, parallelized, and never block verification.
 func (s *Service) collectUserProfile(
 	ctx context.Context,
 	chatID int64,
@@ -54,18 +62,63 @@ func (s *Service) collectUserProfile(
 		}
 	}
 
-	// Best-effort group title/description lookup (cached).
-	title, desc := s.getChatMeta(ctx, chatID)
-	if profile.ChatTitle == "" {
-		profile.ChatTitle = title
-	}
-	profile.ChatDescription = desc
+	// Fetch independent profile signals concurrently.
+	var (
+		metaTitle, metaDesc string
+		fullInfo            *telego.ChatFullInfo
+		fullInfoErr         error
+		photos              *telego.UserProfilePhotos
+		photosErr           error
+		audios              *telego.UserProfileAudios
+		audiosErr           error
+		gifts               *telego.OwnedGifts
+		giftsErr            error
+	)
 
-	// Best-effort user ChatFullInfo lookup for extended profile fields.
-	if fullInfo, err := s.bot.GetChat(ctx, &telego.GetChatParams{
-		ChatID: telego.ChatID{ID: user.ID},
-	}); err != nil {
-		s.logger.Debug("getChat(user) failed; continuing with base fields", "user_id", user.ID, "err", err)
+	var wg sync.WaitGroup
+	wg.Add(5)
+	go func() {
+		defer wg.Done()
+		metaTitle, metaDesc = s.getChatMeta(ctx, chatID)
+	}()
+	go func() {
+		defer wg.Done()
+		fullInfo, fullInfoErr = s.bot.GetChat(ctx, &telego.GetChatParams{
+			ChatID: telego.ChatID{ID: user.ID},
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		photos, photosErr = s.bot.GetUserProfilePhotos(ctx, &telego.GetUserProfilePhotosParams{
+			UserID: user.ID,
+			Limit:  1,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		audios, audiosErr = s.bot.GetUserProfileAudios(ctx, &telego.GetUserProfileAudiosParams{
+			UserID: user.ID,
+			Limit:  1,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		gifts, giftsErr = s.bot.GetUserGifts(ctx, &telego.GetUserGiftsParams{
+			UserID: user.ID,
+			Limit:  1,
+		})
+	}()
+	wg.Wait()
+
+	if profile.ChatTitle == "" {
+		profile.ChatTitle = metaTitle
+	}
+	profile.ChatDescription = metaDesc
+
+	var chatPhoto *telego.ChatPhoto
+
+	if fullInfoErr != nil {
+		s.logger.DebugContext(ctx, "getChat(user) failed; continuing with base fields", "user_id", user.ID, "err", fullInfoErr)
 	} else if fullInfo != nil {
 		if fullInfo.Bio != "" {
 			profile.Bio = fullInfo.Bio
@@ -105,27 +158,84 @@ func (s *Service) collectUserProfile(
 		}
 		profile.HasPrivateForwards = fullInfo.HasPrivateForwards
 		profile.HasRestrictedVoiceAndVideo = fullInfo.HasRestrictedVoiceAndVideoMessages
+		if fullInfo.Photo != nil && (fullInfo.Photo.BigFileID != "" || fullInfo.Photo.SmallFileID != "") {
+			chatPhoto = fullInfo.Photo
+		}
 	}
 
 	// Best-effort profile photos count + optional avatar download.
-	photos, err := s.bot.GetUserProfilePhotos(ctx, &telego.GetUserProfilePhotosParams{
-		UserID: user.ID,
-		Limit:  1,
-	})
-	if err != nil {
-		s.logger.Debug("getUserProfilePhotos failed", "user_id", user.ID, "err", err)
-		return profile
+	// Telegram's getUserProfilePhotos omits a user's separately configured public photo when
+	// main profile photos are restricted by privacy settings (e.g. "My Contacts" / "Nobody"),
+	// returning total_count=0 even though getChat(user_id) exposes that public photo in ChatFullInfo.Photo.
+	if photosErr != nil {
+		s.logger.DebugContext(ctx, "getUserProfilePhotos failed", "user_id", user.ID, "err", photosErr)
+	} else if photos != nil {
+		profile.ProfilePhotoCount = photos.TotalCount
 	}
-	profile.ProfilePhotoCount = photos.TotalCount
-	if fetchAvatar && len(photos.Photos) > 0 && len(photos.Photos[0]) > 0 {
-		chosen := selectAvatarSize(photos.Photos[0])
-		img, dlErr := s.downloadAvatar(ctx, chosen)
-		if dlErr != nil {
-			s.logger.DebugContext(ctx, "downloadAvatar failed", "user_id", user.ID, "err", dlErr)
-		} else {
-			profile.Avatar = img
+
+	hasProfilePhotos := photosErr == nil && photos != nil && len(photos.Photos) > 0 && len(photos.Photos[0]) > 0
+	if profile.ProfilePhotoCount == 0 && chatPhoto != nil {
+		// Treat a visible ChatFullInfo.Photo (including a separately set public photo) as 1 normal profile photo.
+		profile.ProfilePhotoCount = 1
+	}
+
+	// Best-effort profile audios: collect total count + first track name only, with fallback to ChatFullInfo.FirstProfileAudio.
+	if audiosErr != nil {
+		s.logger.DebugContext(ctx, "getUserProfileAudios failed", "user_id", user.ID, "err", audiosErr)
+	} else if audios != nil {
+		profile.ProfileAudioCount = audios.TotalCount
+		if len(audios.Audios) > 0 {
+			profile.FirstProfileAudioTitle = formatAudioName(audios.Audios[0])
+			if profile.ProfileAudioCount < 1 {
+				profile.ProfileAudioCount = len(audios.Audios)
+			}
 		}
 	}
+	if fullInfo != nil && fullInfo.FirstProfileAudio != nil {
+		if profile.ProfileAudioCount == 0 {
+			profile.ProfileAudioCount = 1
+		}
+		if profile.FirstProfileAudioTitle == "" {
+			profile.FirstProfileAudioTitle = formatAudioName(*fullInfo.FirstProfileAudio)
+		}
+	}
+
+	// Best-effort profile gifts count.
+	if giftsErr != nil {
+		s.logger.DebugContext(ctx, "getUserGifts failed", "user_id", user.ID, "err", giftsErr)
+	} else if gifts != nil {
+		profile.ProfileGiftCount = gifts.TotalCount
+		if profile.ProfileGiftCount < len(gifts.Gifts) {
+			profile.ProfileGiftCount = len(gifts.Gifts)
+		}
+	}
+
+	if fetchAvatar {
+		if hasProfilePhotos {
+			chosen := selectAvatarSize(photos.Photos[0])
+			img, dlErr := s.downloadAvatar(ctx, chosen)
+			if dlErr != nil {
+				s.logger.WarnContext(ctx, "download avatar from profile photos failed",
+					"user_id", user.ID,
+					"err", dlErr,
+				)
+			} else {
+				profile.Avatar = img
+			}
+		}
+		if profile.Avatar == nil && chatPhoto != nil {
+			img, dlErr := s.downloadChatPhoto(ctx, chatPhoto)
+			if dlErr != nil {
+				s.logger.WarnContext(ctx, "download avatar from chat photo failed",
+					"user_id", user.ID,
+					"err", dlErr,
+				)
+			} else {
+				profile.Avatar = img
+			}
+		}
+	}
+
 	avatarBytes := 0
 	if profile.Avatar != nil {
 		avatarBytes = len(profile.Avatar.Bytes)
@@ -141,6 +251,9 @@ func (s *Service) collectUserProfile(
 		"profile_photo_count", profile.ProfilePhotoCount,
 		"has_avatar", profile.Avatar != nil,
 		"avatar_bytes", avatarBytes,
+		"profile_audio_count", profile.ProfileAudioCount,
+		"has_first_audio_title", profile.FirstProfileAudioTitle != "",
+		"profile_gift_count", profile.ProfileGiftCount,
 		"has_personal_chat", profile.PersonalChat != nil,
 		"has_business_intro", profile.BusinessIntro != nil,
 		"is_premium", profile.IsPremium,
@@ -148,6 +261,35 @@ func (s *Service) collectUserProfile(
 		"elapsed_ms", time.Since(start).Milliseconds(),
 	)
 	return profile
+}
+
+func formatAudioName(a telego.Audio) string {
+	title := strings.TrimSpace(a.Title)
+	performer := strings.TrimSpace(a.Performer)
+	var name string
+	switch {
+	case performer != "" && title != "":
+		name = performer + " - " + title
+	case title != "":
+		name = title
+	case performer != "":
+		name = performer
+	default:
+		name = strings.TrimSpace(a.FileName)
+	}
+	return truncateRunes(name, maxAudioNameRunes)
+}
+
+func truncateRunes(s string, maxRunes int) string {
+	cleaned := strings.Join(strings.Fields(s), " ")
+	if maxRunes <= 0 || cleaned == "" {
+		return cleaned
+	}
+	runes := []rune(cleaned)
+	if len(runes) <= maxRunes {
+		return cleaned
+	}
+	return string(runes[:maxRunes]) + "…"
 }
 
 func (s *Service) getChatMeta(ctx context.Context, chatID int64) (string, string) {
@@ -186,46 +328,170 @@ func selectAvatarSize(sizes []telego.PhotoSize) telego.PhotoSize {
 	return best
 }
 
+// chatPhotoSizes builds ordered download candidates from ChatFullInfo.Photo,
+// preferring the 640x640 big photo and falling back to the 160x160 small photo.
+func chatPhotoSizes(photo *telego.ChatPhoto) []telego.PhotoSize {
+	if photo == nil {
+		return nil
+	}
+	sizes := make([]telego.PhotoSize, 0, 2)
+	if photo.BigFileID != "" {
+		sizes = append(sizes, telego.PhotoSize{
+			FileID:       photo.BigFileID,
+			FileUniqueID: photo.BigFileUniqueID,
+			Width:        640,
+			Height:       640,
+		})
+	}
+	if photo.SmallFileID != "" && photo.SmallFileID != photo.BigFileID {
+		sizes = append(sizes, telego.PhotoSize{
+			FileID:       photo.SmallFileID,
+			FileUniqueID: photo.SmallFileUniqueID,
+			Width:        160,
+			Height:       160,
+		})
+	}
+	return sizes
+}
+
+func (s *Service) downloadChatPhoto(ctx context.Context, photo *telego.ChatPhoto) (*domain.AvatarImage, error) {
+	candidates := chatPhotoSizes(photo)
+	if len(candidates) == 0 {
+		return nil, fmt.Errorf("chat photo has no downloadable file_id")
+	}
+	var lastErr error
+	for _, cand := range candidates {
+		img, err := s.downloadAvatar(ctx, cand)
+		if err == nil && img != nil {
+			return img, nil
+		}
+		lastErr = err
+	}
+	return nil, lastErr
+}
+
+// normalizeFileDownloadPath converts a Telegram getFile file_path into the relative path
+// expected by /file/bot<token>/<path>. In particular, self-hosted telegram-bot-api servers
+// started with --local return absolute paths like /var/lib/telegram-bot-api/<token>/photos/file_0.jpg.
+func normalizeFileDownloadPath(filePath, token string) string {
+	p := strings.TrimSpace(filePath)
+	if token != "" {
+		for _, marker := range []string{"/bot" + token + "/", "/" + token + "/"} {
+			if idx := strings.Index(p, marker); idx >= 0 {
+				p = p[idx+len(marker):]
+				break
+			}
+		}
+	}
+	return strings.TrimLeft(p, "/")
+}
+
+func redactBotToken(s, token string) string {
+	if token == "" || s == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, token, "<redacted>")
+}
+
+func readLocalAvatarFile(path string, maxBytes int64) ([]byte, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if info.IsDir() {
+		return nil, false, fmt.Errorf("local avatar path is a directory")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, true, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, true, fmt.Errorf("avatar exceeds max size limit (%d bytes)", maxBytes)
+	}
+	if len(data) == 0 {
+		return nil, true, fmt.Errorf("downloaded avatar is empty")
+	}
+	return data, true, nil
+}
+
 func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*domain.AvatarImage, error) {
 	start := time.Now()
+	token := s.bot.Token()
+
 	file, err := s.bot.GetFile(ctx, &telego.GetFileParams{FileID: size.FileID})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("getFile failed: %s", redactBotToken(err.Error(), token))
 	}
 	if file.FilePath == "" {
 		return nil, fmt.Errorf("empty file path returned by telegram getFile")
 	}
 
-	dlCtx, cancel := context.WithTimeout(ctx, s.cfg.Telegram.DownloadTimeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, s.bot.FileDownloadURL(file.FilePath), nil)
-	if err != nil {
-		return nil, err
+	var maxBytes int64
+	if s.cfg != nil {
+		maxBytes = s.cfg.Telegram.MaxAvatarBytes
 	}
-	resp, err := s.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download avatar HTTP %d", resp.StatusCode)
-	}
-	maxBytes := s.cfg.Telegram.MaxAvatarBytes
 	if maxBytes <= 0 {
 		maxBytes = 2 * 1024 * 1024
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
-	if err != nil {
-		return nil, err
+
+	var data []byte
+	if filepath.IsAbs(file.FilePath) {
+		localData, found, localErr := readLocalAvatarFile(file.FilePath, maxBytes)
+		if localErr != nil {
+			return nil, fmt.Errorf("read local avatar (%s): %s", redactBotToken(file.FilePath, token), redactBotToken(localErr.Error(), token))
+		}
+		if found {
+			data = localData
+		}
 	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("avatar exceeds max size limit (%d bytes)", maxBytes)
-	}
+
 	if len(data) == 0 {
-		return nil, fmt.Errorf("downloaded avatar is empty")
+		dlTimeout := 10 * time.Second
+		if s.cfg != nil && s.cfg.Telegram.DownloadTimeout > 0 {
+			dlTimeout = s.cfg.Telegram.DownloadTimeout
+		}
+		dlCtx, cancel := context.WithTimeout(ctx, dlTimeout)
+		defer cancel()
+
+		relPath := normalizeFileDownloadPath(file.FilePath, token)
+		req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, s.bot.FileDownloadURL(relPath), nil)
+		if err != nil {
+			return nil, fmt.Errorf("build avatar download request: %s", redactBotToken(err.Error(), token))
+		}
+		client := s.httpClient
+		if client == nil {
+			client = http.DefaultClient
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("download avatar request: %s", redactBotToken(err.Error(), token))
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("download avatar HTTP %d (file_path=%s)", resp.StatusCode, redactBotToken(file.FilePath, token))
+		}
+		data, err = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(data)) > maxBytes {
+			return nil, fmt.Errorf("avatar exceeds max size limit (%d bytes)", maxBytes)
+		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("downloaded avatar is empty")
+		}
 	}
+
 	mimeType := http.DetectContentType(data)
 	s.logger.DebugContext(ctx, "avatar downloaded",
 		"file_unique_id", size.FileUniqueID,

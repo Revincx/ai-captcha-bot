@@ -19,7 +19,7 @@ type AvatarImage struct {
 	Bytes        []byte `json:"-"`
 }
 
-// LinkedChatInfo describes a user's personal channel linked on their Telegram profile.
+// LinkedChatInfo describes basic metadata of a user's personal channel linked on their Telegram profile.
 type LinkedChatInfo struct {
 	ID       int64  `json:"id"`
 	Title    string `json:"title,omitempty"`
@@ -41,7 +41,7 @@ type InviteLinkInfo struct {
 	CreatesJoinRequest bool   `json:"creates_join_request,omitempty"`
 }
 
-// UserProfile captures all available Telegram user and join context signals for AI evaluation.
+// UserProfile captures available Telegram user and join context signals for AI evaluation.
 type UserProfile struct {
 	UserID                int64  `json:"user_id"`
 	IsBot                 bool   `json:"is_bot"`
@@ -64,8 +64,11 @@ type UserProfile struct {
 	HasRestrictedVoiceAndVideo bool               `json:"has_restricted_voice_and_video"`
 	InviteLink                 *InviteLinkInfo    `json:"invite_link,omitempty"`
 
-	ProfilePhotoCount int          `json:"profile_photo_count"`
-	Avatar            *AvatarImage `json:"avatar,omitempty"`
+	ProfilePhotoCount      int          `json:"profile_photo_count"`
+	Avatar                 *AvatarImage `json:"avatar,omitempty"`
+	ProfileAudioCount      int          `json:"profile_audio_count"`
+	FirstProfileAudioTitle string       `json:"first_profile_audio_title,omitempty"`
+	ProfileGiftCount       int          `json:"profile_gift_count"`
 
 	ChatID          int64     `json:"chat_id"`
 	ChatTitle       string    `json:"chat_title,omitempty"`
@@ -94,41 +97,47 @@ func (p UserProfile) ProfileHash() string {
 		avatarUID = p.Avatar.FileUniqueID
 	}
 	payload := struct {
-		UserID               int64              `json:"id"`
-		IsBot                bool               `json:"bot"`
-		FirstName            string             `json:"fn"`
-		LastName             string             `json:"ln"`
-		Username             string             `json:"un"`
-		LanguageCode         string             `json:"lc"`
-		IsPremium            bool               `json:"pr"`
-		Bio                  string             `json:"bio"`
-		ActiveUsernames      []string           `json:"au"`
-		Birthdate            string             `json:"bd"`
-		PersonalChat         *LinkedChatInfo    `json:"pc"`
-		BusinessIntro        *BusinessIntroInfo `json:"bi"`
-		HasEmojiStatus       bool               `json:"es"`
-		AccentColorID        *int               `json:"ac"`
-		ProfileAccentColorID *int               `json:"pac"`
-		ProfilePhotoCount    int                `json:"ppc"`
-		AvatarUniqueID       string             `json:"auid"`
+		UserID                 int64              `json:"id"`
+		IsBot                  bool               `json:"bot"`
+		FirstName              string             `json:"fn"`
+		LastName               string             `json:"ln"`
+		Username               string             `json:"un"`
+		LanguageCode           string             `json:"lc"`
+		IsPremium              bool               `json:"pr"`
+		Bio                    string             `json:"bio"`
+		ActiveUsernames        []string           `json:"au"`
+		Birthdate              string             `json:"bd"`
+		PersonalChat           *LinkedChatInfo    `json:"pc"`
+		BusinessIntro          *BusinessIntroInfo `json:"bi"`
+		HasEmojiStatus         bool               `json:"es"`
+		AccentColorID          *int               `json:"ac"`
+		ProfileAccentColorID   *int               `json:"pac"`
+		ProfilePhotoCount      int                `json:"ppc"`
+		AvatarUniqueID         string             `json:"auid"`
+		ProfileAudioCount      int                `json:"pacnt,omitempty"`
+		FirstProfileAudioTitle string             `json:"fpat,omitempty"`
+		ProfileGiftCount       int                `json:"pgcnt,omitempty"`
 	}{
-		UserID:               p.UserID,
-		IsBot:                p.IsBot,
-		FirstName:            p.FirstName,
-		LastName:             p.LastName,
-		Username:             p.Username,
-		LanguageCode:         p.LanguageCode,
-		IsPremium:            p.IsPremium,
-		Bio:                  p.Bio,
-		ActiveUsernames:      p.ActiveUsernames,
-		Birthdate:            p.Birthdate,
-		PersonalChat:         p.PersonalChat,
-		BusinessIntro:        p.BusinessIntro,
-		HasEmojiStatus:       p.HasEmojiStatus,
-		AccentColorID:        p.AccentColorID,
-		ProfileAccentColorID: p.ProfileAccentColorID,
-		ProfilePhotoCount:    p.ProfilePhotoCount,
-		AvatarUniqueID:       avatarUID,
+		UserID:                 p.UserID,
+		IsBot:                  p.IsBot,
+		FirstName:              p.FirstName,
+		LastName:               p.LastName,
+		Username:               p.Username,
+		LanguageCode:           p.LanguageCode,
+		IsPremium:              p.IsPremium,
+		Bio:                    p.Bio,
+		ActiveUsernames:        p.ActiveUsernames,
+		Birthdate:              p.Birthdate,
+		PersonalChat:           p.PersonalChat,
+		BusinessIntro:          p.BusinessIntro,
+		HasEmojiStatus:         p.HasEmojiStatus,
+		AccentColorID:          p.AccentColorID,
+		ProfileAccentColorID:   p.ProfileAccentColorID,
+		ProfilePhotoCount:      p.ProfilePhotoCount,
+		AvatarUniqueID:         avatarUID,
+		ProfileAudioCount:      p.ProfileAudioCount,
+		FirstProfileAudioTitle: p.FirstProfileAudioTitle,
+		ProfileGiftCount:       p.ProfileGiftCount,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)

@@ -129,6 +129,14 @@ func TestFormatEvaluationReport_EscapesHTMLAndHidesProvider(t *testing.T) {
 		UserID:    99,
 		FirstName: "<script>alert(1)</script>",
 		Bio:       "<b>fake</b>",
+		PersonalChat: &domain.LinkedChatInfo{
+			ID:       -100777,
+			Title:    "<i>My Blog</i>",
+			Username: "my_blog",
+			Type:     "channel",
+		},
+		ProfileAudioCount: 3,
+		ProfileGiftCount:  5,
 	}
 	res := &domain.EvaluationResult{
 		Spam:             domain.DimensionScore{Enabled: true, Score: 0.2, Confidence: 0.9},
@@ -142,23 +150,29 @@ func TestFormatEvaluationReport_EscapesHTMLAndHidesProvider(t *testing.T) {
 	}
 
 	zhHans := FormatEvaluationReport(i18n.LocaleZhHans, profile, res)
-	if strings.Contains(zhHans, "<script>") {
+	if strings.Contains(zhHans, "<script>") || strings.Contains(zhHans, "<i>My Blog</i>") {
 		t.Fatal("user HTML must be escaped")
 	}
 	if !strings.Contains(zhHans, "命中缓存") {
 		t.Fatal("expected Simplified Chinese cache hit indicator")
+	}
+	if !strings.Contains(zhHans, "个人频道: &lt;i&gt;My Blog&lt;/i&gt; @my_blog") ||
+		!strings.Contains(zhHans, "资料音乐: 3 首") ||
+		!strings.Contains(zhHans, "资料礼物: 5 个") {
+		t.Fatalf("expected extended profile fields in zh-hans report:\n%s", zhHans)
 	}
 	if strings.Contains(zhHans, "secret-aistudio") || strings.Contains(zhHans, "gemini-decision-2") || strings.Contains(zhHans, "Provider") {
 		t.Fatalf("evaluation report must not expose provider/model:\n%s", zhHans)
 	}
 
 	zhHant := FormatEvaluationReport(i18n.LocaleZhHant, profile, res)
-	if !strings.Contains(zhHant, "命中快取") {
-		t.Fatalf("expected Traditional Chinese cache hit indicator:\n%s", zhHant)
+	if !strings.Contains(zhHant, "命中快取") || !strings.Contains(zhHant, "個人頻道:") || !strings.Contains(zhHant, "個人音樂: 3 首") {
+		t.Fatalf("expected Traditional Chinese report fields:\n%s", zhHant)
 	}
 
 	en := FormatEvaluationReport(i18n.LocaleEN, profile, res)
-	if !strings.Contains(en, "Cached") || !strings.Contains(en, "AI Admission Evaluation Report") {
+	if !strings.Contains(en, "Cached") || !strings.Contains(en, "AI Admission Evaluation Report") ||
+		!strings.Contains(en, "Personal channel:") || !strings.Contains(en, "Profile audios: 3") || !strings.Contains(en, "Profile gifts: 5") {
 		t.Fatalf("expected English report text:\n%s", en)
 	}
 }

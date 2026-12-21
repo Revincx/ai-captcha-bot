@@ -48,6 +48,9 @@ type untrustedProfilePayload struct {
 	ProfilePhotoCount          int                       `json:"profile_photo_count"`
 	HasAvatarImage             bool                      `json:"has_avatar_image"`
 	AvatarMIMEType             string                    `json:"avatar_mime_type,omitempty"`
+	ProfileAudioCount          int                       `json:"profile_audio_count"`
+	FirstProfileAudioTitle     string                    `json:"first_profile_audio_title,omitempty"`
+	ProfileGiftCount           int                       `json:"profile_gift_count"`
 	JoinSource                 string                    `json:"join_source"`
 }
 
@@ -85,6 +88,11 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 		avatarMIME = profile.Avatar.MIMEType
 	}
 
+	profileAudioCount := profile.ProfileAudioCount
+	if profileAudioCount == 0 && strings.TrimSpace(profile.FirstProfileAudioTitle) != "" {
+		profileAudioCount = 1
+	}
+
 	uPayload := untrustedProfilePayload{
 		UserID:                     profile.UserID,
 		AccountIDDigits:            len(strconv.FormatInt(profile.UserID, 10)),
@@ -113,6 +121,9 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 		ProfilePhotoCount:          profile.ProfilePhotoCount,
 		HasAvatarImage:             hasAvatar,
 		AvatarMIMEType:             avatarMIME,
+		ProfileAudioCount:          profileAudioCount,
+		FirstProfileAudioTitle:     profile.FirstProfileAudioTitle,
+		ProfileGiftCount:           profile.ProfileGiftCount,
 		JoinSource:                 profile.JoinSource,
 	}
 	uJSON, _ := json.MarshalIndent(uPayload, "", "  ")

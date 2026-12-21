@@ -1055,6 +1055,11 @@ def _build_untrusted_profile_payload(
         profile_photo_count = 1 if has_avatar else 0
     else:
         profile_photo_count = int(raw_ppc)
+    first_profile_audio_title = str(profile.get("first_profile_audio_title", "") or "")
+    profile_audio_count = int(profile.get("profile_audio_count", 0) or 0)
+    if profile_audio_count == 0 and first_profile_audio_title.strip():
+        profile_audio_count = 1
+    profile_gift_count = int(profile.get("profile_gift_count", 0) or 0)
     join_source = str(profile.get("join_source", "") or "benchmark")
 
     # Preserve Go struct JSON field order & omitempty semantics.
@@ -1099,6 +1104,10 @@ def _build_untrusted_profile_payload(
     u["has_avatar_image"] = has_avatar
     if has_avatar and avatar_mime:
         u["avatar_mime_type"] = avatar_mime
+    u["profile_audio_count"] = profile_audio_count
+    if first_profile_audio_title:
+        u["first_profile_audio_title"] = first_profile_audio_title
+    u["profile_gift_count"] = profile_gift_count
     u["join_source"] = join_source
     return u
 

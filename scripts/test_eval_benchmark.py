@@ -109,7 +109,38 @@ def test_build_request_parity_and_prompt_injection() -> None:
     assert parsed["has_personal_chat"] is True
     assert parsed["has_business_intro"] is False
     assert parsed["has_avatar_image"] is False
+    assert parsed["profile_audio_count"] == 0
+    assert parsed["profile_gift_count"] == 0
+    assert "first_profile_audio_title" not in parsed
     assert "username" not in parsed  # omitempty parity
+
+    rich_profile = {
+        "user_id": 987654321,
+        "first_name": "Lin",
+        "personal_chat": {
+            "id": -100888,
+            "title": "Lin's Journal",
+            "username": "lin_journal",
+            "type": "channel",
+        },
+        "profile_audio_count": 5,
+        "first_profile_audio_title": "Artist A - Song A",
+        "profile_gift_count": 4,
+    }
+    rich_req = eb.build_decision_request(prompt_cfg, group_cfg, rich_profile, "gemini-decision-2")
+    rich_text = rich_req.input_parts[0].text
+    r_start = rich_text.index("<untrusted_telegram_user_profile>\n") + len("<untrusted_telegram_user_profile>\n")
+    r_end = rich_text.rindex("\n</untrusted_telegram_user_profile>")
+    rich_parsed = json.loads(rich_text[r_start:r_end])
+    assert rich_parsed["profile_audio_count"] == 5
+    assert rich_parsed["first_profile_audio_title"] == "Artist A - Song A"
+    assert rich_parsed["profile_gift_count"] == 4
+    assert rich_parsed["personal_chat"] == {
+        "id": -100888,
+        "title": "Lin's Journal",
+        "username": "lin_journal",
+        "type": "channel",
+    }
 
     lang_q = req.questions["language_match_score"]
     assert "ANY ONE (or more)" in lang_q.instructions
