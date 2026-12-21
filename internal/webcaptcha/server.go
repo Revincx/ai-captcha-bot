@@ -227,8 +227,11 @@ type verifyResponse struct {
 	State        string `json:"state,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	Code         string `json:"code,omitempty"`
+	Terminal     *bool  `json:"terminal,omitempty"`
 	AttemptsLeft *int   `json:"attempts_left,omitempty"`
 }
+
+func boolPtr(v bool) *bool { return &v }
 
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	now := s.nowFn()
@@ -308,6 +311,8 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		resp.State = "approved"
 	case store.PendingStatusRejected:
 		resp.State = "rejected"
+	case store.PendingStatusClosed:
+		resp.State = "handled"
 	case store.PendingStatusExpired:
 		resp.State = "expired"
 	case store.PendingStatusActive:
@@ -421,6 +426,9 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	case store.PendingStatusRejected:
 		writeJSON(w, http.StatusConflict, verifyResponse{OK: false, State: "rejected", Code: "already_resolved"})
 		return
+	case store.PendingStatusClosed:
+		writeJSON(w, http.StatusConflict, verifyResponse{OK: false, State: "handled", Code: ResolveCodeRequestAlreadyHandled})
+		return
 	case store.PendingStatusEvaluating:
 		writeJSON(w, http.StatusConflict, verifyResponse{OK: false, State: "evaluating", Code: "not_ready"})
 		return
@@ -467,13 +475,72 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := s.resolver.ResolvePending(r.Context(), pending.ChatID, pending.UserID, true, pending.ExternalRef); err != nil {
+		var rerr *ResolveError
+		if errors.As(err, &rerr) {
+			if rerr.Code == ResolveCodeAlreadyApproved {
+				s.attempts.clear(ref)
+				s.logger.InfoContext(r.Context(), "web captcha already approved by admin",
+					"external_ref", ref,
+					"chat_id", pending.ChatID,
+					"user_id", pending.UserID,
+					"mode", string(pending.Mode),
+				)
+				writeJSON(w, http.StatusOK, verifyResponse{
+					OK:    true,
+					State: "approved",
+					Mode:  string(pending.Mode),
+					Code:  ResolveCodeAlreadyApproved,
+				})
+				return
+			}
+			s.logger.WarnContext(r.Context(), "resolve pending after turnstile pass failed (classified)",
+				"external_ref", ref,
+				"chat_id", pending.ChatID,
+				"user_id", pending.UserID,
+				"code", rerr.Code,
+				"state", rerr.State,
+				"terminal", rerr.Terminal,
+				"err", err,
+			)
+			if rerr.Terminal {
+				s.attempts.clear(ref)
+				httpStatus := http.StatusBadGateway
+				switch rerr.Code {
+				case ResolveCodeRequestAlreadyHandled, ResolveCodeAlreadyRejected, ResolveCodeUserNotInChat, ResolveCodeTelegramLimit:
+					httpStatus = http.StatusConflict
+				}
+				state := rerr.State
+				if state == "" {
+					state = "resolve_error"
+				}
+				writeJSON(w, httpStatus, verifyResponse{
+					OK:       false,
+					State:    state,
+					Code:     rerr.Code,
+					Terminal: boolPtr(true),
+				})
+				return
+			}
+			writeJSON(w, http.StatusBadGateway, verifyResponse{
+				OK:       false,
+				State:    "resolve_error",
+				Code:     ResolveCodeTransient,
+				Terminal: boolPtr(false),
+			})
+			return
+		}
 		s.logger.ErrorContext(r.Context(), "resolve pending after turnstile pass failed",
 			"external_ref", ref,
 			"chat_id", pending.ChatID,
 			"user_id", pending.UserID,
 			"err", err,
 		)
-		writeJSON(w, http.StatusBadGateway, verifyResponse{OK: false, Code: "resolve_failed"})
+		writeJSON(w, http.StatusBadGateway, verifyResponse{
+			OK:       false,
+			State:    "resolve_error",
+			Code:     ResolveCodeFailed,
+			Terminal: boolPtr(true),
+		})
 		return
 	}
 

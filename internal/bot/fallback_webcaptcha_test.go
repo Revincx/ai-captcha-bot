@@ -3,6 +3,7 @@ package bot
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/provider"
 	"github.com/revincx/ai-captcha-bot/internal/store"
+	"github.com/revincx/ai-captcha-bot/internal/webcaptcha"
 )
 
 type tgCall struct {
@@ -28,9 +30,10 @@ type tgCall struct {
 }
 
 type mockTelegramAPI struct {
-	mu    sync.Mutex
-	calls []tgCall
-	srv   *httptest.Server
+	mu      sync.Mutex
+	calls   []tgCall
+	handler func(method string, body map[string]any) (status int, respJSON string, handled bool)
+	srv     *httptest.Server
 }
 
 func newMockTelegramAPI(t *testing.T) *mockTelegramAPI {
@@ -45,9 +48,19 @@ func newMockTelegramAPI(t *testing.T) *mockTelegramAPI {
 
 		m.mu.Lock()
 		m.calls = append(m.calls, tgCall{method: method, body: payload})
+		fn := m.handler
 		m.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
+		if fn != nil {
+			if status, respJSON, handled := fn(method, payload); handled {
+				if status > 0 && status != http.StatusOK {
+					w.WriteHeader(status)
+				}
+				_, _ = w.Write([]byte(respJSON))
+				return
+			}
+		}
 		switch method {
 		case "sendMessage":
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":777,"date":1700000000,"chat":{"id":1,"type":"private"},"text":"ok"}}`))
@@ -55,6 +68,8 @@ func newMockTelegramAPI(t *testing.T) *mockTelegramAPI {
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":777,"date":1700000000,"chat":{"id":1,"type":"private"},"text":"updated"}}`))
 		case "getChat":
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"id":-1001,"type":"supergroup","title":"Mock Group"}}`))
+		case "getChatMember":
+			_, _ = w.Write([]byte(`{"ok":true,"result":{"status":"restricted","is_member":true,"can_send_messages":false,"user":{"id":1,"first_name":"PendingUser"}}}`))
 		case "getUserProfilePhotos":
 			_, _ = w.Write([]byte(`{"ok":true,"result":{"total_count":0,"photos":[]}}`))
 		default:
@@ -63,6 +78,18 @@ func newMockTelegramAPI(t *testing.T) *mockTelegramAPI {
 	}))
 	t.Cleanup(m.srv.Close)
 	return m
+}
+
+func (m *mockTelegramAPI) setHandler(fn func(method string, body map[string]any) (int, string, bool)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.handler = fn
+}
+
+func (m *mockTelegramAPI) resetCalls() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.calls = nil
 }
 
 func (m *mockTelegramAPI) findCalls(method string) []tgCall {
@@ -648,5 +675,409 @@ func TestForceCaptcha_MenuVisibilityToggleAndRuntimeBypass(t *testing.T) {
 	}
 	if _, ok := parseOnOff("maybe"); ok {
 		t.Fatal("parseOnOff(maybe) should fail")
+	}
+}
+
+func TestResolvePending_JoinRequestErrorClassification(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	mockTG := newMockTelegramAPI(t)
+	tgBot := mockTG.newBot(t)
+	cfg := &config.Config{
+		WebCaptcha: config.WebCaptchaConfig{Enabled: true, OnTimeout: config.WebCaptchaOnTimeoutReject},
+	}
+	svc := NewService(tgBot, cfg, st, nil, nil, nil, nil, slog.Default())
+
+	groupCfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{Mode: domain.ModeJoinRequest, BotLanguage: "zh-hans"})
+	_ = st.Groups.Save(ctx, groupCfg)
+	chCfg := domain.DefaultGroupConfig(-1002, domain.GroupDefaults{Mode: domain.ModeJoinRequest, BotLanguage: "zh-hans"})
+	chCfg.ChatType = telego.ChatTypeChannel
+	_ = st.Groups.Save(ctx, chCfg)
+
+	seed := func(chatID, userID int64, ref, queryID string, dmMsgID int) {
+		_ = st.Pending.Upsert(ctx, store.PendingVerification{
+			ID:          makePendingID(chatID, userID, domain.ModeJoinRequest),
+			ChatID:      chatID,
+			UserID:      userID,
+			UserChatID:  userID * 10,
+			QueryID:     queryID,
+			Mode:        domain.ModeJoinRequest,
+			Reason:      "borderline",
+			Status:      store.PendingStatusActive,
+			ExternalRef: ref,
+			MessageID:   dmMsgID,
+			ExpiresAt:   time.Now().UTC().Add(5 * time.Minute),
+		})
+	}
+
+	assertResolveErr := func(t *testing.T, err error, wantCode, wantState string, wantTerminal bool) {
+		t.Helper()
+		var rerr *webcaptcha.ResolveError
+		if !errors.As(err, &rerr) {
+			t.Fatalf("expected *webcaptcha.ResolveError, got %T (%v)", err, err)
+		}
+		if rerr.Code != wantCode || rerr.State != wantState || rerr.Terminal != wantTerminal {
+			t.Fatalf("got ResolveError{code=%q state=%q terminal=%t}, want {%q %q %t}",
+				rerr.Code, rerr.State, rerr.Terminal, wantCode, wantState, wantTerminal)
+		}
+	}
+
+	// 1. Group join_request: USER_ALREADY_PARTICIPANT -> approved + DM edit
+	seed(-1001, 1001, "wc:err1", "", 901)
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "approveChatJoinRequest" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: USER_ALREADY_PARTICIPANT"}`, true
+		}
+		return 0, "", false
+	})
+	err = svc.ResolvePending(ctx, -1001, 1001, true, "wc:err1")
+	assertResolveErr(t, err, webcaptcha.ResolveCodeAlreadyApproved, "approved", true)
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:err1"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected status=approved, got ok=%v p=%+v", ok, p)
+	}
+	if edits := mockTG.findCalls("editMessageText"); len(edits) != 1 || !strings.Contains(edits[0].body["text"].(string), "已通过") {
+		t.Fatalf("expected approved DM edit, got %+v", edits)
+	}
+
+	// 2. Channel join_request: HIDE_REQUESTER_MISSING + getChatMember(left) -> closed + channel closed DM
+	seed(-1002, 1002, "wc:err2", "", 902)
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "approveChatJoinRequest" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: HIDE_REQUESTER_MISSING"}`, true
+		}
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"left","user":{"id":1002,"first_name":"U"}}}`, true
+		}
+		return 0, "", false
+	})
+	err = svc.ResolvePending(ctx, -1002, 1002, true, "wc:err2")
+	assertResolveErr(t, err, webcaptcha.ResolveCodeRequestAlreadyHandled, "handled", true)
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:err2"); !ok || p.Status != store.PendingStatusClosed {
+		t.Fatalf("expected status=closed, got ok=%v p=%+v", ok, p)
+	}
+	if edits := mockTG.findCalls("editMessageText"); len(edits) != 1 || !strings.Contains(edits[0].body["text"].(string), "频道") || !strings.Contains(edits[0].body["text"].(string), "已结束") {
+		t.Fatalf("expected channel closed DM edit, got %+v", edits)
+	}
+
+	// 3. HIDE_REQUESTER_MISSING + getChatMember(member) -> approved
+	seed(-1001, 1003, "wc:err3", "", 903)
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "approveChatJoinRequest" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: HIDE_REQUESTER_MISSING"}`, true
+		}
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"member","user":{"id":1003,"first_name":"U"}}}`, true
+		}
+		return 0, "", false
+	})
+	err = svc.ResolvePending(ctx, -1001, 1003, true, "wc:err3")
+	assertResolveErr(t, err, webcaptcha.ResolveCodeAlreadyApproved, "approved", true)
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:err3"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected status=approved, got ok=%v p=%+v", ok, p)
+	}
+
+	// 4a. Guard Bot QUERY_ID_INVALID -> fallback approveChatJoinRequest succeeds
+	seed(-1001, 1004, "wc:err4a", "jrq_old_1", 0)
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "answerChatJoinRequestQuery" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: QUERY_ID_INVALID"}`, true
+		}
+		return 0, "", false
+	})
+	if err := svc.ResolvePending(ctx, -1001, 1004, true, "wc:err4a"); err != nil {
+		t.Fatalf("expected guard fallback approveChatJoinRequest to succeed, got %v", err)
+	}
+	if len(mockTG.findCalls("approveChatJoinRequest")) != 1 {
+		t.Fatalf("expected fallback approveChatJoinRequest called once")
+	}
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:err4a"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected status=approved, got ok=%v p=%+v", ok, p)
+	}
+
+	// 4b. Guard Bot QUERY_ID_INVALID -> fallback approveChatJoinRequest returns HIDE_REQUESTER_MISSING -> closed
+	seed(-1001, 1005, "wc:err4b", "jrq_old_2", 0)
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "answerChatJoinRequestQuery" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: QUERY_ID_INVALID"}`, true
+		}
+		if method == "approveChatJoinRequest" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: HIDE_REQUESTER_MISSING"}`, true
+		}
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"left","user":{"id":1005,"first_name":"U"}}}`, true
+		}
+		return 0, "", false
+	})
+	err = svc.ResolvePending(ctx, -1001, 1005, true, "wc:err4b")
+	assertResolveErr(t, err, webcaptcha.ResolveCodeRequestAlreadyHandled, "handled", true)
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:err4b"); !ok || p.Status != store.PendingStatusClosed {
+		t.Fatalf("expected status=closed, got ok=%v p=%+v", ok, p)
+	}
+
+	// 5. Permission denied (CHAT_ADMIN_REQUIRED / 403), limit (USER_CHANNELS_TOO_MUCH), transient (500)
+	seed(-1001, 1006, "wc:err5", "", 0)
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "approveChatJoinRequest" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: CHAT_ADMIN_REQUIRED"}`, true
+		}
+		return 0, "", false
+	})
+	assertResolveErr(t, svc.ResolvePending(ctx, -1001, 1006, true, "wc:err5"), webcaptcha.ResolveCodeBotPermissionDenied, "resolve_error", true)
+
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "approveChatJoinRequest" {
+			return http.StatusForbidden, `{"ok":false,"error_code":403,"description":"Forbidden: bot was kicked from the supergroup chat"}`, true
+		}
+		return 0, "", false
+	})
+	assertResolveErr(t, svc.ResolvePending(ctx, -1001, 1006, true, "wc:err5"), webcaptcha.ResolveCodeBotPermissionDenied, "resolve_error", true)
+
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "approveChatJoinRequest" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: USER_CHANNELS_TOO_MUCH"}`, true
+		}
+		return 0, "", false
+	})
+	assertResolveErr(t, svc.ResolvePending(ctx, -1001, 1006, true, "wc:err5"), webcaptcha.ResolveCodeTelegramLimit, "resolve_error", true)
+
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "approveChatJoinRequest" {
+			return http.StatusInternalServerError, `{"ok":false,"error_code":500,"description":"Internal Server Error"}`, true
+		}
+		return 0, "", false
+	})
+	assertResolveErr(t, svc.ResolvePending(ctx, -1001, 1006, true, "wc:err5"), webcaptcha.ResolveCodeTransient, "resolve_error", false)
+}
+
+func TestPostJoin_PreCheckAndExpiryRespectAdminManualActions(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	mockTG := newMockTelegramAPI(t)
+	tgBot := mockTG.newBot(t)
+	cfg := &config.Config{
+		WebCaptcha: config.WebCaptchaConfig{Enabled: true, OnTimeout: config.WebCaptchaOnTimeoutReject},
+	}
+	svc := NewService(tgBot, cfg, st, nil, nil, nil, nil, slog.Default())
+	_ = st.Groups.Save(ctx, domain.DefaultGroupConfig(-1001, domain.GroupDefaults{Mode: domain.ModePostJoin, FailAction: domain.FailActionKick}))
+
+	seedPJ := func(userID int64, ref string, msgID int, expired bool) store.PendingVerification {
+		exp := time.Now().UTC().Add(5 * time.Minute)
+		if expired {
+			exp = time.Now().UTC().Add(-time.Minute)
+		}
+		p := store.PendingVerification{
+			ID:          makePendingID(-1001, userID, domain.ModePostJoin),
+			ChatID:      -1001,
+			UserID:      userID,
+			Mode:        domain.ModePostJoin,
+			Reason:      "borderline",
+			Status:      store.PendingStatusActive,
+			ExternalRef: ref,
+			MessageID:   msgID,
+			ExpiresAt:   exp,
+		}
+		_ = st.Pending.Upsert(ctx, p)
+		return p
+	}
+
+	// 1. ResolvePending: admin already unmuted (member) -> already_approved, no restrictChatMember
+	seedPJ(2001, "wc:pj1", 801, false)
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"member","user":{"id":2001,"first_name":"U"}}}`, true
+		}
+		return 0, "", false
+	})
+	err = svc.ResolvePending(ctx, -1001, 2001, true, "wc:pj1")
+	var rerr *webcaptcha.ResolveError
+	if !errors.As(err, &rerr) || rerr.Code != webcaptcha.ResolveCodeAlreadyApproved || !rerr.Terminal {
+		t.Fatalf("expected already_approved, got %v", err)
+	}
+	if len(mockTG.findCalls("restrictChatMember")) != 0 {
+		t.Fatal("must not call restrictChatMember when user is already unrestricted")
+	}
+
+	// 2. ResolvePending: admin already banned (kicked) -> already_rejected, no restrictChatMember
+	seedPJ(2002, "wc:pj2", 802, false)
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"kicked","user":{"id":2002,"first_name":"U"}}}`, true
+		}
+		return 0, "", false
+	})
+	err = svc.ResolvePending(ctx, -1001, 2002, true, "wc:pj2")
+	if !errors.As(err, &rerr) || rerr.Code != webcaptcha.ResolveCodeAlreadyRejected || !rerr.Terminal {
+		t.Fatalf("expected already_rejected, got %v", err)
+	}
+	if len(mockTG.findCalls("restrictChatMember")) != 0 {
+		t.Fatal("must not call restrictChatMember on banned user")
+	}
+
+	// 3. ResolvePending: user already left -> user_not_in_chat, status=closed
+	seedPJ(2003, "wc:pj3", 803, false)
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"left","user":{"id":2003,"first_name":"U"}}}`, true
+		}
+		return 0, "", false
+	})
+	err = svc.ResolvePending(ctx, -1001, 2003, true, "wc:pj3")
+	if !errors.As(err, &rerr) || rerr.Code != webcaptcha.ResolveCodeUserNotInChat || !rerr.Terminal {
+		t.Fatalf("expected user_not_in_chat, got %v", err)
+	}
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:pj3"); !ok || p.Status != store.PendingStatusClosed {
+		t.Fatalf("expected status=closed, got ok=%v p=%+v", ok, p)
+	}
+
+	// 4. ExpirePending: admin already unmuted -> does NOT kick, transitions to approved and deletes prompt only
+	pExp := seedPJ(2004, "wc:pj4", 804, true)
+	pExp.ServiceMessageID = 704
+	_ = st.Pending.Upsert(ctx, pExp)
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"member","user":{"id":2004,"first_name":"U"}}}`, true
+		}
+		return 0, "", false
+	})
+	if err := svc.ExpirePending(ctx, pExp); err != nil {
+		t.Fatalf("ExpirePending: %v", err)
+	}
+	if len(mockTG.findCalls("banChatMember")) != 0 || len(mockTG.findCalls("unbanChatMember")) != 0 {
+		t.Fatal("must not kick user already approved by admin")
+	}
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:pj4"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected status=approved, got ok=%v p=%+v", ok, p)
+	}
+	delIDs := deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	if !containsInt(delIDs, 804) || containsInt(delIDs, 704) {
+		t.Fatalf("expected only prompt 804 deleted (service msg 704 preserved), got %v", delIDs)
+	}
+}
+
+func TestReconcilePendingFromChatMember(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	mockTG := newMockTelegramAPI(t)
+	tgBot := mockTG.newBot(t)
+	cfg := &config.Config{WebCaptcha: config.WebCaptchaConfig{Enabled: true}}
+	svc := NewService(tgBot, cfg, st, nil, nil, nil, nil, slog.Default())
+	svc.botID = 9999
+
+	_ = st.Groups.Save(ctx, domain.DefaultGroupConfig(-1001, domain.GroupDefaults{Mode: domain.ModeJoinRequest, BotLanguage: "zh-hans"}))
+	chCfg := domain.DefaultGroupConfig(-1002, domain.GroupDefaults{Mode: domain.ModeJoinRequest, BotLanguage: "zh-hans"})
+	chCfg.ChatType = telego.ChatTypeChannel
+	_ = st.Groups.Save(ctx, chCfg)
+	_ = st.Groups.Save(ctx, domain.DefaultGroupConfig(-1003, domain.GroupDefaults{Mode: domain.ModePostJoin, BotLanguage: "zh-hans"}))
+
+	// 1. join_request group manual approval
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID: makePendingID(-1001, 3001, domain.ModeJoinRequest), ChatID: -1001, UserID: 3001, UserChatID: 30010,
+		Mode: domain.ModeJoinRequest, Status: store.PendingStatusActive, ExternalRef: "wc:rec1", MessageID: 911,
+	})
+	mockTG.resetCalls()
+	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
+		Chat:          telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		From:          telego.User{ID: 42, FirstName: "Admin"},
+		OldChatMember: &telego.ChatMemberLeft{Status: telego.MemberStatusLeft, User: telego.User{ID: 3001}},
+		NewChatMember: &telego.ChatMemberMember{Status: telego.MemberStatusMember, User: telego.User{ID: 3001}},
+	})
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec1"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected group join_request reconciled to approved, got ok=%v p=%+v", ok, p)
+	}
+	if len(mockTG.findCalls("editMessageText")) != 1 {
+		t.Fatalf("expected DM edited on manual approval")
+	}
+
+	// 2. join_request channel manual approval
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID: makePendingID(-1002, 3002, domain.ModeJoinRequest), ChatID: -1002, UserID: 3002, UserChatID: 30020,
+		Mode: domain.ModeJoinRequest, Status: store.PendingStatusActive, ExternalRef: "wc:rec2", MessageID: 912,
+	})
+	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
+		Chat:          telego.Chat{ID: -1002, Type: telego.ChatTypeChannel},
+		From:          telego.User{ID: 42, FirstName: "Admin"},
+		OldChatMember: &telego.ChatMemberLeft{Status: telego.MemberStatusLeft, User: telego.User{ID: 3002}},
+		NewChatMember: &telego.ChatMemberMember{Status: telego.MemberStatusMember, User: telego.User{ID: 3002}},
+	})
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec2"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected channel join_request reconciled to approved, got ok=%v p=%+v", ok, p)
+	}
+
+	// 3. post_join: bot's own restrict update is ignored; admin manual unmute -> approved; ban -> rejected; leave -> closed
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID: makePendingID(-1003, 3003, domain.ModePostJoin), ChatID: -1003, UserID: 3003,
+		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec3", MessageID: 913,
+	})
+	// Bot's own update must be ignored.
+	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
+		Chat:          telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
+		From:          telego.User{ID: svc.botID, IsBot: true},
+		OldChatMember: &telego.ChatMemberRestricted{Status: telego.MemberStatusRestricted, IsMember: true, CanSendMessages: false, User: telego.User{ID: 3003}},
+		NewChatMember: &telego.ChatMemberMember{Status: telego.MemberStatusMember, User: telego.User{ID: 3003}},
+	})
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec3"); !ok || p.Status != store.PendingStatusActive {
+		t.Fatalf("bot self update must be ignored, got ok=%v p=%+v", ok, p)
+	}
+	// Admin manual unmute -> approved.
+	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
+		Chat:          telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
+		From:          telego.User{ID: 42, FirstName: "Admin"},
+		OldChatMember: &telego.ChatMemberRestricted{Status: telego.MemberStatusRestricted, IsMember: true, CanSendMessages: false, User: telego.User{ID: 3003}},
+		NewChatMember: &telego.ChatMemberMember{Status: telego.MemberStatusMember, User: telego.User{ID: 3003}},
+	})
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec3"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected post_join manual unmute -> approved, got ok=%v p=%+v", ok, p)
+	}
+
+	// Admin manual ban -> rejected.
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID: makePendingID(-1003, 3004, domain.ModePostJoin), ChatID: -1003, UserID: 3004,
+		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec4", MessageID: 914,
+	})
+	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
+		Chat:          telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
+		From:          telego.User{ID: 42, FirstName: "Admin"},
+		OldChatMember: &telego.ChatMemberRestricted{Status: telego.MemberStatusRestricted, IsMember: true, User: telego.User{ID: 3004}},
+		NewChatMember: &telego.ChatMemberBanned{Status: telego.MemberStatusBanned, User: telego.User{ID: 3004}},
+	})
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec4"); !ok || p.Status != store.PendingStatusRejected {
+		t.Fatalf("expected post_join manual ban -> rejected, got ok=%v p=%+v", ok, p)
+	}
+
+	// User self-leave -> closed.
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID: makePendingID(-1003, 3005, domain.ModePostJoin), ChatID: -1003, UserID: 3005,
+		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec5", MessageID: 915,
+	})
+	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
+		Chat:          telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
+		From:          telego.User{ID: 3005, FirstName: "User"},
+		OldChatMember: &telego.ChatMemberRestricted{Status: telego.MemberStatusRestricted, IsMember: true, User: telego.User{ID: 3005}},
+		NewChatMember: &telego.ChatMemberLeft{Status: telego.MemberStatusLeft, User: telego.User{ID: 3005}},
+	})
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec5"); !ok || p.Status != store.PendingStatusClosed {
+		t.Fatalf("expected post_join leave -> closed, got ok=%v p=%+v", ok, p)
 	}
 }

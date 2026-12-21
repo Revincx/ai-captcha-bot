@@ -176,8 +176,22 @@
           evalDesc: "系统正在快速核对你的资料，通常只需要几秒钟，请不要关闭页面。",
           approvedTitle: "已通过审核",
           approvedDesc: "你的入群验证已经通过，欢迎加入群组！",
+          alreadyApprovedTitle: "已通过审核",
+          alreadyApprovedDesc: "你的申请已由管理员提前通过，无需重复验证。",
           rejectedTitle: "入群申请未通过",
           rejectedDesc: "很抱歉，你的入群申请没有通过审核。",
+          alreadyHandledTitle: "申请已处理或已失效",
+          alreadyHandledDesc: "你的入群申请可能已被管理员提前处理、取消或已失效，无需继续验证。如果仍未加入，请重新申请或联系管理员。",
+          userNotInChatTitle: "已不在群组中",
+          userNotInChatDesc: "你当前已不在群组中，无法完成验证放行。如需加入，请重新入群。",
+          botPermTitle: "验证已通过，但无法自动放行",
+          botPermDesc: "你已完成人机验证，但机器人缺少群组管理权限，暂时无法自动放行，请联系管理员手动处理。",
+          tgLimitTitle: "验证已通过，但无法加入",
+          tgLimitDesc: "你已完成人机验证，但 Telegram 限制了本次加入（例如加入的群组或频道数量已达上限），请调整后重新申请。",
+          resolveFailTitle: "验证已通过，但放行失败",
+          resolveFailDesc: "你已完成人机验证，但机器人在执行放行或处理申请时遇到 Telegram 错误。申请可能已被管理员处理或状态已变更，请联系管理员确认。",
+          resolveTransientTitle: "验证已通过，放行暂时失败",
+          resolveTransientDesc: "你已完成人机验证，但连接 Telegram 服务器超时或暂时出错。请稍后点击下方按钮重新检查状态，或联系管理员确认。",
           challengeTitle: "请完成人机验证",
           challengeDesc: "为了确认你是真人用户，请勾选下方验证框。",
           verifyingMsg: "正在核对验证结果，请稍候…",
@@ -211,8 +225,22 @@
           evalDesc: "系統正在快速核對你的資料，通常只需要幾秒鐘，請不要關閉頁面。",
           approvedTitle: "已通過審核",
           approvedDesc: "你的入群驗證已經通過，歡迎加入群組！",
+          alreadyApprovedTitle: "已通過審核",
+          alreadyApprovedDesc: "你的申請已由管理員提前通過，無需重複驗證。",
           rejectedTitle: "入群申請未通過",
           rejectedDesc: "很抱歉，你的入群申請沒有通過審核。",
+          alreadyHandledTitle: "申請已處理或已失效",
+          alreadyHandledDesc: "你的入群申請可能已被管理員提前處理、取消或已失效，無需繼續驗證。如果仍未加入，請重新申請或聯絡管理員。",
+          userNotInChatTitle: "已不在群組中",
+          userNotInChatDesc: "你目前已經不在群組中，無法完成驗證放行。如需加入，請重新入群。",
+          botPermTitle: "驗證已通過，但無法自動放行",
+          botPermDesc: "你已完成人機驗證，但機器人缺少群組管理權限，暫時無法自動放行，請聯絡管理員手動處理。",
+          tgLimitTitle: "驗證已通過，但無法加入",
+          tgLimitDesc: "你已完成人機驗證，但 Telegram 限制了本次加入（例如加入的群組或頻道數量已達上限），請調整後重新申請。",
+          resolveFailTitle: "驗證已通過，但放行失敗",
+          resolveFailDesc: "你已完成人機驗證，但機器人在執行放行或處理申請時遇到 Telegram 錯誤。申請可能已被管理員處理或狀態已變更，請聯絡管理員確認。",
+          resolveTransientTitle: "驗證已通過，放行暫時失敗",
+          resolveTransientDesc: "你已完成人機驗證，但連線 Telegram 伺服器逾時或暫時出錯。請稍後點擊下方按鈕重新檢查狀態，或聯絡管理員確認。",
           challengeTitle: "請完成人機驗證",
           challengeDesc: "為了確認你是真人用戶，請勾選下方驗證框。",
           verifyingMsg: "正在核對驗證結果，請稍候…",
@@ -246,8 +274,22 @@
           evalDesc: "Our automated check is running and usually finishes in a few seconds. Please keep this page open.",
           approvedTitle: "Approved",
           approvedDesc: "Your verification is complete. Welcome to the group!",
+          alreadyApprovedTitle: "Already approved",
+          alreadyApprovedDesc: "Your request was already approved by an administrator. No further verification is needed.",
           rejectedTitle: "Request declined",
           rejectedDesc: "Sorry, your join request was not approved.",
+          alreadyHandledTitle: "Request already handled",
+          alreadyHandledDesc: "Your join request may have already been handled by an administrator, withdrawn, or expired. If you are not in the group yet, please request to join again or contact an admin.",
+          userNotInChatTitle: "No longer in group",
+          userNotInChatDesc: "You are no longer in the group, so verification cannot be completed. Please rejoin if needed.",
+          botPermTitle: "Verified, but unable to approve automatically",
+          botPermDesc: "You passed the human check, but the bot lacks administrator permissions to complete approval. Please contact a group admin.",
+          tgLimitTitle: "Verified, but unable to join",
+          tgLimitDesc: "You passed the human check, but Telegram blocked joining (for example, your group/channel limit was reached). Please adjust and try again.",
+          resolveFailTitle: "Verified, but approval failed",
+          resolveFailDesc: "You passed the human check, but Telegram returned an error while completing approval. Your request may already have been handled or its status changed — please contact an admin to confirm.",
+          resolveTransientTitle: "Verified, approval temporarily unavailable",
+          resolveTransientDesc: "You passed the human check, but reaching Telegram timed out or failed temporarily. Please tap the button below later to re-check status, or contact an admin.",
           challengeTitle: "Complete human check",
           challengeDesc: "Please complete the check below to verify you are human.",
           verifyingMsg: "Submitting verification…",
@@ -278,6 +320,8 @@
           approvedDesc: "你的验证已经通过，欢迎加入频道！",
           rejectedTitle: "加入频道申请未通过",
           rejectedDesc: "很抱歉，你加入频道的申请没有通过审核。",
+          alreadyHandledDesc: "你加入频道的申请可能已被管理员提前处理、取消或已失效，无需继续验证。如果仍未加入，请重新申请或联系管理员。",
+          botPermDesc: "你已完成人机验证，但机器人缺少频道管理权限，暂时无法自动放行，请联系管理员手动处理。",
           expiredDesc: "本次验证链接已经过期，请重新申请加入频道。",
           forbiddenDesc: "这个验证链接只限申请人本人使用，请用申请加入频道的账号打开。",
           notFoundDesc: "这个验证链接无效或已被清理，请重新申请加入频道。"
@@ -288,6 +332,8 @@
           approvedDesc: "你的驗證已經通過，歡迎加入頻道！",
           rejectedTitle: "加入頻道申請未通過",
           rejectedDesc: "很抱歉，你加入頻道的申請沒有通過審核。",
+          alreadyHandledDesc: "你加入頻道的申請可能已被管理員提前處理、取消或已失效，無需繼續驗證。如果仍未加入，請重新申請或聯絡管理員。",
+          botPermDesc: "你已完成人機驗證，但機器人缺少頻道管理權限，暫時無法自動放行，請聯絡管理員手動處理。",
           expiredDesc: "本次驗證連結已經過期，請重新申請加入頻道。",
           forbiddenDesc: "這個驗證連結只限申請人本人使用，請用申請加入頻道的帳號開啟。",
           notFoundDesc: "這個驗證連結無效或已被清理，請重新申請加入頻道。"
@@ -298,6 +344,8 @@
           approvedDesc: "Your verification is complete. Welcome to the channel!",
           rejectedTitle: "Request declined",
           rejectedDesc: "Sorry, your request to join the channel was not approved.",
+          alreadyHandledDesc: "Your request to join the channel may have already been handled by an administrator, withdrawn, or expired. If you have not joined yet, please request again or contact an admin.",
+          botPermDesc: "You passed the human check, but the bot lacks administrator permissions for this channel. Please contact a channel admin.",
           expiredDesc: "This verification link has expired. Please request to join the channel again.",
           forbiddenDesc: "This verification link can only be used by the account that requested to join.",
           notFoundDesc: "This verification link is invalid or no longer active."
@@ -514,16 +562,28 @@
             cf_turnstile_response: cfToken
           });
           if (status === 200 && data.ok) {
-            showTerminal("ok", t.approvedTitle, t.approvedDesc, false);
+            if (data.code === "already_approved") {
+              showTerminal("ok", t.alreadyApprovedTitle, t.alreadyApprovedDesc, false);
+            } else {
+              showTerminal("ok", t.approvedTitle, t.approvedDesc, false);
+            }
             setTimeout(() => { try { tg.close(); } catch (_) {} }, 1800);
             return;
           }
-          if (status === 409 && data.state === "approved") {
+          if (data.state === "approved") {
             showTerminal("ok", t.approvedTitle, t.approvedDesc, false);
             return;
           }
-          if (status === 409 && data.state === "rejected") {
+          if (data.state === "rejected" || data.code === "already_rejected") {
             showTerminal("err", t.rejectedTitle, t.rejectedDesc, false);
+            return;
+          }
+          if (data.state === "handled" || data.code === "request_already_handled") {
+            showTerminal("warn", t.alreadyHandledTitle, t.alreadyHandledDesc, false);
+            return;
+          }
+          if (data.code === "user_not_in_chat") {
+            showTerminal("warn", t.userNotInChatTitle, t.userNotInChatDesc, false);
             return;
           }
           if (status === 410 || data.code === "expired") {
@@ -538,17 +598,31 @@
             showTerminal("err", t.tooManyTitle, t.tooManyDesc, false);
             return;
           }
+          if (data.code === "bot_permission_denied") {
+            showTerminal("err", t.botPermTitle, t.botPermDesc, false);
+            return;
+          }
+          if (data.code === "telegram_limit") {
+            showTerminal("warn", t.tgLimitTitle, t.tgLimitDesc, false);
+            return;
+          }
+          if (data.code === "resolve_transient" || (data.state === "resolve_error" && data.terminal === false)) {
+            showTerminal("warn", t.resolveTransientTitle, t.resolveTransientDesc, true);
+            return;
+          }
+          if (data.state === "resolve_error" || data.code === "resolve_failed") {
+            showTerminal("err", t.resolveFailTitle, t.resolveFailDesc, false);
+            return;
+          }
           if (typeof data.attempts_left === "number") {
             currentSession.attempts_left = data.attempts_left;
             updateMeta(currentSession.expires_at, currentSession.attempts_left);
           }
-          setNotice(data.code === "resolve_failed" ? t.resolveFail : t.turnstileFail, false);
+          setNotice(t.turnstileFail, false);
           elRetry.classList.remove("hidden");
           resetWidget();
         } catch (_) {
-          setNotice(t.networkErr, false);
-          elRetry.classList.remove("hidden");
-          resetWidget();
+          showTerminal("warn", t.resolveTransientTitle, t.networkErr, true);
         } finally {
           submitting = false;
         }
@@ -602,6 +676,9 @@
             case "rejected":
               showTerminal("err", t.rejectedTitle, t.rejectedDesc, false);
               return;
+            case "handled":
+              showTerminal("warn", t.alreadyHandledTitle, t.alreadyHandledDesc, false);
+              return;
             case "expired":
               showTerminal("warn", t.expiredTitle, t.expiredDesc, false);
               return;
@@ -649,7 +726,7 @@
       }
 
       elRetry.addEventListener("click", function () {
-        if (currentSession && widgetId !== null && window.turnstile) {
+        if (!elTurnstile.classList.contains("hidden") && currentSession && widgetId !== null && window.turnstile) {
           setNotice("");
           elRetry.classList.add("hidden");
           resetWidget();

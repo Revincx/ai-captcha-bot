@@ -286,6 +286,7 @@ type fakeResolver struct {
 	resolvedCalls int
 	lastApprove   bool
 	lastRef       string
+	nextErr       error
 	groupTitle    string
 	groupLang     string
 	chatType      string
@@ -294,6 +295,11 @@ type fakeResolver struct {
 func (f *fakeResolver) ResolvePending(ctx context.Context, chatID, userID int64, approve bool, externalRef string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.nextErr != nil {
+		err := f.nextErr
+		f.nextErr = nil
+		return err
+	}
 	p, ok, err := f.pendingRepo.GetActive(ctx, chatID, userID)
 	if err != nil {
 		return err
@@ -634,5 +640,214 @@ func writeSelfSignedCert(t *testing.T, certPath, keyPath string) {
 	}
 	if err := os.WriteFile(keyPath, keyOut, 0o600); err != nil {
 		t.Fatalf("write key: %v", err)
+	}
+}
+
+func TestServer_ClosedStatusAndClassifiedResolveErrors(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	botToken := "987654:test_bot_token"
+
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(TurnstileResult{
+			Success:  true,
+			Hostname: "cap.example.com",
+			Action:   ExpectedAction,
+		})
+	}))
+	defer cfSrv.Close()
+
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	res := &fakeResolver{pendingRepo: st.Pending, groupTitle: "Test Group", groupLang: "zh-hans"}
+	cfg := config.WebCaptchaConfig{
+		Enabled:        true,
+		ListenAddr:     "127.0.0.1:0",
+		PublicURL:      "https://cap.example.com",
+		ChallengeTTL:   5 * time.Minute,
+		InitDataMaxAge: 5 * time.Minute,
+		OnTimeout:      config.WebCaptchaOnTimeoutReject,
+		MaxAttempts:    3,
+		Turnstile: config.TurnstileConfig{
+			SiteKey:          "site_test",
+			SecretKey:        "secret_test",
+			VerifyURL:        cfSrv.URL,
+			Timeout:          5 * time.Second,
+			ExpectedHostname: "cap.example.com",
+		},
+	}
+	srv, err := NewServer(cfg, botToken, st.Pending, res, slog.Default())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.nowFn = func() time.Time { return now }
+	srv.limiter = newIPRateLimiter(1000, time.Minute)
+
+	userInit := signInitData(botToken, map[string]string{
+		"auth_date": strconv.FormatInt(now.Unix(), 10),
+		"user":      makeUserJSON(100, false, "zh-CN"),
+	})
+
+	// 1. Closed status -> /api/session returns state=handled, /api/verify returns 409 handled.
+	rawClosed, refClosed, _ := GenerateToken()
+	_ = st.Pending.Upsert(context.Background(), store.PendingVerification{
+		ID: "-1001:100:join_request", ChatID: -1001, UserID: 100,
+		Mode: domain.ModeJoinRequest, Status: store.PendingStatusClosed,
+		ExternalRef: refClosed, ExpiresAt: now.Add(5 * time.Minute),
+	})
+	code, body, _ := postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: rawClosed, InitData: userInit})
+	if code != http.StatusOK || body["state"] != "handled" {
+		t.Fatalf("expected 200 state=handled for closed pending, got code=%d body=%v", code, body)
+	}
+	code, body, _ = postAPI(t, srv.Handler(), "/api/verify", verifyRequest{Token: rawClosed, InitData: userInit, CFTurnstileResponse: "ok"})
+	if code != http.StatusConflict || body["state"] != "handled" || body["code"] != ResolveCodeRequestAlreadyHandled {
+		t.Fatalf("expected 409 handled for closed verify, got code=%d body=%v", code, body)
+	}
+
+	// 2. Classified ResolveError mappings & attempt clearing on terminal errors.
+	cases := []struct {
+		name         string
+		resolveErr   *ResolveError
+		wantStatus   int
+		wantOK       bool
+		wantState    string
+		wantCode     string
+		wantTermSet  bool
+		wantTerminal bool
+		wantCleared  bool
+	}{
+		{
+			name:        "already_approved",
+			resolveErr:  &ResolveError{Code: ResolveCodeAlreadyApproved, State: "approved", Terminal: true},
+			wantStatus:  http.StatusOK,
+			wantOK:      true,
+			wantState:   "approved",
+			wantCode:    ResolveCodeAlreadyApproved,
+			wantCleared: true,
+		},
+		{
+			name:         "request_already_handled",
+			resolveErr:   &ResolveError{Code: ResolveCodeRequestAlreadyHandled, State: "handled", Terminal: true},
+			wantStatus:   http.StatusConflict,
+			wantOK:       false,
+			wantState:    "handled",
+			wantCode:     ResolveCodeRequestAlreadyHandled,
+			wantTermSet:  true,
+			wantTerminal: true,
+			wantCleared:  true,
+		},
+		{
+			name:         "already_rejected",
+			resolveErr:   &ResolveError{Code: ResolveCodeAlreadyRejected, State: "rejected", Terminal: true},
+			wantStatus:   http.StatusConflict,
+			wantOK:       false,
+			wantState:    "rejected",
+			wantCode:     ResolveCodeAlreadyRejected,
+			wantTermSet:  true,
+			wantTerminal: true,
+			wantCleared:  true,
+		},
+		{
+			name:         "user_not_in_chat",
+			resolveErr:   &ResolveError{Code: ResolveCodeUserNotInChat, State: "handled", Terminal: true},
+			wantStatus:   http.StatusConflict,
+			wantOK:       false,
+			wantState:    "handled",
+			wantCode:     ResolveCodeUserNotInChat,
+			wantTermSet:  true,
+			wantTerminal: true,
+			wantCleared:  true,
+		},
+		{
+			name:         "bot_permission_denied",
+			resolveErr:   &ResolveError{Code: ResolveCodeBotPermissionDenied, State: "resolve_error", Terminal: true},
+			wantStatus:   http.StatusBadGateway,
+			wantOK:       false,
+			wantState:    "resolve_error",
+			wantCode:     ResolveCodeBotPermissionDenied,
+			wantTermSet:  true,
+			wantTerminal: true,
+			wantCleared:  true,
+		},
+		{
+			name:         "telegram_limit",
+			resolveErr:   &ResolveError{Code: ResolveCodeTelegramLimit, State: "resolve_error", Terminal: true},
+			wantStatus:   http.StatusConflict,
+			wantOK:       false,
+			wantState:    "resolve_error",
+			wantCode:     ResolveCodeTelegramLimit,
+			wantTermSet:  true,
+			wantTerminal: true,
+			wantCleared:  true,
+		},
+		{
+			name:         "resolve_transient",
+			resolveErr:   &ResolveError{Code: ResolveCodeTransient, State: "resolve_error", Terminal: false},
+			wantStatus:   http.StatusBadGateway,
+			wantOK:       false,
+			wantState:    "resolve_error",
+			wantCode:     ResolveCodeTransient,
+			wantTermSet:  true,
+			wantTerminal: false,
+			wantCleared:  false,
+		},
+		{
+			name:         "resolve_failed",
+			resolveErr:   &ResolveError{Code: ResolveCodeFailed, State: "resolve_error", Terminal: true},
+			wantStatus:   http.StatusBadGateway,
+			wantOK:       false,
+			wantState:    "resolve_error",
+			wantCode:     ResolveCodeFailed,
+			wantTermSet:  true,
+			wantTerminal: true,
+			wantCleared:  true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rawTok, ref, _ := GenerateToken()
+			_ = st.Pending.Upsert(context.Background(), store.PendingVerification{
+				ID: "-1001:100:join_request", ChatID: -1001, UserID: 100,
+				Mode: domain.ModeJoinRequest, Status: store.PendingStatusActive,
+				ExternalRef: ref, ExpiresAt: now.Add(5 * time.Minute),
+			})
+			srv.attempts.increment(ref, time.Minute, now)
+			res.nextErr = tc.resolveErr
+
+			gotStatus, gotBody, _ := postAPI(t, srv.Handler(), "/api/verify", verifyRequest{
+				Token: rawTok, InitData: userInit, CFTurnstileResponse: "ok",
+			})
+			if gotStatus != tc.wantStatus {
+				t.Fatalf("status=%d want=%d body=%v", gotStatus, tc.wantStatus, gotBody)
+			}
+			if gotBody["ok"] != tc.wantOK || gotBody["state"] != tc.wantState || gotBody["code"] != tc.wantCode {
+				t.Fatalf("unexpected body=%v want ok=%v state=%q code=%q", gotBody, tc.wantOK, tc.wantState, tc.wantCode)
+			}
+			if tc.wantTermSet {
+				if term, ok := gotBody["terminal"].(bool); !ok || term != tc.wantTerminal {
+					t.Fatalf("unexpected terminal=%v want=%v body=%v", gotBody["terminal"], tc.wantTerminal, gotBody)
+				}
+			}
+			cnt := srv.attempts.count(ref, now)
+			if tc.wantCleared && cnt != 0 {
+				t.Fatalf("expected attempts cleared on terminal result, got %d", cnt)
+			}
+			if !tc.wantCleared && cnt == 0 {
+				t.Fatalf("expected attempts preserved on non-terminal result")
+			}
+		})
+	}
+
+	// 3. Sanity check: verify.html must not auto-reset Turnstile on resolve_failed.
+	page := string(verifyPageHTML)
+	if strings.Contains(page, `data.code === "resolve_failed" ? t.resolveFail : t.turnstileFail`) {
+		t.Fatal("verify.html still contains old resolve_failed resetWidget branch")
+	}
+	if !strings.Contains(page, `request_already_handled`) || !strings.Contains(page, `resolve_transient`) {
+		t.Fatal("verify.html missing classified resolve error handlers")
 	}
 }

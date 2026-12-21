@@ -295,6 +295,8 @@ const (
 	KeyFallbackDMExpiredChannel    Key = "fallback.dm.expired.channel"
 	KeyFallbackDMRejected          Key = "fallback.dm.rejected"
 	KeyFallbackDMRejectedChannel   Key = "fallback.dm.rejected.channel"
+	KeyFallbackDMClosed            Key = "fallback.dm.closed"
+	KeyFallbackDMClosedChannel     Key = "fallback.dm.closed.channel"
 )
 
 var catalogs = map[Locale]map[Key]string{

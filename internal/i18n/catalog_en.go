@@ -311,4 +311,6 @@ var catalogEN = map[Key]string{
 	KeyFallbackDMExpiredChannel:    "⌛ Your verification link for channel <b>%s</b> has expired. Please request to join the channel again.",
 	KeyFallbackDMRejected:          "🚫 Your join request for <b>%s</b> was not approved.",
 	KeyFallbackDMRejectedChannel:   "🚫 Your request to join channel <b>%s</b> was not approved.",
+	KeyFallbackDMClosed:            "ℹ️ Your join request for <b>%s</b> was already handled or is no longer active.",
+	KeyFallbackDMClosedChannel:     "ℹ️ Your request to join channel <b>%s</b> was already handled or is no longer active.",
 }

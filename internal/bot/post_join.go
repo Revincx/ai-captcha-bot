@@ -203,7 +203,80 @@ func (s *Service) cleanupRejectedLeftChatMemberMessage(ctx context.Context, msg 
 }
 
 func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpdated) error {
+	s.reconcilePendingFromChatMember(ctx, update)
 	return s.processPostJoinMember(ctx, update)
+}
+
+// reconcilePendingFromChatMember syncs manual administrator actions (or user departure)
+// into active/evaluating pending_verifications so Web Captcha sessions immediately reflect
+// the latest state and timeouts never undo an admin's manual decision.
+func (s *Service) reconcilePendingFromChatMember(ctx context.Context, update telego.ChatMemberUpdated) {
+	if s.store == nil || s.store.Pending == nil || update.NewChatMember == nil {
+		return
+	}
+	user := update.NewChatMember.MemberUser()
+	if user.ID == 0 || user.ID == s.botID || user.IsBot {
+		return
+	}
+	// Never treat the bot's own restrict/approve/kick updates as manual admin actions.
+	if s.botID != 0 && update.From.ID == s.botID {
+		return
+	}
+
+	pending, found, err := s.store.Pending.GetActiveOrEvaluating(ctx, update.Chat.ID, user.ID)
+	if err != nil || !found {
+		return
+	}
+
+	mu := s.lockPending(pending.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	pending, found, err = s.store.Pending.GetActiveOrEvaluating(ctx, update.Chat.ID, user.ID)
+	if err != nil || !found {
+		return
+	}
+
+	var targetStatus, verdict, action string
+	switch pending.Mode {
+	case domain.ModeJoinRequest:
+		if isActiveChatMember(update.NewChatMember) {
+			targetStatus = store.PendingStatusApproved
+			verdict = string(domain.VerdictApprove)
+			action = "admin_manual_approve"
+		} else if update.NewChatMember.MemberStatus() == telego.MemberStatusBanned {
+			targetStatus = store.PendingStatusRejected
+			verdict = string(domain.VerdictReject)
+			action = "admin_manual_reject"
+		}
+	case domain.ModePostJoin:
+		if isNewMemberJoin(update) {
+			return
+		}
+		if isUnrestrictedChatMember(update.NewChatMember) {
+			targetStatus = store.PendingStatusApproved
+			verdict = string(domain.VerdictApprove)
+			action = "admin_manual_unrestrict"
+		} else if update.NewChatMember.MemberStatus() == telego.MemberStatusBanned {
+			targetStatus = store.PendingStatusRejected
+			verdict = string(domain.VerdictReject)
+			action = "admin_manual_ban"
+		} else if update.NewChatMember.MemberStatus() == telego.MemberStatusLeft {
+			targetStatus = store.PendingStatusClosed
+			verdict = "closed"
+			action = "member_left_pending"
+		}
+	}
+
+	if targetStatus == "" {
+		return
+	}
+
+	groupCfg, err := s.getGroupConfig(ctx, update.Chat.ID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "load group config during chat_member reconcile failed", "chat_id", update.Chat.ID, "err", err)
+	}
+	s.finalizePendingRecord(ctx, pending, groupCfg, pending.Status, targetStatus, verdict, action, pending.ExternalRef, false)
 }
 
 func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatMemberUpdated) error {

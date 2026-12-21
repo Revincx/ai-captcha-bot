@@ -311,4 +311,6 @@ var catalogZhHant = map[Key]string{
 	KeyFallbackDMExpiredChannel:    "⌛ 頻道 <b>%s</b> 的驗證連結已過期，請重新申請加入頻道。",
 	KeyFallbackDMRejected:          "🚫 群組 <b>%s</b> 的入群申請未通過。",
 	KeyFallbackDMRejectedChannel:   "🚫 你加入頻道 <b>%s</b> 的申請未通過。",
+	KeyFallbackDMClosed:            "ℹ️ 群組 <b>%s</b> 的入群申請已被管理員處理或已失效，本次驗證已結束。",
+	KeyFallbackDMClosedChannel:     "ℹ️ 你加入頻道 <b>%s</b> 的申請已被管理員處理或已失效，本次驗證已結束。",
 }

@@ -2,6 +2,7 @@ package bot
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"html"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mymmrac/telego"
+	"github.com/mymmrac/telego/telegoapi"
 	th "github.com/mymmrac/telego/telegohandler"
 	tu "github.com/mymmrac/telego/telegoutil"
 
@@ -21,6 +23,7 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/provider"
 	"github.com/revincx/ai-captcha-bot/internal/store"
+	"github.com/revincx/ai-captcha-bot/internal/webcaptcha"
 )
 
 // Service orchestrates Telegram updates, user profile collection, AI evaluation,
@@ -503,7 +506,9 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 
 	var action string
 	var status string
+	verdict := string(domain.VerdictReject)
 	if approve {
+		verdict = string(domain.VerdictApprove)
 		status = store.PendingStatusApproved
 		switch pending.Mode {
 		case domain.ModeJoinRequest:
@@ -512,7 +517,18 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 					ChatJoinRequestQueryID: pending.QueryID,
 					Result:                 "approve",
 				}); err != nil {
-					return err
+					if isQueryIDInvalidError(err) {
+						if fbErr := s.bot.ApproveChatJoinRequest(ctx, &telego.ApproveChatJoinRequestParams{
+							ChatID: telego.ChatID{ID: chatID},
+							UserID: userID,
+						}); fbErr == nil {
+							action = "approve_pending_fallback"
+							break
+						} else {
+							return s.classifyTelegramResolveError(ctx, pending, groupCfg, true, externalRef, fbErr)
+						}
+					}
+					return s.classifyTelegramResolveError(ctx, pending, groupCfg, true, externalRef, err)
 				}
 				action = "guard_approve_pending"
 			} else {
@@ -520,13 +536,27 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 					ChatID: telego.ChatID{ID: chatID},
 					UserID: userID,
 				}); err != nil {
-					return err
+					return s.classifyTelegramResolveError(ctx, pending, groupCfg, true, externalRef, err)
 				}
 				action = "approve_pending"
 			}
 		case domain.ModePostJoin:
+			if member, ok := s.getChatMemberBestEffort(ctx, chatID, userID); ok {
+				if isUnrestrictedChatMember(member) {
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusApproved, string(domain.VerdictApprove), "already_unrestricted_approved", externalRef, false)
+					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyApproved, State: "approved", Terminal: true}
+				}
+				if member.MemberStatus() == telego.MemberStatusBanned {
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "already_banned_rejected", externalRef, false)
+					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyRejected, State: "rejected", Terminal: true}
+				}
+				if member.MemberStatus() == telego.MemberStatusLeft {
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, false)
+					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeUserNotInChat, State: "handled", Terminal: true}
+				}
+			}
 			if err := s.restoreMemberPermissions(ctx, chatID, userID); err != nil {
-				return err
+				return s.classifyTelegramResolveError(ctx, pending, groupCfg, true, externalRef, err)
 			}
 			action = "unrestrict_pending"
 		default:
@@ -541,7 +571,7 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 					ChatJoinRequestQueryID: pending.QueryID,
 					Result:                 "decline",
 				}); err != nil {
-					return err
+					return s.classifyTelegramResolveError(ctx, pending, groupCfg, false, externalRef, err)
 				}
 				action = "guard_decline_pending"
 			} else {
@@ -549,17 +579,27 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 					ChatID: telego.ChatID{ID: chatID},
 					UserID: userID,
 				}); err != nil {
-					return err
+					return s.classifyTelegramResolveError(ctx, pending, groupCfg, false, externalRef, err)
 				}
 				action = "decline_pending"
 			}
 		case domain.ModePostJoin:
+			if member, ok := s.getChatMemberBestEffort(ctx, chatID, userID); ok {
+				if member.MemberStatus() == telego.MemberStatusBanned {
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "already_banned_rejected", externalRef, false)
+					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyRejected, State: "rejected", Terminal: true}
+				}
+				if member.MemberStatus() == telego.MemberStatusLeft {
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, false)
+					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeUserNotInChat, State: "handled", Terminal: true}
+				}
+			}
 			if groupCfg.FailAction != domain.FailActionMute {
 				s.joinMsgTracker.RecordRejection(chatID, userID)
 			}
 			act, err := s.applyPostJoinFailAction(ctx, chatID, userID, groupCfg.FailAction)
 			if err != nil {
-				return err
+				return s.classifyTelegramResolveError(ctx, pending, groupCfg, false, externalRef, err)
 			}
 			action = act + "_pending"
 		default:
@@ -567,39 +607,183 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		}
 	}
 
-	transitioned, err := s.store.Pending.TransitionStatus(ctx, pending.ID, store.PendingStatusActive, status, externalRef)
+	s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, status, verdict, action, externalRef, !approve)
+	return nil
+}
+
+func (s *Service) finalizePendingRecord(
+	ctx context.Context,
+	pending *store.PendingVerification,
+	groupCfg domain.GroupConfig,
+	fromStatus, targetStatus, verdict, action, externalRef string,
+	deleteServiceMsg bool,
+) {
+	transitioned, err := s.store.Pending.TransitionStatus(ctx, pending.ID, fromStatus, targetStatus, externalRef)
 	if err != nil {
-		s.logger.Warn("update pending status failed", "id", pending.ID, "err", err)
+		s.logger.WarnContext(ctx, "update pending status failed", "id", pending.ID, "target", targetStatus, "err", err)
 	} else if !transitioned {
-		s.logger.Warn("pending status already transitioned", "id", pending.ID, "target", status)
+		s.logger.WarnContext(ctx, "pending status already transitioned", "id", pending.ID, "from", fromStatus, "target", targetStatus)
 	}
 
-	s.cleanupPromptMessage(ctx, *pending, groupCfg, status, !approve)
+	s.cleanupPromptMessage(ctx, *pending, groupCfg, targetStatus, deleteServiceMsg)
 
 	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
-		ChatID: chatID,
-		UserID: userID,
-		Mode:   pending.Mode,
-		Verdict: func() string {
-			if approve {
-				return string(domain.VerdictApprove)
-			}
-			return string(domain.VerdictReject)
-		}(),
+		ChatID:    pending.ChatID,
+		UserID:    pending.UserID,
+		Mode:      pending.Mode,
+		Verdict:   verdict,
 		Action:    action,
 		Result:    pending.Result,
 		CreatedAt: time.Now().UTC(),
 	})
 	s.logger.InfoContext(ctx, "pending verification resolved",
-		"chat_id", chatID,
-		"user_id", userID,
+		"chat_id", pending.ChatID,
+		"user_id", pending.UserID,
 		"pending_id", pending.ID,
 		"mode", string(pending.Mode),
-		"approve", approve,
+		"target_status", targetStatus,
+		"verdict", verdict,
 		"action", action,
 		"external_ref", externalRef,
 	)
-	return nil
+}
+
+func telegramErrInfo(err error) (code int, upperDesc string, isTelegramAPI bool) {
+	if err == nil {
+		return 0, "", false
+	}
+	var tgErr *telegoapi.Error
+	if errors.As(err, &tgErr) && tgErr != nil {
+		return tgErr.ErrorCode, strings.ToUpper(tgErr.Description), true
+	}
+	return 0, strings.ToUpper(err.Error()), false
+}
+
+func isQueryIDInvalidError(err error) bool {
+	_, upperDesc, _ := telegramErrInfo(err)
+	return strings.Contains(upperDesc, "QUERY_ID_INVALID")
+}
+
+func isActiveChatMember(m telego.ChatMember) bool {
+	if m == nil {
+		return false
+	}
+	switch m.MemberStatus() {
+	case telego.MemberStatusMember, telego.MemberStatusAdministrator, telego.MemberStatusCreator:
+		return true
+	case telego.MemberStatusRestricted:
+		if r, ok := m.(*telego.ChatMemberRestricted); ok {
+			return r.IsMember
+		}
+	}
+	return false
+}
+
+func isUnrestrictedChatMember(m telego.ChatMember) bool {
+	if m == nil {
+		return false
+	}
+	switch m.MemberStatus() {
+	case telego.MemberStatusMember, telego.MemberStatusAdministrator, telego.MemberStatusCreator:
+		return true
+	case telego.MemberStatusRestricted:
+		if r, ok := m.(*telego.ChatMemberRestricted); ok {
+			return r.IsMember && r.CanSendMessages
+		}
+	}
+	return false
+}
+
+func (s *Service) getChatMemberBestEffort(ctx context.Context, chatID, userID int64) (telego.ChatMember, bool) {
+	if s.bot == nil {
+		return nil, false
+	}
+	member, err := s.bot.GetChatMember(ctx, &telego.GetChatMemberParams{
+		ChatID: telego.ChatID{ID: chatID},
+		UserID: userID,
+	})
+	if err != nil || member == nil {
+		return nil, false
+	}
+	return member, true
+}
+
+func (s *Service) classifyTelegramResolveError(
+	ctx context.Context,
+	pending *store.PendingVerification,
+	groupCfg domain.GroupConfig,
+	approve bool,
+	externalRef string,
+	apiCallErr error,
+) error {
+	errCode, upperDesc, isTG := telegramErrInfo(apiCallErr)
+
+	// 1. User is already in the group/channel.
+	if strings.Contains(upperDesc, "USER_ALREADY_PARTICIPANT") {
+		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusApproved, string(domain.VerdictApprove), "already_participant_approved", externalRef, false)
+		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyApproved, State: "approved", Terminal: true, Err: apiCallErr}
+	}
+
+	// 2. Join request or Guard query no longer exists (handled by admin or withdrawn by user).
+	if strings.Contains(upperDesc, "HIDE_REQUESTER_MISSING") || strings.Contains(upperDesc, "QUERY_ID_INVALID") {
+		if member, ok := s.getChatMemberBestEffort(ctx, pending.ChatID, pending.UserID); ok {
+			if isActiveChatMember(member) {
+				s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusApproved, string(domain.VerdictApprove), "already_approved_reconciled", externalRef, false)
+				return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyApproved, State: "approved", Terminal: true, Err: apiCallErr}
+			}
+			if member.MemberStatus() == telego.MemberStatusBanned {
+				s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "already_rejected_reconciled", externalRef, false)
+				return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyRejected, State: "rejected", Terminal: true, Err: apiCallErr}
+			}
+		}
+		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "request_already_handled", externalRef, false)
+		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeRequestAlreadyHandled, State: "handled", Terminal: true, Err: apiCallErr}
+	}
+
+	// 3. User is no longer a participant in post_join mode.
+	if strings.Contains(upperDesc, "USER_NOT_PARTICIPANT") {
+		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, false)
+		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeUserNotInChat, State: "handled", Terminal: true, Err: apiCallErr}
+	}
+
+	// 4. Target user is already an admin/owner.
+	if strings.Contains(upperDesc, "USER_IS_ADMINISTRATOR") ||
+		strings.Contains(upperDesc, "CAN'T RESTRICT CHAT OWNER") ||
+		strings.Contains(upperDesc, "CAN'T REMOVE CHAT OWNER") {
+		if approve {
+			s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusApproved, string(domain.VerdictApprove), "already_admin_approved", externalRef, false)
+			return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyApproved, State: "approved", Terminal: true, Err: apiCallErr}
+		}
+		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "target_is_admin", externalRef, false)
+		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeBotPermissionDenied, State: "resolve_error", Terminal: true, Err: apiCallErr}
+	}
+
+	// 5. Bot lacks admin rights or was kicked/removed.
+	if (isTG && errCode == http.StatusForbidden) ||
+		strings.Contains(upperDesc, "CHAT_ADMIN_REQUIRED") ||
+		strings.Contains(upperDesc, "NOT ENOUGH RIGHTS") ||
+		strings.Contains(upperDesc, "HAVE NO RIGHTS") ||
+		strings.Contains(upperDesc, "BOT WAS KICKED") ||
+		strings.Contains(upperDesc, "BOT IS NOT A MEMBER") ||
+		strings.Contains(upperDesc, "CHAT_WRITE_FORBIDDEN") ||
+		strings.Contains(upperDesc, "METHOD IS AVAILABLE ONLY FOR SUPERGROUPS") {
+		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeBotPermissionDenied, State: "resolve_error", Terminal: true, Err: apiCallErr}
+	}
+
+	// 6. Telegram user/chat capacity limits.
+	if strings.Contains(upperDesc, "USER_CHANNELS_TOO_MUCH") ||
+		strings.Contains(upperDesc, "CHANNELS_TOO_MUCH") ||
+		strings.Contains(upperDesc, "USERS_TOO_MUCH") {
+		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeTelegramLimit, State: "resolve_error", Terminal: true, Err: apiCallErr}
+	}
+
+	// 7. Transient network / timeout / rate-limit / server errors.
+	if errors.Is(apiCallErr, context.DeadlineExceeded) || !isTG || errCode == http.StatusTooManyRequests || errCode >= http.StatusInternalServerError {
+		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeTransient, State: "resolve_error", Terminal: false, Err: apiCallErr}
+	}
+
+	// 8. Other non-retryable 4xx Telegram API errors.
+	return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeFailed, State: "resolve_error", Terminal: true, Err: apiCallErr}
 }
 
 // StartPendingExpirySweeper periodically enforces Web Captcha challenge timeouts until ctx is cancelled.
@@ -694,6 +878,20 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 				action = "timeout_decline"
 			}
 		case domain.ModePostJoin:
+			if member, ok := s.getChatMemberBestEffort(ctx, cur.ChatID, cur.UserID); ok {
+				if isUnrestrictedChatMember(member) {
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusApproved, string(domain.VerdictApprove), "timeout_already_approved", cur.ExternalRef, false)
+					return nil
+				}
+				if member.MemberStatus() == telego.MemberStatusBanned {
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusRejected, string(domain.VerdictReject), "timeout_already_banned", cur.ExternalRef, false)
+					return nil
+				}
+				if member.MemberStatus() == telego.MemberStatusLeft {
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusClosed, "closed", "timeout_already_left", cur.ExternalRef, false)
+					return nil
+				}
+			}
 			// Always kick on captcha timeout — never permanently ban even if group fail_action is ban.
 			s.joinMsgTracker.RecordRejection(cur.ChatID, cur.UserID)
 			if _, err := s.applyPostJoinFailAction(ctx, cur.ChatID, cur.UserID, domain.FailActionKick); err != nil {
@@ -778,6 +976,12 @@ func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerif
 				key = i18n.KeyFallbackDMRejectedChannel
 			} else {
 				key = i18n.KeyFallbackDMRejected
+			}
+		case store.PendingStatusClosed:
+			if isChannel {
+				key = i18n.KeyFallbackDMClosedChannel
+			} else {
+				key = i18n.KeyFallbackDMClosed
 			}
 		default:
 			if isChannel {

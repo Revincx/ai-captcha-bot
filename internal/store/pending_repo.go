@@ -17,6 +17,7 @@ const (
 	PendingStatusApproved   = "approved"
 	PendingStatusRejected   = "rejected"
 	PendingStatusExpired    = "expired"
+	PendingStatusClosed     = "closed"
 )
 
 // PendingVerification tracks users/join-requests held pending for uncertain/error/timeout cases
@@ -99,6 +100,26 @@ func (r *PendingRepo) GetActive(ctx context.Context, chatID, userID int64) (*Pen
 		 WHERE chat_id = ? AND user_id = ? AND status = ?
 		 ORDER BY updated_at DESC LIMIT 1`,
 		chatID, userID, PendingStatusActive,
+	)
+	p, err := scanPending(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	return p, true, nil
+}
+
+// GetActiveOrEvaluating returns the latest pending or evaluating verification record for (chatID, userID).
+func (r *PendingRepo) GetActiveOrEvaluating(ctx context.Context, chatID, userID int64) (*PendingVerification, bool, error) {
+	row := r.db.QueryRowContext(
+		ctx,
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, service_message_id, result_json, expires_at, created_at, updated_at
+		 FROM pending_verifications
+		 WHERE chat_id = ? AND user_id = ? AND status IN (?, ?)
+		 ORDER BY updated_at DESC LIMIT 1`,
+		chatID, userID, PendingStatusActive, PendingStatusEvaluating,
 	)
 	p, err := scanPending(row)
 	if errors.Is(err, sql.ErrNoRows) {

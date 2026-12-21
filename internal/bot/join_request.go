@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"strings"
 	"time"
 
 	"github.com/mymmrac/telego"
@@ -507,6 +508,23 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 				"result", answer,
 				"err", err,
 			)
+			_, upperDesc, _ := telegramErrInfo(err)
+			switch {
+			case strings.Contains(upperDesc, "USER_ALREADY_PARTICIPANT"):
+				targetStat = store.PendingStatusApproved
+			case strings.Contains(upperDesc, "HIDE_REQUESTER_MISSING"), strings.Contains(upperDesc, "QUERY_ID_INVALID"):
+				if member, ok := s.getChatMemberBestEffort(ctx, chatID, userID); ok {
+					if isActiveChatMember(member) {
+						targetStat = store.PendingStatusApproved
+					} else if member.MemberStatus() == telego.MemberStatusBanned {
+						targetStat = store.PendingStatusRejected
+					} else {
+						targetStat = store.PendingStatusClosed
+					}
+				} else {
+					targetStat = store.PendingStatusClosed
+				}
+			}
 		}
 		_, _ = s.store.Pending.TransitionStatus(ctx, pendingID, store.PendingStatusEvaluating, targetStat, externalRef)
 	}
