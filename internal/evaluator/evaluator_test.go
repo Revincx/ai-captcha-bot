@@ -227,7 +227,7 @@ func TestNormalizeAndCacheReevaluation(t *testing.T) {
 		CacheEnabled:               true,
 		CacheTTLSec:                3600,
 	})
-	_ = config.ProviderAIStudio
+	_ = config.ProviderGemini
 	_ = cache.NewDecisionCache(nil, config.CacheKeyUserGroup, 10, nil)
 
 	req := BuildDecisionRequest(cfg, domain.UserProfile{UserID: 1, FirstName: "Bob"}, "gemini-decision-2")
@@ -243,8 +243,9 @@ func TestNormalizeAndCacheReevaluation(t *testing.T) {
 		Usage:     provider.Usage{InputTokens: 120},
 		LatencyMs: 145,
 	}
-	fakeProv, _ := provider.NewAIStudioProvider("studio", config.ProviderConfig{
-		Type:   config.ProviderAIStudio,
+	fakeProv, _ := provider.NewGeminiProvider("gem", config.ProviderConfig{
+		Type:   config.ProviderGemini,
+		Model:  "gemini-decision-2",
 		APIKey: "dummy",
 	}, nil, 0)
 
@@ -285,7 +286,7 @@ func TestEvaluator_DebugAndInfoLogging(t *testing.T) {
 		DefaultProvider: "studio",
 		Timeout:         5 * time.Second,
 		Providers: map[string]config.ProviderConfig{
-			"studio": {Type: config.ProviderAIStudio, APIKey: "secret-eval-key", BaseURL: srv.URL},
+			"studio": {Type: config.ProviderGemini, Model: "gemini-decision-2", APIKey: "secret-eval-key", BaseURL: srv.URL},
 		},
 	}
 	reg, err := provider.NewRegistry(context.Background(), aiCfg, srv.Client(), logger)
@@ -805,4 +806,80 @@ func TestApplyPolicy_CustomRulesPrecedence(t *testing.T) {
 			t.Fatalf("expected reject with default 0.70 threshold, got %s", res.Verdict)
 		}
 	})
+}
+
+func TestEvaluator_OpenAIAndJevEndToEnd(t *testing.T) {
+	openAISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "gpt-6-luna",
+			"answers": [
+				{"type": "choice", "name": "detected_language", "choice": "en", "confidence": 0.96},
+				{"type": "choice", "name": "overall_risk", "choice": "safe", "confidence": 0.92},
+				{"type": "score", "name": "spam_score", "score": 0.4, "confidence": 0.9}
+			],
+			"usage": {"input_tokens": 90, "output_tokens": 0, "total_tokens": 90}
+		}`))
+	}))
+	defer openAISrv.Close()
+
+	jevSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "jev-1.16.0",
+			"answers": {
+				"spam_score": {"type": "score", "score": 3.2, "confidence": 0.88},
+				"detected_language": {"type": "choice", "choice": "zh", "confidence": 0.95},
+				"overall_risk": {"type": "choice", "choice": "high_risk", "confidence": 0.91}
+			},
+			"usage": {"input_tokens": 85, "output_tokens": 0}
+		}`))
+	}))
+	defer jevSrv.Close()
+
+	gCfg := domain.DefaultGroupConfig(-10099, domain.GroupDefaults{
+		Mode:                     domain.ModeJoinRequest,
+		EnableSpam:               true,
+		WeightSpam:               1.0,
+		SpamRejectThreshold:      0.75,
+		CompositeRejectThreshold: 0.70,
+		BorderlineThreshold:      0.45,
+	})
+	profile := domain.UserProfile{UserID: 99, FirstName: "Alice"}
+
+	oaReg, err := provider.NewRegistry(context.Background(), config.AIConfig{
+		DefaultProvider: "oa",
+		Timeout:         5 * time.Second,
+		Providers: map[string]config.ProviderConfig{
+			"oa": {Type: config.ProviderOpenAI, Model: "gpt-6-luna", APIKey: "k", BaseURL: openAISrv.URL},
+		},
+	}, openAISrv.Client(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewRegistry openai: %v", err)
+	}
+	oaRes, err := New(oaReg, nil, false, 5*time.Second, slog.Default()).Evaluate(context.Background(), gCfg, profile, true)
+	if err != nil {
+		t.Fatalf("Evaluate openai: %v", err)
+	}
+	if oaRes.Verdict != domain.VerdictApprove || oaRes.ProviderType != config.ProviderOpenAI {
+		t.Fatalf("unexpected openai result: %+v", oaRes)
+	}
+
+	jevReg, err := provider.NewRegistry(context.Background(), config.AIConfig{
+		DefaultProvider: "jev",
+		Timeout:         5 * time.Second,
+		Providers: map[string]config.ProviderConfig{
+			"jev": {Type: config.ProviderJev, Model: "jev-1.16.0", APIKey: "k", BaseURL: jevSrv.URL},
+		},
+	}, jevSrv.Client(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewRegistry jev: %v", err)
+	}
+	jevRes, err := New(jevReg, nil, false, 5*time.Second, slog.Default()).Evaluate(context.Background(), gCfg, profile, true)
+	if err != nil {
+		t.Fatalf("Evaluate jev: %v", err)
+	}
+	if jevRes.Verdict != domain.VerdictReject || jevRes.ProviderType != config.ProviderJev {
+		t.Fatalf("unexpected jev result: %+v", jevRes)
+	}
 }

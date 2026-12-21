@@ -1,10 +1,10 @@
 # AI Captcha Bot
 
-基于 **Go + [Telego](https://telego.pixelbox.dev/) (v1) + Gemini Decisions 2 API** 的 Telegram 智能入群验证机器人。利用 Gemini Decision 2 的单次前向多模态决策能力（0 输出 Token），对加群用户的昵称、用户名、简介、关联频道、商业资料及头像图片进行多维度打分与自动化判定。
+基于 **Go + [Telego](https://telego.pixelbox.dev/) (v1) + 多模型 Decisions API（Gemini Decisions 2 / OpenAI Decisions / TypeSafe Jev 1.16+）** 的 Telegram 智能入群验证机器人。利用单次前向多模态决策能力，对加群用户的昵称、用户名、简介、关联频道、商业资料及头像图片进行多维度打分与自动化判定。
 
 ## 核心特性
 
-- **多 Provider 可配置（仅服务端）**：统一抽象层，首发支持 **Google AI Studio (`aistudio`)**、**GCP Agent Platform / Vertex AI (`gcp_agent_platform`)**、**OpenRouter (`openrouter`)**，支持命名多实例配置（不在 Telegram 界面暴露 Provider / 模型信息）。
+- **平台无关多协议 Provider（仅服务端）**：统一抽象层，支持 **`gemini`**、**`openai`**、**`jev`（Jev 1.16+）** 三种标准协议类型。每项仅需填入 `type`、`model`（必填，无内置默认模型）和 `api_key`，可选覆盖 `base_url`（例如接入 OpenRouter 或兼容网关）。支持命名多实例配置，不在 Telegram 界面暴露 Provider / 模型信息。
 - **Bot 界面多语言（i18n）**：首批内置 **简体中文 (`zh-hans`) / 繁體中文 (`zh-hant`) / English (`en`)**，默认根据 Telegram Bot API 返回的用户 `language_code` 自动切换；也可通过 `/setlang` 或设置面板手动指定。
 - **双互斥验证模式**：
   - `join_request`（入群申请审批模式）：处理 `chat_join_request`，直接批准或拒绝。
@@ -28,7 +28,7 @@
 
 - Go 1.26+（使用纯 Go SQLite，无需 CGO / gcc）
 - Telegram Bot Token（向 [@BotFather](https://t.me/BotFather) 申请）；可选通过 `telegram.api_url`（或环境变量 `BOT_TELEGRAM_API_URL`）指定自建 Telegram Bot API 服务器地址（留空则默认使用官方 `https://api.telegram.org`）
-- 至少一个 Gemini Decisions 2 Provider 凭据（启用 `ai.enabled` 时），或 Cloudflare Turnstile 凭据（仅启用 `web_captcha.enabled` 时），二者至少开启一项
+- 至少一个 Decisions API Provider 凭据（启用 `ai.enabled` 时），或 Cloudflare Turnstile 凭据（仅启用 `web_captcha.enabled` 时），二者至少开启一项
 
 ### 2. 配置与运行
 
@@ -44,17 +44,23 @@ make build
 
 > 也可以直接运行 `go test -v -race ./...` 和 `go vet ./...` 验证。
 
-## 三大 Provider 配置说明
+## 三大协议 Provider 配置说明
 
-在 `config.yaml` 的 `ai.providers` 下可以同时配置多个命名实例，通过 `ai.default_provider` 指定默认实例：
+在 `config.yaml` 的 `ai.providers` 下可以同时配置多个命名实例，通过 `ai.default_provider` 指定默认实例。架构与具体平台解耦，**每项必填字段均为 `type`、`model`（无内置默认模型）、`api_key`**；`base_url` 可选（留空使用内置默认地址，填写时覆盖为目标 POST 端点）：
 
-| `type` | 默认端点 | 默认模型 | 鉴权字段 |
+| `type` | 内置默认端点（`base_url` 留空时） | 鉴权头 | 常用模型示例 |
 | :--- | :--- | :--- | :--- |
-| `aistudio` | `https://generativelanguage.googleapis.com/v1beta/decisions` | `gemini-decision-2` | `api_key`（通过 `x-goog-api-key` 传递） |
-| `gcp_agent_platform` | `https://aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/{location}/decisions` | `gemini-decision-2` | 优先级：`credentials_json` → `credentials_file` → `access_token` → `api_key` → 默认 ADC |
-| `openrouter` | `https://openrouter.ai/api/v1/decisions` | `google/gemini-decision-2` | `api_key`（`Authorization: Bearer`），可选 `http_referer` / `app_title` |
+| `gemini` | `https://generativelanguage.googleapis.com/v1beta/decisions` | `x-goog-api-key: <api_key>` | `gemini-decision-2` |
+| `openai` | `https://api.openai.com/v1/decisions` | `Authorization: Bearer <api_key>` | `gpt-6-luna` |
+| `jev` | `https://api.typesafe.ai/v1/systemone` | `Authorization: Bearer <api_key>`（含图片时自动附加 `TypeSafe-Danger-Zone-Images: true`） | `jev-1.16.0`（支持图像需 1.16+） |
 
-> **安全说明**：所有 API Key 与 GCP 服务账号凭据仅存在于服务端配置/环境变量中，绝不会写入 SQLite 或展示在 Telegram 菜单中。
+> **接入 OpenRouter**：OpenRouter 的 Decisions 端点统一使用 `jev` / System One 协议格式。只需配置 `type: jev`、`base_url: "https://openrouter.ai/api/v1/decisions"`、`api_key: "${OPENROUTER_API_KEY}"` 并指定 OpenRouter 的 `model`（如 `typesafe/jev-1.16`、`google/gemini-decision-2`、`openai/gpt-6-luna-decisions`）即可。
+>
+> **动态头像处理**：若用户头像为 GIF 动图，机器人会在下载阶段（以及 Provider 编码前兜底）自动提取首帧、白底合成、按最大边长 `640px` 等比缩放并压缩为 JPEG，以确保所有多模态协议兼容。
+>
+> **Jev 模型说明**：程序不做 Jev 版本号强制校验，由配置编写者自行负责；启用头像检测时请务必使用支持图像输入的 **Jev 1.16+** 版本。
+>
+> **安全说明**：所有 API Key 仅存在于服务端配置/环境变量中，绝不会写入 SQLite 或展示在 Telegram 菜单中。
 
 ## Telegram 群权限清单
 
@@ -125,17 +131,17 @@ make build
 
 ## 离线评分与准确率评测脚本
 
-[scripts/eval_benchmark.py](scripts/eval_benchmark.py) 读取同一份 `prompts/decisions_prompt.json`，并严格复用 Go 端的请求构造（防注入 JSON 转义、头像多模态编码）与策略判定逻辑，用于测试单个账号或批量标注数据集的判定效果与准确率。核心流程仅依赖 Python 3 标准库（仅 GCP Service Account / ADC 鉴权时按需导入 `google-auth`）。
+[scripts/eval_benchmark.py](scripts/eval_benchmark.py) 读取同一份 `prompts/decisions_prompt.json`，并严格复用 Go 端的请求构造（防注入 JSON 转义、头像多模态编码与 GIF 转压缩 JPEG）与策略判定逻辑，用于测试单个账号或批量标注数据集的判定效果与准确率。核心流程仅依赖 Python 3 标准库（仅处理 GIF 动图头像转 JPEG 时按需使用 `Pillow`）。
 
 ### 环境变量凭据
 
-| Provider | 必需环境变量 | 可选环境变量 |
+| Provider (`--provider`) | 必需参数 / 环境变量 | 可选环境变量 |
 | :--- | :--- | :--- |
-| `aistudio` | `GEMINI_API_KEY` | `GEMINI_BASE_URL` / `AI_BASE_URL`、`AI_MODEL` |
-| `openrouter` | `OPENROUTER_API_KEY` | `OPENROUTER_BASE_URL` / `AI_BASE_URL`、`OPENROUTER_HTTP_REFERER`、`OPENROUTER_APP_TITLE`、`AI_MODEL` |
-| `gcp_agent_platform` | `GCP_PROJECT_ID`（或 `GCP_BASE_URL`）+ 以下任一鉴权 | `GCP_LOCATION`（默认 `global`）、`GCP_CREDENTIALS_JSON` / `GCP_CREDENTIALS_FILE` / `GOOGLE_APPLICATION_CREDENTIALS` / `GCP_ACCESS_TOKEN` / `GCP_API_KEY` |
+| `gemini` | `--model` 或 `AI_MODEL`；`AI_API_KEY` 或 `GEMINI_API_KEY` | `AI_BASE_URL` / `GEMINI_BASE_URL` |
+| `openai` | `--model` 或 `AI_MODEL`；`AI_API_KEY` 或 `OPENAI_API_KEY` | `AI_BASE_URL` / `OPENAI_BASE_URL` |
+| `jev` | `--model` 或 `AI_MODEL`；`AI_API_KEY` / `JEV_API_KEY` / `TYPESAFE_API_KEY` | `AI_BASE_URL` / `JEV_BASE_URL` |
 
-可通过 `--provider` 或 `AI_PROVIDER` 指定 Provider，未指定时按 `GEMINI_API_KEY` → `OPENROUTER_API_KEY` → `GCP_PROJECT_ID` 自动识别。
+可通过 `--provider` 或 `AI_PROVIDER` 指定协议类型，未指定时按 `GEMINI_API_KEY` → `OPENAI_API_KEY` → `JEV_API_KEY`/`TYPESAFE_API_KEY` 自动识别。
 
 ### 使用示例
 
@@ -146,21 +152,28 @@ python3 scripts/eval_benchmark.py --input scripts/datasets/sample_dataset.json -
 # 2. 批量评测标注数据集并导出完整 JSON 报告
 export GEMINI_API_KEY=your-key
 python3 scripts/eval_benchmark.py \
+  --provider gemini \
+  --model gemini-decision-2 \
   --input scripts/datasets/sample_dataset.json \
   --concurrency 2 \
   --output reports/bench.json
 
 # 3. 测试单条 JSON 文件（支持结构化样本文件或直接导出的扁平用户 profile JSON；也可用位置参数传入）
 python3 scripts/eval_benchmark.py --input scripts/datasets/sample_single_user.json --dry-run
-python3 scripts/eval_benchmark.py scripts/datasets/sample_single_user.json --allowed-languages zh,en
+python3 scripts/eval_benchmark.py scripts/datasets/sample_single_user.json --provider openai --model gpt-6-luna --allowed-languages zh,en
 
 # 4. 测试单条内联 JSON 账号（支持直接粘贴 debug 日志中的 profile_json 并附带标注）
 python3 scripts/eval_benchmark.py \
+  --provider jev --model jev-1.16.0 \
   --json '{"user_id":123456789,"first_name":"Alice","bio":"Hi","is_spam":false,"is_crawling_bot":false}' \
   --allowed-languages zh,en
 
-# 5. 使用 .env 文件并切换到 OpenRouter
-python3 scripts/eval_benchmark.py --env-file .env --provider openrouter --input scripts/datasets/sample_dataset.json
+# 5. 使用 .env 文件并通过 jev 协议覆盖 base_url 接入 OpenRouter
+python3 scripts/eval_benchmark.py --env-file .env \
+  --provider jev \
+  --base-url https://openrouter.ai/api/v1/decisions \
+  --model typesafe/jev-1.16 \
+  --input scripts/datasets/sample_dataset.json
 ```
 
 #### 可选头像字段说明（支持文件路径与 Base64）

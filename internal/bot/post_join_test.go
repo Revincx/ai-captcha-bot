@@ -118,7 +118,7 @@ func setupPostJoinService(t *testing.T, mockTG *mockTelegramAPI, aiSrv *httptest
 		},
 		AI: config.AIConfig{
 			Enabled:         &aiEnabled,
-			DefaultProvider: "aistudio",
+			DefaultProvider: "gemini",
 			Timeout:         5 * time.Second,
 		},
 		WebCaptcha: config.WebCaptchaConfig{
@@ -134,8 +134,8 @@ func setupPostJoinService(t *testing.T, mockTG *mockTelegramAPI, aiSrv *httptest
 	var eval *evaluator.Evaluator
 	if aiSrv != nil {
 		cfg.AI.Providers = map[string]config.ProviderConfig{
-			"aistudio": {
-				Type:    config.ProviderAIStudio,
+			"gemini": {
+				Type:    config.ProviderGemini,
 				Model:   "gemini-decision-2",
 				APIKey:  "k",
 				BaseURL: aiSrv.URL,

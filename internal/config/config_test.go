@@ -9,25 +9,29 @@ import (
 func TestParse_AllProvidersAndDefaults(t *testing.T) {
 	t.Setenv("TEST_TG_TOKEN", "123:abc")
 	t.Setenv("TEST_GEMINI_KEY", "g-key")
-	t.Setenv("TEST_GCP_PROJECT", "proj-1")
-	t.Setenv("TEST_OR_KEY", "or-key")
+	t.Setenv("TEST_OPENAI_KEY", "oa-key")
+	t.Setenv("TEST_JEV_KEY", "jev-key")
 
 	yamlCfg := `
 telegram:
   token: "${TEST_TG_TOKEN}"
 ai:
-  default_provider: aistudio
+  default_provider: gemini_main
   allow_group_provider_override: true
   providers:
-    aistudio:
-      type: aistudio
+    gemini_main:
+      type: gemini
+      model: gemini-decision-2
       api_key: "${TEST_GEMINI_KEY}"
-    gcp:
-      type: gcp_agent_platform
-      project_id: "${TEST_GCP_PROJECT}"
-    openrouter:
-      type: openrouter
-      api_key: "${TEST_OR_KEY}"
+    openai_main:
+      type: openai
+      model: gpt-6-luna
+      base_url: "https://proxy.example.com/v1/decisions/"
+      api_key: "${TEST_OPENAI_KEY}"
+    jev_main:
+      type: jev
+      model: jev-1.16.0
+      api_key: "${TEST_JEV_KEY}"
 `
 	cfg, err := Parse([]byte(yamlCfg))
 	if err != nil {
@@ -36,14 +40,14 @@ ai:
 	if cfg.Telegram.Mode != "polling" {
 		t.Fatalf("expected polling mode, got %q", cfg.Telegram.Mode)
 	}
-	if cfg.AI.Providers["aistudio"].Model != DefaultGoogleModel {
-		t.Fatalf("unexpected aistudio model: %q", cfg.AI.Providers["aistudio"].Model)
+	if cfg.AI.Providers["gemini_main"].Model != "gemini-decision-2" {
+		t.Fatalf("unexpected gemini model: %q", cfg.AI.Providers["gemini_main"].Model)
 	}
-	if cfg.AI.Providers["gcp"].Location != DefaultGCPLocation {
-		t.Fatalf("unexpected gcp location: %q", cfg.AI.Providers["gcp"].Location)
+	if cfg.AI.Providers["openai_main"].BaseURL != "https://proxy.example.com/v1/decisions" {
+		t.Fatalf("expected trimmed base_url, got %q", cfg.AI.Providers["openai_main"].BaseURL)
 	}
-	if cfg.AI.Providers["openrouter"].Model != DefaultOpenRouterModel {
-		t.Fatalf("unexpected openrouter model: %q", cfg.AI.Providers["openrouter"].Model)
+	if cfg.AI.Providers["jev_main"].Model != "jev-1.16.0" {
+		t.Fatalf("unexpected jev model: %q", cfg.AI.Providers["jev_main"].Model)
 	}
 	if cfg.Cache.DefaultTTL != time.Hour || cfg.Cache.KeyMode != CacheKeyUserGroup {
 		t.Fatalf("unexpected cache defaults: %+v", cfg.Cache)
@@ -51,6 +55,27 @@ ai:
 	gd := cfg.GroupDefaults()
 	if gd.BorderlineAction != "pending" || gd.ErrorPolicy != "pending" {
 		t.Fatalf("expected pending defaults, got borderline=%s error=%s", gd.BorderlineAction, gd.ErrorPolicy)
+	}
+}
+
+func TestParse_JevAllowsArbitraryModelName(t *testing.T) {
+	yamlCfg := `
+telegram: { token: "t" }
+ai:
+  default_provider: j
+  providers:
+    j:
+      type: jev
+      model: typesafe/jev-1.13
+      base_url: "https://openrouter.ai/api/v1/decisions"
+      api_key: "k"
+`
+	cfg, err := Parse([]byte(yamlCfg))
+	if err != nil {
+		t.Fatalf("expected no version validation error for jev model, got %v", err)
+	}
+	if cfg.AI.Providers["j"].Model != "typesafe/jev-1.13" {
+		t.Fatalf("unexpected model: %q", cfg.AI.Providers["j"].Model)
 	}
 }
 
@@ -66,7 +91,7 @@ func TestParse_ValidationErrors(t *testing.T) {
 ai:
   default_provider: p
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 `,
 			want: "telegram.token is required",
 		},
@@ -77,31 +102,86 @@ telegram: { token: "t" }
 ai:
   default_provider: missing
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 `,
 			want: "not found in ai.providers",
 		},
 		{
-			name: "gcp missing project and base_url",
+			name: "missing model",
 			yaml: `
 telegram: { token: "t" }
 ai:
-  default_provider: gcp
+  default_provider: p
   providers:
-    gcp: { type: gcp_agent_platform }
+    p: { type: gemini, api_key: k }
 `,
-			want: "project_id or base_url is required",
+			want: "model is required",
 		},
 		{
-			name: "openrouter missing api key",
+			name: "openai missing api key",
 			yaml: `
 telegram: { token: "t" }
 ai:
-  default_provider: or
+  default_provider: oa
   providers:
-    or: { type: openrouter }
+    oa: { type: openai, model: gpt-6-luna }
 `,
 			want: "api_key is required",
+		},
+		{
+			name: "jev missing model",
+			yaml: `
+telegram: { token: "t" }
+ai:
+  default_provider: j
+  providers:
+    j: { type: jev, api_key: k }
+`,
+			want: "model is required",
+		},
+		{
+			name: "legacy aistudio rejected",
+			yaml: `
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: aistudio, model: gemini-decision-2, api_key: k }
+`,
+			want: "unsupported type",
+		},
+		{
+			name: "legacy gcp_agent_platform rejected",
+			yaml: `
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: gcp_agent_platform, model: gemini-decision-2, api_key: k }
+`,
+			want: "unsupported type",
+		},
+		{
+			name: "legacy openrouter rejected",
+			yaml: `
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: openrouter, model: google/gemini-decision-2, api_key: k }
+`,
+			want: "unsupported type",
+		},
+		{
+			name: "invalid base_url",
+			yaml: `
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: openai, model: gpt-6-luna, api_key: k, base_url: "ftp://bad.example.com" }
+`,
+			want: "base_url",
 		},
 		{
 			name: "invalid cache key mode",
@@ -110,7 +190,7 @@ telegram: { token: "t" }
 ai:
   default_provider: p
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 cache:
   key_mode: bad
 `,
@@ -141,7 +221,7 @@ telegram: { token: "t" }
 ai:
   default_provider: p
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 web_captcha:
   enabled: true
   guard_bot_mode: true
@@ -177,7 +257,7 @@ telegram: { token: "t" }
 ai:
   default_provider: p
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 `
 	cases := []struct {
 		name string
@@ -230,7 +310,7 @@ telegram: { token: "t", mode: webhook, webhook_url: "https://tg.example.com/wh",
 ai:
   default_provider: p
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 web_captcha:
   enabled: true
   listen_addr: ":8081"
@@ -294,7 +374,7 @@ telegram: { token: "t" }
 ai:
   default_provider: p
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 `))
 	if err != nil {
 		t.Fatalf("Parse default ai.enabled: %v", err)
@@ -340,7 +420,7 @@ func TestParse_TelegramAPIURL(t *testing.T) {
 ai:
   default_provider: p
   providers:
-    p: { type: aistudio, api_key: k }
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
 `
 
 	// 1. Omitted api_url defaults to empty string.

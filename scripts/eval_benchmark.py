@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline Gemini Decisions 2 evaluation & benchmark script for ai-captcha-bot.
+"""Offline multi-model Decisions API evaluation & benchmark script for ai-captcha-bot.
 
 Loads the exact same prompts/decisions_prompt.json embedded into the Go binary,
 reads AI provider credentials from environment variables, supports single-record
@@ -7,9 +7,13 @@ and batch JSON/JSONL datasets with ground-truth spam/crawling-bot labels, and
 reports complete dimensional scores, deterministic policy verdicts, and accuracy
 metrics.
 
-Core functionality uses the Python standard library only. Optional `google-auth`
-is imported lazily only when authenticating GCP Agent Platform via service
-account JSON/file or ADC.
+Supports three platform-agnostic wire-protocol types:
+  - gemini: Gemini Decisions 2 API (default https://generativelanguage.googleapis.com/v1beta/decisions)
+  - openai: OpenAI Decisions API (default https://api.openai.com/v1/decisions)
+  - jev:    TypeSafe System One / Jev 1.16+ API (default https://api.typesafe.ai/v1/systemone)
+
+Core functionality uses the Python standard library only. Optional Pillow (`PIL`)
+is used only when converting animated GIF avatars to compressed JPEG.
 """
 
 from __future__ import annotations
@@ -34,12 +38,12 @@ import urllib.request
 PROMPT_SCHEMA_VERSION = 1
 DEFAULT_MAX_AVATAR_BYTES = 2 * 1024 * 1024
 
-DEFAULT_AISTUDIO_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
-DEFAULT_OPENROUTER_ENDPOINT = "https://openrouter.ai/api/v1/decisions"
-DEFAULT_GOOGLE_MODEL = "gemini-decision-2"
-DEFAULT_OPENROUTER_MODEL = "google/gemini-decision-2"
-DEFAULT_GCP_LOCATION = "global"
-GCP_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
+DEFAULT_GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
+DEFAULT_OPENAI_ENDPOINT = "https://api.openai.com/v1/decisions"
+DEFAULT_JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone"
+TYPESAFE_DANGER_ZONE_IMAGES_HEADER = "TypeSafe-Danger-Zone-Images"
+DEFAULT_AVATAR_MAX_DIM = 640
+DEFAULT_AVATAR_JPEG_QUALITY = 80
 
 Q_SPAM_SCORE = "spam_score"
 Q_CRAWLING_BOT_SCORE = "crawling_bot_score"
@@ -1416,7 +1420,70 @@ class ProviderError(RuntimeError):
         self.retryable = retryable
 
 
-def encode_google_request(model: str, req: DecisionRequest) -> Dict[str, Any]:
+def _normalize_image_bytes(data: bytes, mime_type: str) -> Tuple[bytes, str]:
+    """Convert animated GIF images to compressed JPEG (via optional Pillow) and normalize MIME."""
+    mime = (mime_type or "").split(";", 1)[0].strip().lower()
+    is_gif = mime == "image/gif" or data.startswith((b"GIF87a", b"GIF89a"))
+    if is_gif:
+        try:
+            import io
+            from PIL import Image
+        except ImportError as exc:
+            raise ValueError(
+                "GIF avatar conversion to JPEG requires Pillow (pip install pillow)"
+            ) from exc
+        with Image.open(io.BytesIO(data)) as img:
+            img.seek(0)
+            rgba = img.convert("RGBA")
+            w, h = rgba.size
+            if w > DEFAULT_AVATAR_MAX_DIM or h > DEFAULT_AVATAR_MAX_DIM:
+                rgba.thumbnail((DEFAULT_AVATAR_MAX_DIM, DEFAULT_AVATAR_MAX_DIM))
+            bg = Image.new("RGB", rgba.size, (255, 255, 255))
+            bg.paste(rgba, mask=rgba.split()[3])
+            out_bytes = b""
+            for q in (DEFAULT_AVATAR_JPEG_QUALITY, 65, 50):
+                buf = io.BytesIO()
+                bg.save(buf, format="JPEG", quality=q, optimize=True)
+                out_bytes = buf.getvalue()
+                if len(out_bytes) <= 1024 * 1024:
+                    break
+            return out_bytes, "image/jpeg"
+
+    if not mime or mime == "application/octet-stream":
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            mime = "image/png"
+        elif data.startswith(b"\xff\xd8\xff"):
+            mime = "image/jpeg"
+        elif data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+            mime = "image/webp"
+        else:
+            mime = "image/jpeg"
+    return data, mime
+
+
+def _jev_image_format(data: bytes, mime_type: str) -> Tuple[str, bytes]:
+    norm_data, norm_mime = _normalize_image_bytes(data, mime_type)
+    if norm_mime == "image/png" or norm_data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png", norm_data
+    if norm_mime in ("image/jpeg", "image/jpg") or norm_data.startswith(b"\xff\xd8\xff"):
+        return "jpg", norm_data
+    raise ValueError(
+        f"jev provider only supports png, jpg, jpeg, or gif (converted to jpg) images, got {norm_mime!r}"
+    )
+
+
+def _score_criterion_to_openai_level(idx: int, text: str) -> Dict[str, str]:
+    trimmed = text.strip()
+    if ":" in trimmed:
+        before, after = trimmed.split(":", 1)
+        label = before.strip()
+        desc = after.strip()
+        if label and len(label) <= 48 and desc:
+            return {"label": label, "description": desc}
+    return {"label": f"Level {idx}", "description": trimmed}
+
+
+def encode_gemini_request(model: str, req: DecisionRequest) -> Dict[str, Any]:
     if not req.input_parts:
         raise ValueError("decision request input cannot be empty")
     if not req.questions:
@@ -1430,12 +1497,12 @@ def encode_google_request(model: str, req: DecisionRequest) -> Dict[str, Any]:
             if p.kind == "text":
                 parts.append({"type": "text", "text": p.text})
             elif p.kind == "image":
-                mime = p.mime_type or "image/jpeg"
+                img_data, mime = _normalize_image_bytes(p.data, p.mime_type or "image/jpeg")
                 parts.append(
                     {
                         "type": "image",
                         "mime_type": mime,
-                        "data": base64.b64encode(p.data).decode("ascii"),
+                        "data": base64.b64encode(img_data).decode("ascii"),
                     }
                 )
             else:
@@ -1458,42 +1525,121 @@ def encode_google_request(model: str, req: DecisionRequest) -> Dict[str, Any]:
     return {"model": model, "input": input_field, "questions": questions_field}
 
 
-def encode_openrouter_request(model: str, req: DecisionRequest) -> Dict[str, Any]:
+def encode_openai_request(model: str, req: DecisionRequest) -> Tuple[Dict[str, Any], List[str]]:
     if not req.input_parts:
         raise ValueError("decision request input cannot be empty")
     if not req.questions:
         raise ValueError("decision request questions cannot be empty")
 
     if len(req.input_parts) == 1 and req.input_parts[0].kind == "text":
+        input_field: Any = req.input_parts[0].text
+    else:
+        content: List[Dict[str, Any]] = []
+        for p in req.input_parts:
+            if p.kind == "text":
+                content.append({"type": "input_text", "text": p.text})
+            elif p.kind == "image":
+                img_data, mime = _normalize_image_bytes(p.data, p.mime_type or "image/jpeg")
+                b64 = base64.b64encode(img_data).decode("ascii")
+                content.append({"type": "input_image", "image_url": f"data:{mime};base64,{b64}"})
+            else:
+                raise ValueError(f"unsupported input kind {p.kind!r}")
+        input_field = [{"role": "user", "content": content}]
+
+    ordered_keys = sorted(req.questions.keys())
+    questions_field: List[Dict[str, Any]] = []
+    for key in ordered_keys:
+        q = req.questions[key]
+        if q.type == "noul":
+            questions_field.append({"type": "predicate", "name": key, "instructions": q.instructions})
+        elif q.type == "choice":
+            choices = [
+                {"value": ck, "description": (q.choice_criteria or {})[ck]}
+                for ck in sorted((q.choice_criteria or {}).keys())
+            ]
+            questions_field.append(
+                {
+                    "type": "choice",
+                    "name": key,
+                    "instructions": q.instructions,
+                    "choices": choices,
+                }
+            )
+        elif q.type == "score":
+            levels = [
+                _score_criterion_to_openai_level(idx, txt)
+                for idx, txt in enumerate(q.score_criteria or [])
+            ]
+            questions_field.append(
+                {
+                    "type": "score",
+                    "name": key,
+                    "instructions": q.instructions,
+                    "levels": levels,
+                }
+            )
+        else:
+            raise ValueError(f"question {key!r}: unsupported type {q.type!r}")
+
+    return {"model": model, "input": input_field, "questions": questions_field}, ordered_keys
+
+
+def encode_jev_request(model: str, req: DecisionRequest) -> Tuple[Dict[str, Any], bool]:
+    if not req.input_parts:
+        raise ValueError("decision request input cannot be empty")
+    if not req.questions:
+        raise ValueError("decision request questions cannot be empty")
+
+    assets: Dict[str, Dict[str, Any]] = {}
+    has_images = False
+    if len(req.input_parts) == 1 and req.input_parts[0].kind == "text":
         state_field: Any = req.input_parts[0].text
     else:
         items: List[Any] = []
+        img_idx = 0
         for p in req.input_parts:
             if p.kind == "text":
-                # OpenRouter requires plain strings for text elements in multimodal state arrays.
                 items.append(p.text)
             elif p.kind == "image":
-                mime = p.mime_type or "image/jpeg"
-                b64 = base64.b64encode(p.data).decode("ascii")
-                items.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+                fmt, img_data = _jev_image_format(p.data, p.mime_type or "image/jpeg")
+                ref = f"__tg_avatar_img_{img_idx}__"
+                img_idx += 1
+                assets[ref] = {
+                    "type": "image",
+                    "format": fmt,
+                    "data_base64": base64.b64encode(img_data).decode("ascii"),
+                }
+                items.append(ref)
+                has_images = True
             else:
                 raise ValueError(f"unsupported input kind {p.kind!r}")
         state_field = items
 
     questions_field: Dict[str, Dict[str, Any]] = {}
     for key, q in req.questions.items():
-        oq: Dict[str, Any] = {"type": q.type, "instructions": q.instructions}
+        jq: Dict[str, Any] = {"type": q.type, "instructions": q.instructions}
         if q.type == "score":
-            oq["criteria"] = list(q.score_criteria or [])
+            jq["criteria"] = list(q.score_criteria or [])
         elif q.type == "choice":
-            oq["criteria"] = dict(q.choice_criteria or {})
+            jq["criteria"] = dict(q.choice_criteria or {})
         elif q.type == "noul":
             pass
         else:
             raise ValueError(f"question {key!r}: unsupported type {q.type!r}")
-        questions_field[key] = oq
+        questions_field[key] = jq
 
-    return {"model": model, "state": state_field, "questions": questions_field}
+    payload: Dict[str, Any] = {"model": model, "state": state_field, "questions": questions_field}
+    if assets:
+        payload["assets"] = assets
+    return payload, has_images
+
+
+def _scalar_to_str(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    return str(val)
 
 
 def _parse_probabilities(raw: Any) -> Dict[str, float]:
@@ -1506,35 +1652,62 @@ def _parse_probabilities(raw: Any) -> Dict[str, float]:
         for item in raw:
             if not isinstance(item, dict):
                 continue
-            key = item.get("value") or item.get("key") or ""
+            key = _scalar_to_str(item.get("key") if item.get("key") is not None else item.get("value"))
             if key != "":
-                out[str(key)] = float(item.get("probability", 0.0))
+                out[key] = float(item.get("probability", 0.0))
         return out
     raise ValueError(f"unexpected probabilities JSON shape: {type(raw).__name__}")
 
 
-def decode_decisions_response(raw_bytes: bytes, fallback_model: str, latency_ms: int, openrouter: bool = False) -> DecisionResponse:
+def _parse_openai_score_probabilities(raw: Any) -> Tuple[Dict[str, float], Dict[str, str]]:
+    if not raw:
+        return {}, {}
+    if isinstance(raw, dict):
+        return {str(k): float(v) for k, v in raw.items()}, {}
+    if isinstance(raw, list):
+        if raw and all(isinstance(item, (int, float)) for item in raw):
+            return {str(idx): float(val) for idx, val in enumerate(raw)}, {}
+        probs: Dict[str, float] = {}
+        legend: Dict[str, str] = {}
+        for idx, item in enumerate(raw):
+            if not isinstance(item, dict):
+                continue
+            val_key = item.get("key") if item.get("key") is not None else item.get("value")
+            k = _scalar_to_str(val_key) if val_key is not None else str(idx)
+            probs[k] = float(item.get("probability", 0.0))
+            if item.get("label"):
+                legend[k] = str(item["label"])
+        return probs, legend
+    raise ValueError(f"unexpected score probabilities JSON shape: {type(raw).__name__}")
+
+
+def decode_map_decisions_response(
+    raw_bytes: bytes,
+    provider_name: str,
+    fallback_model: str,
+    latency_ms: int,
+) -> DecisionResponse:
     try:
         raw = json.loads(raw_bytes.decode("utf-8"))
     except Exception as exc:
-        raise ProviderError(f"decode decisions response failed: {exc}") from exc
+        raise ProviderError(f"decode {provider_name} decisions response failed: {exc}") from exc
     if not isinstance(raw, dict):
-        raise ProviderError("decisions response must be a JSON object")
+        raise ProviderError(f"{provider_name} decisions response must be a JSON object")
 
     raw_answers = raw.get("answers")
     if not isinstance(raw_answers, dict) or not raw_answers:
-        raise ProviderError("decisions response contained no answers")
+        raise ProviderError(f"{provider_name} decisions response contained no answers")
 
     answers: Dict[str, Answer] = {}
     for key, a in raw_answers.items():
         if not isinstance(a, dict):
             continue
-        raw_probs = a.get("probabilities")
-        probs = _parse_probabilities(raw_probs) if openrouter else (
-            {str(pk): float(pv) for pk, pv in raw_probs.items()} if isinstance(raw_probs, dict) else {}
-        )
+        a_type = str(a.get("type", "")).strip().lower()
+        if a_type == "refusal":
+            raise ProviderError(f"provider {provider_name!r} refused question {key!r}")
+        probs = _parse_probabilities(a.get("probabilities"))
         answers[key] = Answer(
-            type=str(a.get("type", "")),
+            type=a_type,
             noul=float(a["noul"]) if a.get("noul") is not None else None,
             choice=str(a.get("choice", "") or ""),
             score=float(a["score"]) if a.get("score") is not None else None,
@@ -1544,26 +1717,94 @@ def decode_decisions_response(raw_bytes: bytes, fallback_model: str, latency_ms:
         )
 
     raw_usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
-    if openrouter:
-        in_tok = first_non_zero(
-            int(raw_usage.get("total_input_tokens") or 0),
-            int(raw_usage.get("input_tokens") or 0),
-            int(raw_usage.get("prompt_tokens") or 0),
-        )
-        out_tok = first_non_zero(
-            int(raw_usage.get("total_output_tokens") or 0),
-            int(raw_usage.get("output_tokens") or 0),
-            int(raw_usage.get("completion_tokens") or 0),
-        )
-    else:
-        in_tok = first_non_zero(
-            int(raw_usage.get("total_input_tokens") or 0),
-            int(raw_usage.get("input_tokens") or 0),
-        )
-        out_tok = first_non_zero(
-            int(raw_usage.get("total_output_tokens") or 0),
-            int(raw_usage.get("output_tokens") or 0),
-        )
+    in_tok = first_non_zero(
+        int(raw_usage.get("total_input_tokens") or 0),
+        int(raw_usage.get("input_tokens") or 0),
+        int(raw_usage.get("prompt_tokens") or 0),
+    )
+    out_tok = first_non_zero(
+        int(raw_usage.get("total_output_tokens") or 0),
+        int(raw_usage.get("output_tokens") or 0),
+        int(raw_usage.get("completion_tokens") or 0),
+    )
+    total_tok = int(raw_usage.get("total_tokens") or 0) or (in_tok + out_tok)
+
+    model = str(raw.get("model") or fallback_model)
+    return DecisionResponse(
+        model=model,
+        answers=answers,
+        usage=Usage(input_tokens=in_tok, output_tokens=out_tok, total_tokens=total_tok),
+        latency_ms=latency_ms,
+    )
+
+
+def decode_openai_response(
+    raw_bytes: bytes,
+    provider_name: str,
+    fallback_model: str,
+    ordered_keys: List[str],
+    latency_ms: int,
+) -> DecisionResponse:
+    try:
+        raw = json.loads(raw_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise ProviderError(f"decode openai decisions response failed: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ProviderError("openai decisions response must be a JSON object")
+
+    raw_answers = raw.get("answers")
+    if not isinstance(raw_answers, list) or not raw_answers:
+        raise ProviderError("openai decisions response contained no answers")
+
+    answers: Dict[str, Answer] = {}
+    for idx, a in enumerate(raw_answers):
+        if not isinstance(a, dict):
+            continue
+        key = str(a.get("name") or "").strip()
+        if not key and idx < len(ordered_keys):
+            key = ordered_keys[idx]
+        if not key:
+            raise ProviderError(f"openai decisions response answer[{idx}] missing name")
+
+        a_type = str(a.get("type", "")).strip().lower()
+        if a_type == "refusal":
+            raise ProviderError(f"provider {provider_name!r} refused question {key!r}")
+        if a_type == "predicate":
+            if a.get("probability") is None:
+                raise ProviderError(f"openai predicate answer {key!r} missing probability")
+            pval = float(a["probability"])
+            answers[key] = Answer(type="noul", noul=pval, confidence=pval)
+        elif a_type == "choice":
+            probs = _parse_probabilities(a.get("probabilities"))
+            answers[key] = Answer(
+                type="choice",
+                choice=_scalar_to_str(a.get("choice")),
+                confidence=float(a.get("confidence", 0.0) or 0.0),
+                probabilities=probs,
+            )
+        elif a_type == "score":
+            probs, legend = _parse_openai_score_probabilities(a.get("probabilities"))
+            answers[key] = Answer(
+                type="score",
+                score=float(a["score"]) if a.get("score") is not None else None,
+                confidence=float(a.get("confidence", 0.0) or 0.0),
+                probabilities=probs,
+                legend=legend,
+            )
+        else:
+            raise ProviderError(f"openai decisions response answer {key!r}: unsupported type {a_type!r}")
+
+    raw_usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else {}
+    in_tok = first_non_zero(
+        int(raw_usage.get("input_tokens") or 0),
+        int(raw_usage.get("prompt_tokens") or 0),
+        int(raw_usage.get("total_input_tokens") or 0),
+    )
+    out_tok = first_non_zero(
+        int(raw_usage.get("output_tokens") or 0),
+        int(raw_usage.get("completion_tokens") or 0),
+        int(raw_usage.get("total_output_tokens") or 0),
+    )
     total_tok = int(raw_usage.get("total_tokens") or 0) or (in_tok + out_tok)
 
     model = str(raw.get("model") or fallback_model)
@@ -1656,107 +1897,54 @@ class DecisionsClient:
         self.max_retries = max_retries
 
     def decide(self, req: DecisionRequest) -> DecisionResponse:
-        model = req.model or self.model
-        is_openrouter = self.provider_type == "openrouter"
-        body_obj = encode_openrouter_request(model, req) if is_openrouter else encode_google_request(model, req)
+        model = (req.model or self.model).strip()
+        if not model:
+            raise ValueError(f"{self.provider_type} model is required")
+
+        extra_headers: Dict[str, str] = {}
+        if self.provider_type == "gemini":
+            body_obj = encode_gemini_request(model, req)
+            ordered_keys: List[str] = []
+        elif self.provider_type == "openai":
+            body_obj, ordered_keys = encode_openai_request(model, req)
+        elif self.provider_type == "jev":
+            body_obj, has_images = encode_jev_request(model, req)
+            ordered_keys = []
+            if has_images:
+                extra_headers[TYPESAFE_DANGER_ZONE_IMAGES_HEADER] = "true"
+        else:
+            raise ValueError(f"unsupported provider type {self.provider_type!r}")
+
+        def merged_headers() -> Dict[str, str]:
+            h = dict(self._headers_fn())
+            h.update(extra_headers)
+            return h
+
         payload_bytes = json.dumps(body_obj, ensure_ascii=False).encode("utf-8")
         raw_resp, latency_ms = _post_json_with_retry(
             url=self.endpoint,
             payload_bytes=payload_bytes,
-            headers_fn=self._headers_fn,
+            headers_fn=merged_headers,
             provider_name=self.provider_name,
             timeout=self.timeout,
             max_retries=self.max_retries,
         )
-        return decode_decisions_response(raw_resp, fallback_model=model, latency_ms=latency_ms, openrouter=is_openrouter)
+        if self.provider_type == "openai":
+            return decode_openai_response(raw_resp, self.provider_name, model, ordered_keys, latency_ms)
+        return decode_map_decisions_response(raw_resp, self.provider_name, model, latency_ms)
 
 
 def normalize_provider_name(raw: str) -> str:
     low = raw.strip().lower()
-    if low == "aistudio":
-        return "aistudio"
-    if low in ("gcp_agent_platform", "gcp", "gcp_vertex"):
-        return "gcp_agent_platform"
-    if low == "openrouter":
-        return "openrouter"
-    raise ValueError(f"unsupported provider {raw!r} (expected aistudio, gcp_agent_platform, or openrouter)")
-
-
-def resolve_gcp_endpoint(base_url: str, project_id: str, location: str) -> str:
-    if base_url.strip():
-        return base_url.strip()
-    if not project_id.strip():
-        raise ValueError("gcp_agent_platform requires GCP_PROJECT_ID or --base-url / GCP_BASE_URL")
-    loc = location.strip() or DEFAULT_GCP_LOCATION
-    if loc == "global":
-        return f"https://aiplatform.googleapis.com/v1beta1/projects/{project_id.strip()}/locations/global/decisions"
-    return f"https://{loc}-aiplatform.googleapis.com/v1beta1/projects/{project_id.strip()}/locations/{loc}/decisions"
-
-
-def _build_gcp_token_header_fn(project_id: str) -> Callable[[], Dict[str, str]]:
-    creds_json = os.environ.get("GCP_CREDENTIALS_JSON", "").strip()
-    creds_file = (
-        os.environ.get("GCP_CREDENTIALS_FILE", "").strip()
-        or os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
-    )
-    access_token = os.environ.get("GCP_ACCESS_TOKEN", "").strip()
-    api_key = os.environ.get("GCP_API_KEY", "").strip()
-
-    creds_obj: Any = None
-    if creds_json or creds_file or (not access_token and not api_key):
-        try:
-            import google.auth
-            from google.auth.transport.requests import Request as GoogleAuthRequest
-            from google.oauth2 import service_account
-        except ImportError as exc:
-            raise ValueError(
-                "GCP service account / ADC authentication requires google-auth package "
-                "(or set GCP_ACCESS_TOKEN / GCP_API_KEY)"
-            ) from exc
-
-        if creds_json:
-            info = json.loads(creds_json)
-            creds_obj = service_account.Credentials.from_service_account_info(
-                info, scopes=[GCP_CLOUD_PLATFORM_SCOPE]
-            )
-        elif creds_file:
-            creds_obj, _ = google.auth.load_credentials_from_file(
-                creds_file, scopes=[GCP_CLOUD_PLATFORM_SCOPE]
-            )
-        else:
-            creds_obj, _ = google.auth.default(scopes=[GCP_CLOUD_PLATFORM_SCOPE])
-
-        auth_req = GoogleAuthRequest()
-
-        def headers_from_creds() -> Dict[str, str]:
-            headers: Dict[str, str] = {}
-            if project_id:
-                headers["X-Goog-User-Project"] = project_id
-            if not creds_obj.valid:
-                creds_obj.refresh(auth_req)
-            headers["Authorization"] = f"Bearer {creds_obj.token}"
-            return headers
-
-        return headers_from_creds
-
-    def static_headers() -> Dict[str, str]:
-        headers: Dict[str, str] = {}
-        if project_id:
-            headers["X-Goog-User-Project"] = project_id
-        if access_token:
-            headers["Authorization"] = f"Bearer {access_token}"
-        elif api_key:
-            headers["x-goog-api-key"] = api_key
-        return headers
-
-    return static_headers
+    if low in ("gemini", "openai", "jev"):
+        return low
+    raise ValueError(f"unsupported provider {raw!r} (expected gemini, openai, or jev)")
 
 
 def create_client_from_env(
     provider_arg: Optional[str] = None,
     model_arg: Optional[str] = None,
     base_url_arg: Optional[str] = None,
-    gcp_location_arg: Optional[str] = None,
     timeout: float = 15.0,
     max_retries: int = 1,
 ) -> DecisionsClient:
@@ -1769,29 +1957,31 @@ def create_client_from_env(
     if raw_provider:
         provider_type = normalize_provider_name(raw_provider)
     elif os.environ.get("GEMINI_API_KEY", "").strip():
-        provider_type = "aistudio"
-    elif os.environ.get("OPENROUTER_API_KEY", "").strip():
-        provider_type = "openrouter"
-    elif os.environ.get("GCP_PROJECT_ID", "").strip() or os.environ.get("GCP_BASE_URL", "").strip():
-        provider_type = "gcp_agent_platform"
+        provider_type = "gemini"
+    elif os.environ.get("OPENAI_API_KEY", "").strip():
+        provider_type = "openai"
+    elif os.environ.get("JEV_API_KEY", "").strip() or os.environ.get("TYPESAFE_API_KEY", "").strip():
+        provider_type = "jev"
     else:
         raise ValueError(
             "No AI provider credentials found in environment variables. "
-            "Set GEMINI_API_KEY (aistudio), OPENROUTER_API_KEY (openrouter), "
-            "or GCP_PROJECT_ID / GCP_BASE_URL with GCP auth (gcp_agent_platform)."
+            "Set AI_API_KEY (with --provider) or GEMINI_API_KEY / OPENAI_API_KEY / TYPESAFE_API_KEY."
         )
 
-    common_base_url = (base_url_arg or os.environ.get("AI_BASE_URL", "")).strip()
-    env_model = os.environ.get("AI_MODEL", "").strip()
+    model = (model_arg or os.environ.get("AI_MODEL", "")).strip()
+    if not model:
+        raise ValueError(f"{provider_type} requires --model or AI_MODEL environment variable (no built-in default model)")
 
-    if provider_type == "aistudio":
-        api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    common_base_url = (base_url_arg or os.environ.get("AI_BASE_URL", "")).strip().rstrip("/")
+    common_api_key = os.environ.get("AI_API_KEY", "").strip()
+
+    if provider_type == "gemini":
+        api_key = common_api_key or os.environ.get("GEMINI_API_KEY", "").strip()
         if not api_key:
-            raise ValueError("aistudio requires GEMINI_API_KEY environment variable")
-        endpoint = common_base_url or os.environ.get("GEMINI_BASE_URL", "").strip() or DEFAULT_AISTUDIO_ENDPOINT
-        model = (model_arg or env_model or DEFAULT_GOOGLE_MODEL).strip()
+            raise ValueError("gemini requires AI_API_KEY or GEMINI_API_KEY environment variable")
+        endpoint = (common_base_url or os.environ.get("GEMINI_BASE_URL", "").strip().rstrip("/")) or DEFAULT_GEMINI_ENDPOINT
         return DecisionsClient(
-            provider_type="aistudio",
+            provider_type="gemini",
             model=model,
             endpoint=endpoint,
             headers_fn=lambda: {"x-goog-api-key": api_key},
@@ -1799,44 +1989,34 @@ def create_client_from_env(
             max_retries=max_retries,
         )
 
-    if provider_type == "openrouter":
-        api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if provider_type == "openai":
+        api_key = common_api_key or os.environ.get("OPENAI_API_KEY", "").strip()
         if not api_key:
-            raise ValueError("openrouter requires OPENROUTER_API_KEY environment variable")
-        endpoint = common_base_url or os.environ.get("OPENROUTER_BASE_URL", "").strip() or DEFAULT_OPENROUTER_ENDPOINT
-        model = (model_arg or env_model or DEFAULT_OPENROUTER_MODEL).strip()
-        http_referer = os.environ.get("OPENROUTER_HTTP_REFERER", "").strip()
-        app_title = os.environ.get("OPENROUTER_APP_TITLE", "").strip() or "ai-captcha-bot"
-
-        def or_headers() -> Dict[str, str]:
-            h = {"Authorization": f"Bearer {api_key}"}
-            if http_referer:
-                h["HTTP-Referer"] = http_referer
-            if app_title:
-                h["X-Title"] = app_title
-            return h
-
+            raise ValueError("openai requires AI_API_KEY or OPENAI_API_KEY environment variable")
+        endpoint = (common_base_url or os.environ.get("OPENAI_BASE_URL", "").strip().rstrip("/")) or DEFAULT_OPENAI_ENDPOINT
         return DecisionsClient(
-            provider_type="openrouter",
+            provider_type="openai",
             model=model,
             endpoint=endpoint,
-            headers_fn=or_headers,
+            headers_fn=lambda: {"Authorization": f"Bearer {api_key}"},
             timeout=timeout,
             max_retries=max_retries,
         )
 
-    # gcp_agent_platform
-    project_id = os.environ.get("GCP_PROJECT_ID", "").strip()
-    location = (gcp_location_arg or os.environ.get("GCP_LOCATION", "") or DEFAULT_GCP_LOCATION).strip()
-    gcp_base = common_base_url or os.environ.get("GCP_BASE_URL", "").strip()
-    endpoint = resolve_gcp_endpoint(gcp_base, project_id, location)
-    model = (model_arg or env_model or DEFAULT_GOOGLE_MODEL).strip()
-    headers_fn = _build_gcp_token_header_fn(project_id)
+    # jev (also compatible with OpenRouter /api/v1/decisions via --base-url / JEV_BASE_URL)
+    api_key = (
+        common_api_key
+        or os.environ.get("JEV_API_KEY", "").strip()
+        or os.environ.get("TYPESAFE_API_KEY", "").strip()
+    )
+    if not api_key:
+        raise ValueError("jev requires AI_API_KEY, JEV_API_KEY, or TYPESAFE_API_KEY environment variable")
+    endpoint = (common_base_url or os.environ.get("JEV_BASE_URL", "").strip().rstrip("/")) or DEFAULT_JEV_ENDPOINT
     return DecisionsClient(
-        provider_type="gcp_agent_platform",
+        provider_type="jev",
         model=model,
         endpoint=endpoint,
-        headers_fn=headers_fn,
+        headers_fn=lambda: {"Authorization": f"Bearer {api_key}"},
         timeout=timeout,
         max_retries=max_retries,
     )
@@ -2522,7 +2702,7 @@ def format_text_report(report: Dict[str, Any], is_single: bool = False, verbose:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
-        description="Evaluate Telegram user profiles against Gemini Decisions 2 using prompts/decisions_prompt.json."
+        description="Evaluate Telegram user profiles against Decisions APIs (gemini/openai/jev) using prompts/decisions_prompt.json."
     )
     p.add_argument("positional_input", nargs="?", help="Input JSON/JSONL dataset or single-record file (or '-' for stdin)")
     p.add_argument("--input", "-i", dest="input_path", help="Input JSON/JSONL dataset or single-record file (or '-' for stdin)")
@@ -2530,12 +2710,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--prompts", default=str(DEFAULT_PROMPTS_PATH), help="Path to decisions_prompt.json")
     p.add_argument(
         "--provider",
-        choices=["aistudio", "gcp_agent_platform", "gcp", "gcp_vertex", "openrouter"],
-        help="AI provider (defaults to auto-detect from env vars)",
+        choices=["gemini", "openai", "jev"],
+        help="Decisions API protocol type (defaults to auto-detect from env vars)",
     )
-    p.add_argument("--model", help="Override AI model name")
+    p.add_argument("--model", help="AI model name (required unless --dry-run, or set AI_MODEL)")
     p.add_argument("--base-url", help="Override provider Decisions API endpoint URL")
-    p.add_argument("--gcp-location", help="GCP region/location (default: global)")
     p.add_argument("--env-file", help="Optional .env file loaded without overwriting existing env vars")
     p.add_argument("--preset", choices=["relaxed", "balanced", "strict"], help="Override risk threshold preset")
     p.add_argument("--allowed-languages", help="Comma-separated allowed language codes (e.g. zh,en)")
@@ -2582,7 +2761,7 @@ def _run_one_sample(
 ) -> Dict[str, Any]:
     effective_cfg = base_group_cfg.clone()
     effective_cfg.apply_overrides(sample.group_config_override)
-    model_name = client.model if client is not None else DEFAULT_GOOGLE_MODEL
+    model_name = client.model if client is not None else "dry-run"
 
     base_rec: Dict[str, Any] = {
         "id": sample.sample_id,
@@ -2660,7 +2839,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 provider_arg=args.provider,
                 model_arg=args.model,
                 base_url_arg=args.base_url,
-                gcp_location_arg=args.gcp_location,
                 timeout=args.timeout,
                 max_retries=args.max_retries,
             )

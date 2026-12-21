@@ -14,6 +14,7 @@ import (
 	"github.com/mymmrac/telego"
 
 	"github.com/revincx/ai-captcha-bot/internal/domain"
+	"github.com/revincx/ai-captcha-bot/internal/provider"
 )
 
 const (
@@ -493,10 +494,29 @@ func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*d
 	}
 
 	mimeType := http.DetectContentType(data)
+	width, height := size.Width, size.Height
+	if provider.IsGIF(data, mimeType) {
+		origBytes := len(data)
+		converted, w, h, convErr := provider.ConvertAnimatedGIFToJPEG(data, provider.DefaultAvatarMaxDim, provider.DefaultAvatarJPEGQuality)
+		if convErr != nil {
+			return nil, fmt.Errorf("convert animated gif avatar to jpeg: %w", convErr)
+		}
+		data = converted
+		mimeType = "image/jpeg"
+		width = w
+		height = h
+		s.logger.DebugContext(ctx, "converted animated gif avatar to compressed jpeg",
+			"file_unique_id", size.FileUniqueID,
+			"orig_bytes", origBytes,
+			"jpeg_bytes", len(data),
+			"width", width,
+			"height", height,
+		)
+	}
 	s.logger.DebugContext(ctx, "avatar downloaded",
 		"file_unique_id", size.FileUniqueID,
-		"width", size.Width,
-		"height", size.Height,
+		"width", width,
+		"height", height,
 		"mime_type", mimeType,
 		"bytes", len(data),
 		"elapsed_ms", time.Since(start).Milliseconds(),
@@ -505,8 +525,8 @@ func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*d
 		FileID:       size.FileID,
 		FileUniqueID: size.FileUniqueID,
 		MIMEType:     mimeType,
-		Width:        size.Width,
-		Height:       size.Height,
+		Width:        width,
+		Height:       height,
 		Bytes:        data,
 	}, nil
 }

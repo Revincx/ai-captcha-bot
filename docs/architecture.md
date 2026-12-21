@@ -15,9 +15,9 @@ flowchart TD
     EV --> CACHE["Two-Tier Cache\n(L1 Memory + L2 SQLite + singleflight)"]
     CACHE -->|"Miss"| PROV["Provider Registry"]
 
-    PROV --> P1["AI Studio\ngenerativelanguage.googleapis.com/v1beta/decisions"]
-    PROV --> P2["GCP Agent Platform\naiplatform.googleapis.com/v1beta1/.../decisions"]
-    PROV --> P3["OpenRouter\nopenrouter.ai/api/v1/decisions"]
+    PROV --> P1["gemini\ngenerativelanguage.googleapis.com/v1beta/decisions"]
+    PROV --> P2["openai\napi.openai.com/v1/decisions"]
+    PROV --> P3["jev\napi.typesafe.ai/v1/systemone\n(or base_url -> openrouter.ai/api/v1/decisions)"]
 
     EV --> POL["Policy Engine\n(Per-dimension Thresholds + Weighted Risk)"]
     POL -->|"Approve"| OK["Approve / Unrestrict"]
@@ -44,7 +44,7 @@ In `post_join` mode, users approved by an admin manually adding them (`From.ID !
 
 ## Multi-Dimensional Scoring Model
 
-A single forward pass to Gemini Decision 2 (`0` output tokens) evaluates:
+A single forward pass to the configured Decisions API model (`gemini` / `openai` / `jev`) evaluates:
 
 | Question Key | Type | Scale / Values | Risk Conversion |
 | :--- | :--- | :--- | :--- |

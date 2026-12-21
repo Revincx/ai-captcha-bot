@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "description": "Gemini Decisions 2 API prompt configuration shared by ai-captcha-bot (embedded at build time) and offline Python evaluation scripts.",
+  "description": "Multi-model Decisions API prompt configuration (gemini / openai / jev) shared by ai-captcha-bot (embedded at build time) and offline Python evaluation scripts.",
   "input_template": {
     "system_preamble": [
       "You are a Telegram group anti-spam and anti-bot admission evaluator.",

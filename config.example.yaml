@@ -20,41 +20,44 @@ ai:
   # and all incoming verifications will directly use Web Captcha without calling AI APIs.
   enabled: true
   # Must match one of the keys in providers below (required when ai.enabled is true)
-  default_provider: aistudio
+  default_provider: gemini
   # Internal server-side routing flag (not exposed in Telegram bot UI)
   allow_group_provider_override: false
   timeout: 15s
   # Retry count for transient HTTP 429 / 5xx / network errors
   max_retries: 1
+  # Platform-agnostic Decisions API providers.
+  # Required fields per provider: type (gemini | openai | jev), model (no built-in default), api_key.
+  # Optional field: base_url (full POST endpoint URL override; leave empty to use the type's built-in default endpoint).
   providers:
-    aistudio:
-      type: aistudio
+    gemini:
+      type: gemini
       model: gemini-decision-2
-      # Optional endpoint override
+      # Default endpoint: https://generativelanguage.googleapis.com/v1beta/decisions
       base_url: ""
       api_key: "${GEMINI_API_KEY}"
 
-    gcp_vertex:
-      type: gcp_agent_platform
-      model: gemini-decision-2
-      # Default location is "global" -> https://aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/global/decisions
-      # Regional example: "us-central1" -> https://us-central1-aiplatform.googleapis.com/v1beta1/projects/{project_id}/locations/us-central1/decisions
-      project_id: "${GCP_PROJECT_ID}"
-      location: global
-      # Auth precedence: credentials_json -> credentials_file -> access_token -> api_key -> ADC
-      credentials_file: ""
-      credentials_json: ""
-      access_token: ""
-      api_key: ""
+    openai:
+      type: openai
+      model: gpt-6-luna
+      # Default endpoint: https://api.openai.com/v1/decisions
       base_url: ""
+      api_key: "${OPENAI_API_KEY}"
 
-    openrouter:
-      type: openrouter
-      model: google/gemini-decision-2
+    jev:
+      type: jev
+      # NOTE: Jev 1.16+ is required when avatar image inputs are enabled (older Jev versions do not support images).
+      model: jev-1.16.0
+      # Default endpoint: https://api.typesafe.ai/v1/systemone
       base_url: ""
-      api_key: "${OPENROUTER_API_KEY}"
-      http_referer: ""
-      app_title: "ai-captcha-bot"
+      api_key: "${TYPESAFE_API_KEY}"
+
+    # OpenRouter example (OpenRouter's /api/v1/decisions uses the Jev/System One wire protocol):
+    # openrouter:
+    #   type: jev
+    #   model: typesafe/jev-1.16 # or google/gemini-decision-2, openai/gpt-6-luna-decisions
+    #   base_url: "https://openrouter.ai/api/v1/decisions"
+    #   api_key: "${OPENROUTER_API_KEY}"
 
 storage:
   sqlite_path: "./data/bot.db"

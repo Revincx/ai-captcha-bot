@@ -152,7 +152,7 @@ def test_build_request_parity_and_prompt_injection() -> None:
     assert "unknown" in detect_q.choice_criteria
 
 
-def test_providers_aistudio_openrouter_gcp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_providers_gemini_openai_jev(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     avatar_file = tmp_path / "avatar.png"
     avatar_file.write_bytes(TINY_PNG)
 
@@ -164,8 +164,14 @@ def test_providers_aistudio_openrouter_gcp(tmp_path: Path, monkeypatch: pytest.M
     assert req.input_parts[1].mime_type == "image/png"
     assert "avatar_risk" in req.questions
 
-    # 1) AI Studio with retry on HTTP 429
-    def aistudio_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
+    # 0) Missing model is rejected (no built-in default model)
+    monkeypatch.setenv("GEMINI_API_KEY", "secret-gemini-key")
+    monkeypatch.delenv("AI_MODEL", raising=False)
+    with pytest.raises(ValueError, match="AI_MODEL"):
+        eb.create_client_from_env(provider_arg="gemini")
+
+    # 1) Gemini with retry on HTTP 429
+    def gemini_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
         if idx == 1:
             return 429, {"error": {"message": "rate limited"}}
         return 200, {
@@ -182,16 +188,16 @@ def test_providers_aistudio_openrouter_gcp(tmp_path: Path, monkeypatch: pytest.M
             "usage": {"total_input_tokens": 200, "total_output_tokens": 0, "total_tokens": 200},
         }
 
-    with _MockServerContext(aistudio_handler) as srv:
-        monkeypatch.setenv("GEMINI_API_KEY", "secret-studio-key")
+    with _MockServerContext(gemini_handler) as srv:
         client = eb.create_client_from_env(
-            provider_arg="aistudio",
+            provider_arg="gemini",
+            model_arg="gemini-decision-2",
             base_url_arg=srv.base_url + "/v1beta/decisions",
             max_retries=1,
         )
         resp = client.decide(req)
         assert srv.call_count == 2
-        assert srv.requests[1]["headers"]["x-goog-api-key"] == "secret-studio-key"
+        assert srv.requests[1]["headers"]["x-goog-api-key"] == "secret-gemini-key"
         sent_input = srv.requests[1]["body"]["input"]
         assert isinstance(sent_input, list)
         assert sent_input[0]["type"] == "text"
@@ -200,10 +206,53 @@ def test_providers_aistudio_openrouter_gcp(tmp_path: Path, monkeypatch: pytest.M
         assert resp.usage.input_tokens == 200
         assert resp.answers["avatar_risk"].noul == 0.9
 
-    # 2) OpenRouter: state array with plain string text + image_url + array probabilities + prompt_tokens usage
-    def openrouter_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
+    # 2) OpenAI Decisions API: input_text + input_image, array questions & answers, refusal error
+    def openai_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
         return 200, {
-            "model": "google/gemini-decision-2",
+            "model": "gpt-6-luna",
+            "answers": [
+                {"type": "predicate", "name": "avatar_risk", "probability": 0.7},
+                {"type": "choice", "name": "overall_risk", "choice": "safe", "confidence": 0.9, "probabilities": [{"value": "safe", "probability": 0.9}]},
+                {"type": "score", "name": "spam_score", "score": 1.2, "confidence": 0.85, "probabilities": [{"value": 1, "label": "Low", "probability": 0.8}]},
+            ],
+            "usage": {"input_tokens": 130, "output_tokens": 0, "total_tokens": 130},
+        }
+
+    with _MockServerContext(openai_handler) as srv:
+        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+        monkeypatch.setenv("OPENAI_API_KEY", "secret-openai-key")
+        client = eb.create_client_from_env(
+            provider_arg="openai",
+            model_arg="gpt-6-luna",
+            base_url_arg=srv.base_url + "/v1/decisions",
+        )
+        resp = client.decide(req)
+        last = srv.requests[0]
+        assert last["headers"]["authorization"] == "Bearer secret-openai-key"
+        assert last["body"]["input"][0]["role"] == "user"
+        assert last["body"]["input"][0]["content"][1]["type"] == "input_image"
+        assert isinstance(last["body"]["questions"], list)
+        assert resp.answers["avatar_risk"].noul == 0.7
+        assert resp.answers["spam_score"].score == 1.2
+        assert resp.answers["spam_score"].probabilities == {"1": 0.8}
+        assert resp.usage.input_tokens == 130
+
+    def refusal_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
+        return 200, {"model": "gpt-6-luna", "answers": [{"type": "refusal", "name": "avatar_risk"}], "usage": {"input_tokens": 10}}
+
+    with _MockServerContext(refusal_handler) as srv:
+        client = eb.create_client_from_env(
+            provider_arg="openai",
+            model_arg="gpt-6-luna",
+            base_url_arg=srv.base_url + "/v1/decisions",
+        )
+        with pytest.raises(eb.ProviderError, match="refused"):
+            client.decide(req)
+
+    # 3) Jev (and OpenRouter via --base-url): state array + assets + TypeSafe-Danger-Zone-Images header + arbitrary model
+    def jev_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
+        return 200, {
+            "model": "typesafe/jev-1.13",
             "answers": {
                 "spam_score": {
                     "type": "score",
@@ -216,59 +265,27 @@ def test_providers_aistudio_openrouter_gcp(tmp_path: Path, monkeypatch: pytest.M
             "usage": {"prompt_tokens": 111, "completion_tokens": 0},
         }
 
-    with _MockServerContext(openrouter_handler) as srv:
-        monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-        monkeypatch.setenv("OPENROUTER_API_KEY", "secret-or-key")
-        monkeypatch.setenv("OPENROUTER_HTTP_REFERER", "https://example.com")
-        monkeypatch.setenv("OPENROUTER_APP_TITLE", "my-bench")
+    with _MockServerContext(jev_handler) as srv:
+        monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+        monkeypatch.setenv("TYPESAFE_API_KEY", "secret-jev-key")
         client = eb.create_client_from_env(
-            provider_arg="openrouter",
+            provider_arg="jev",
+            model_arg="typesafe/jev-1.13",
             base_url_arg=srv.base_url + "/api/v1/decisions",
         )
         resp = client.decide(req)
         last = srv.requests[0]
-        assert last["headers"]["authorization"] == "Bearer secret-or-key"
-        assert last["headers"]["http-referer"] == "https://example.com"
-        assert last["headers"]["x-title"] == "my-bench"
+        assert last["headers"]["authorization"] == "Bearer secret-jev-key"
+        assert last["headers"]["typesafe-danger-zone-images"] == "true"
         state = last["body"]["state"]
         assert isinstance(state, list)
         assert isinstance(state[0], str)
-        assert state[1]["type"] == "image_url"
-        assert state[1]["image_url"]["url"].startswith("data:image/png;base64,")
+        ref = state[1]
+        assert last["body"]["assets"][ref]["type"] == "image"
+        assert last["body"]["assets"][ref]["format"] == "png"
+        assert not last["body"]["assets"][ref]["data_base64"].startswith("data:")
         assert resp.answers["spam_score"].probabilities == {"1": 0.8, "0": 0.2}
         assert resp.usage.input_tokens == 111
-
-    # 3) GCP Agent Platform: X-Goog-User-Project + static GCP_ACCESS_TOKEN
-    def gcp_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
-        return 200, {
-            "model": "gemini-decision-2",
-            "answers": {"overall_risk": {"type": "choice", "choice": "safe", "confidence": 0.9}},
-            "usage": {"input_tokens": 55, "output_tokens": 0},
-        }
-
-    with _MockServerContext(gcp_handler) as srv:
-        monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
-        monkeypatch.setenv("GCP_PROJECT_ID", "demo-proj")
-        monkeypatch.setenv("GCP_ACCESS_TOKEN", "gcp-tok-123")
-        monkeypatch.delenv("GCP_CREDENTIALS_JSON", raising=False)
-        monkeypatch.delenv("GCP_CREDENTIALS_FILE", raising=False)
-        monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
-        assert (
-            eb.resolve_gcp_endpoint("", "demo-proj", "global")
-            == "https://aiplatform.googleapis.com/v1beta1/projects/demo-proj/locations/global/decisions"
-        )
-        assert (
-            eb.resolve_gcp_endpoint("", "demo-proj", "us-central1")
-            == "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/demo-proj/locations/us-central1/decisions"
-        )
-        client = eb.create_client_from_env(
-            provider_arg="gcp_agent_platform",
-            base_url_arg=srv.base_url + "/decisions",
-        )
-        resp = client.decide(req)
-        assert srv.requests[0]["headers"]["authorization"] == "Bearer gcp-tok-123"
-        assert srv.requests[0]["headers"]["x-goog-user-project"] == "demo-proj"
-        assert resp.usage.input_tokens == 55
 
 
 def test_policy_engine_parity_with_go() -> None:
@@ -432,7 +449,8 @@ def test_single_and_batch_cli_and_accuracy_metrics(
         rc = eb.main([
             "--json",
             json.dumps({"user_id": 2, "first_name": "Spammer", "bio": "buy now", "is_spam": True, "is_crawling_bot": False}),
-            "--provider", "aistudio",
+            "--provider", "gemini",
+            "--model", "gemini-decision-2",
             "--base-url", srv.base_url + "/v1beta/decisions",
         ])
         assert rc == 0
@@ -456,7 +474,8 @@ def test_single_and_batch_cli_and_accuracy_metrics(
         report_path = tmp_path / "report.json"
         rc = eb.main([
             "--input", str(jsonl_file),
-            "--provider", "aistudio",
+            "--provider", "gemini",
+            "--model", "gemini-decision-2",
             "--base-url", srv.base_url + "/v1beta/decisions",
             "--allowed-languages", "en,zh",
             "--output", str(report_path),
@@ -629,7 +648,8 @@ def test_single_record_json_file_input(
         single_report_path = tmp_path / "single_report.json"
         rc = eb.main([
             str(single_sample_path),
-            "--provider", "aistudio",
+            "--provider", "gemini",
+            "--model", "gemini-decision-2",
             "--base-url", srv.base_url + "/v1beta/decisions",
             "--allowed-languages", "ja,zh",
             "--preset", "strict",
@@ -670,7 +690,8 @@ def test_single_record_json_file_input(
         flat_report_path = tmp_path / "flat_report.json"
         rc = eb.main([
             "--input", str(flat_file),
-            "--provider", "aistudio",
+            "--provider", "gemini",
+            "--model", "gemini-decision-2",
             "--base-url", srv.base_url + "/v1beta/decisions",
             "--output", str(flat_report_path),
         ])
@@ -787,7 +808,8 @@ def test_custom_rules_priority_and_violation_policy(
         monkeypatch.setenv("GEMINI_API_KEY", "test-cr-key")
         rc = eb.main([
             "--input", str(ds_file),
-            "--provider", "aistudio",
+            "--provider", "gemini",
+            "--model", "gemini-decision-2",
             "--base-url", srv.base_url + "/v1beta/decisions",
             "--output", str(rep_file),
         ])

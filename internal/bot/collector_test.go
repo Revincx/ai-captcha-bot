@@ -4,6 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
 	"io"
 	"log/slog"
 	"net/http"
@@ -607,5 +611,61 @@ func TestProfileHash_ReflectsAudiosGiftsAndPersonalChat(t *testing.T) {
 	giftChanged.ProfileGiftCount = 4
 	if base.ProfileHash() == giftChanged.ProfileHash() {
 		t.Fatal("expected ProfileHash to change when ProfileGiftCount changes")
+	}
+}
+
+func makeAnimatedGIF(t *testing.T, w, h int) []byte {
+	t.Helper()
+	palette := color.Palette{color.White, color.RGBA{R: 220, G: 40, B: 40, A: 255}, color.RGBA{R: 40, G: 40, B: 220, A: 255}}
+	f1 := image.NewPaletted(image.Rect(0, 0, w, h), palette)
+	f2 := image.NewPaletted(image.Rect(0, 0, w, h), palette)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			f1.SetColorIndex(x, y, 1)
+			f2.SetColorIndex(x, y, 2)
+		}
+	}
+	var buf bytes.Buffer
+	err := gif.EncodeAll(&buf, &gif.GIF{
+		Image: []*image.Paletted{f1, f2},
+		Delay: []int{10, 10},
+	})
+	if err != nil {
+		t.Fatalf("encode gif: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestDownloadAvatar_ConvertsAnimatedGIFToCompressedJPEG(t *testing.T) {
+	gifData := makeAnimatedGIF(t, 800, 400)
+	svc, _, _ := newAvatarTestService(t, avatarMockOptions{
+		profilePhotosCount: 1,
+		profilePhotos: [][]telego.PhotoSize{
+			{{FileID: "gif1", FileUniqueID: "ugif1", Width: 800, Height: 400}},
+		},
+		filePaths: map[string]string{
+			"gif1": "photos/anim.gif",
+		},
+		filePayloads: map[string][]byte{
+			"photos/anim.gif": gifData,
+		},
+	})
+
+	profile := svc.collectUserProfile(context.Background(), -1001, telego.User{ID: 77, FirstName: "Anim"}, nil, "join_request", true)
+	if profile.Avatar == nil {
+		t.Fatal("expected converted avatar to be attached")
+	}
+	if profile.Avatar.MIMEType != "image/jpeg" {
+		t.Fatalf("expected image/jpeg, got %q", profile.Avatar.MIMEType)
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(profile.Avatar.Bytes))
+	if err != nil {
+		t.Fatalf("converted avatar is not valid JPEG: %v", err)
+	}
+	if cfg.Width != 640 || cfg.Height != 320 {
+		t.Fatalf("expected downscaled 640x320 JPEG, got %dx%d", cfg.Width, cfg.Height)
+	}
+	if profile.Avatar.Width != 640 || profile.Avatar.Height != 320 {
+		t.Fatalf("expected avatar metadata 640x320, got %dx%d", profile.Avatar.Width, profile.Avatar.Height)
 	}
 }

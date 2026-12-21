@@ -297,10 +297,10 @@ func TestGuardBotJoinRequest_ApproveAndBorderline(t *testing.T) {
 	cfg := &config.Config{
 		Telegram: config.TelegramConfig{Token: "123456:mock_token", DownloadTimeout: 2 * time.Second, MaxAvatarBytes: 1024},
 		AI: config.AIConfig{
-			DefaultProvider: "aistudio",
+			DefaultProvider: "gemini",
 			Timeout:         5 * time.Second,
 			Providers: map[string]config.ProviderConfig{
-				"aistudio": {Type: config.ProviderAIStudio, Model: "gemini-decision-2", APIKey: "k", BaseURL: aiSrv.URL},
+				"gemini": {Type: config.ProviderGemini, Model: "gemini-decision-2", APIKey: "k", BaseURL: aiSrv.URL},
 			},
 		},
 		WebCaptcha: config.WebCaptchaConfig{
@@ -571,10 +571,10 @@ func TestForceCaptcha_MenuVisibilityToggleAndRuntimeBypass(t *testing.T) {
 		Telegram: config.TelegramConfig{Token: "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi", DownloadTimeout: 2 * time.Second},
 		AI: config.AIConfig{
 			Enabled:         &aiOn,
-			DefaultProvider: "aistudio",
+			DefaultProvider: "gemini",
 			Timeout:         5 * time.Second,
 			Providers: map[string]config.ProviderConfig{
-				"aistudio": {Type: config.ProviderAIStudio, Model: "gemini-decision-2", APIKey: "k", BaseURL: aiSrv.URL},
+				"gemini": {Type: config.ProviderGemini, Model: "gemini-decision-2", APIKey: "k", BaseURL: aiSrv.URL},
 			},
 		},
 		WebCaptcha: config.WebCaptchaConfig{

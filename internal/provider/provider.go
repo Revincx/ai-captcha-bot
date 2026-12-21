@@ -32,7 +32,7 @@ type InputPart struct {
 	Data     []byte
 }
 
-// QuestionType enumerates Gemini Decisions API question types.
+// QuestionType enumerates unified Decisions API question types.
 type QuestionType string
 
 const (
@@ -49,7 +49,7 @@ type QuestionSpec struct {
 	ScoreCriteria  []string
 }
 
-// DecisionRequest is the provider-agnostic request passed to any Gemini Decisions 2 provider.
+// DecisionRequest is the provider-agnostic request passed to any Decisions API provider.
 type DecisionRequest struct {
 	Model     string
 	Input     []InputPart
@@ -82,7 +82,7 @@ type DecisionResponse struct {
 	LatencyMs int64
 }
 
-// Provider is the unified interface implemented by AI Studio, GCP Agent Platform, and OpenRouter.
+// Provider is the unified interface implemented by Gemini, OpenAI, and Jev Decisions providers.
 type Provider interface {
 	Name() string
 	Type() string
@@ -144,13 +144,14 @@ func NewRegistry(ctx context.Context, aiCfg config.AIConfig, httpClient *http.Cl
 }
 
 func newProvider(ctx context.Context, name string, cfg config.ProviderConfig, client *http.Client, maxRetries int) (Provider, error) {
+	_ = ctx
 	switch cfg.Type {
-	case config.ProviderAIStudio:
-		return NewAIStudioProvider(name, cfg, client, maxRetries)
-	case config.ProviderGCPAgentPlatform:
-		return NewGCPAgentPlatformProvider(ctx, name, cfg, client, maxRetries)
-	case config.ProviderOpenRouter:
-		return NewOpenRouterProvider(name, cfg, client, maxRetries)
+	case config.ProviderGemini:
+		return NewGeminiProvider(name, cfg, client, maxRetries)
+	case config.ProviderOpenAI:
+		return NewOpenAIProvider(name, cfg, client, maxRetries)
+	case config.ProviderJev:
+		return NewJevProvider(name, cfg, client, maxRetries)
 	default:
 		return nil, fmt.Errorf("unsupported provider type %q", cfg.Type)
 	}
@@ -355,4 +356,123 @@ func truncateString(s string, max int) string {
 		return s
 	}
 	return s[:max] + "..."
+}
+
+func resolveEndpoint(baseURL, defaultEndpoint string) string {
+	endpoint := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if endpoint == "" {
+		return defaultEndpoint
+	}
+	return endpoint
+}
+
+func marshalJSONNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
+
+// flexibleProbabilities accepts both map[string]float64 and []{value/key, probability} JSON shapes.
+type flexibleProbabilities map[string]float64
+
+func (fp *flexibleProbabilities) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var m map[string]float64
+		if err := json.Unmarshal(data, &m); err != nil {
+			return err
+		}
+		*fp = m
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "[") {
+		var arr []struct {
+			Value       json.RawMessage `json:"value"`
+			Key         string          `json:"key"`
+			Probability float64         `json:"probability"`
+		}
+		if err := json.Unmarshal(data, &arr); err != nil {
+			return err
+		}
+		m := make(map[string]float64, len(arr))
+		for _, item := range arr {
+			k := item.Key
+			if k == "" && len(item.Value) > 0 {
+				k = rawScalarToString(item.Value)
+			}
+			if k != "" {
+				m[k] = item.Probability
+			}
+		}
+		*fp = m
+		return nil
+	}
+	return fmt.Errorf("unexpected probabilities JSON: %s", truncateString(trimmed, 100))
+}
+
+func rawScalarToString(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return s
+	}
+	return strings.Trim(trimmed, `"`)
+}
+
+func firstNonZero(vals ...int) int {
+	for _, v := range vals {
+		if v != 0 {
+			return v
+		}
+	}
+	return 0
+}
+
+func logRequestDebug(ctx context.Context, logger *slog.Logger, model, endpoint string, qCount int, hasImg bool, imgBytes int, debugPayload []byte) {
+	if logger == nil || !logger.Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	logger.DebugContext(ctx, "ai decisions request",
+		"model", model,
+		"endpoint", endpoint,
+		"question_count", qCount,
+		"has_image", hasImg,
+		"image_bytes", imgBytes,
+		"request_json", string(debugPayload),
+	)
+}
+
+func logResponse(ctx context.Context, logger *slog.Logger, endpoint string, resp *DecisionResponse, rawBody []byte, qCount int, hasImg bool) {
+	if logger == nil || resp == nil {
+		return
+	}
+	if logger.Enabled(ctx, slog.LevelDebug) {
+		logger.DebugContext(ctx, "ai decisions response",
+			"model", resp.Model,
+			"endpoint", endpoint,
+			"latency_ms", resp.LatencyMs,
+			"input_tokens", resp.Usage.InputTokens,
+			"output_tokens", resp.Usage.OutputTokens,
+			"total_tokens", resp.Usage.TotalTokens,
+			"response_json", string(rawBody),
+		)
+	}
+	logger.InfoContext(ctx, "ai decisions call completed",
+		"model", resp.Model,
+		"latency_ms", resp.LatencyMs,
+		"input_tokens", resp.Usage.InputTokens,
+		"output_tokens", resp.Usage.OutputTokens,
+		"question_count", qCount,
+		"has_image", hasImg,
+	)
 }

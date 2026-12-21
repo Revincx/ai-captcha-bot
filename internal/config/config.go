@@ -15,16 +15,16 @@ import (
 )
 
 const (
-	ProviderAIStudio         = "aistudio"
-	ProviderGCPAgentPlatform = "gcp_agent_platform"
-	ProviderOpenRouter       = "openrouter"
+	ProviderGemini = "gemini"
+	ProviderOpenAI = "openai"
+	ProviderJev    = "jev"
 
 	CacheKeyUserGroup    = "user_group"
 	CacheKeyProfileAware = "profile_aware"
 
-	DefaultGoogleModel     = "gemini-decision-2"
-	DefaultOpenRouterModel = "google/gemini-decision-2"
-	DefaultGCPLocation     = "global"
+	DefaultGeminiEndpoint = "https://generativelanguage.googleapis.com/v1beta/decisions"
+	DefaultOpenAIEndpoint = "https://api.openai.com/v1/decisions"
+	DefaultJevEndpoint    = "https://api.typesafe.ai/v1/systemone"
 
 	DefaultWebCaptchaListenAddr    = ":8081"
 	DefaultWebCaptchaChallengeTTL  = 5 * time.Minute
@@ -109,17 +109,10 @@ func (a AIConfig) IsEnabled() bool {
 }
 
 type ProviderConfig struct {
-	Type            string `yaml:"type"`
-	Model           string `yaml:"model"`
-	BaseURL         string `yaml:"base_url"`
-	APIKey          string `yaml:"api_key"`
-	ProjectID       string `yaml:"project_id"`
-	Location        string `yaml:"location"`
-	CredentialsFile string `yaml:"credentials_file"`
-	CredentialsJSON string `yaml:"credentials_json"`
-	AccessToken     string `yaml:"access_token"`
-	HTTPReferer     string `yaml:"http_referer"`
-	AppTitle        string `yaml:"app_title"`
+	Type    string `yaml:"type"`
+	Model   string `yaml:"model"`
+	BaseURL string `yaml:"base_url"`
+	APIKey  string `yaml:"api_key"`
 }
 
 type StorageConfig struct {
@@ -240,23 +233,9 @@ func (c *Config) applyDefaults() {
 	}
 	for name, p := range c.AI.Providers {
 		p.Type = strings.ToLower(strings.TrimSpace(p.Type))
-		switch p.Type {
-		case ProviderAIStudio:
-			if p.Model == "" {
-				p.Model = DefaultGoogleModel
-			}
-		case ProviderGCPAgentPlatform:
-			if p.Model == "" {
-				p.Model = DefaultGoogleModel
-			}
-			if p.Location == "" {
-				p.Location = DefaultGCPLocation
-			}
-		case ProviderOpenRouter:
-			if p.Model == "" {
-				p.Model = DefaultOpenRouterModel
-			}
-		}
+		p.Model = strings.TrimSpace(p.Model)
+		p.BaseURL = strings.TrimRight(strings.TrimSpace(p.BaseURL), "/")
+		p.APIKey = strings.TrimSpace(p.APIKey)
 		c.AI.Providers[name] = p
 	}
 
@@ -464,20 +443,21 @@ func (c *Config) validateWebCaptcha() error {
 
 func validateProvider(name string, p ProviderConfig) error {
 	switch p.Type {
-	case ProviderAIStudio:
-		if strings.TrimSpace(p.APIKey) == "" {
-			return fmt.Errorf("ai.providers.%s (aistudio): api_key is required", name)
-		}
-	case ProviderGCPAgentPlatform:
-		if strings.TrimSpace(p.BaseURL) == "" && strings.TrimSpace(p.ProjectID) == "" {
-			return fmt.Errorf("ai.providers.%s (gcp_agent_platform): project_id or base_url is required", name)
-		}
-	case ProviderOpenRouter:
-		if strings.TrimSpace(p.APIKey) == "" {
-			return fmt.Errorf("ai.providers.%s (openrouter): api_key is required", name)
-		}
+	case ProviderGemini, ProviderOpenAI, ProviderJev:
 	default:
-		return fmt.Errorf("ai.providers.%s: unsupported type %q (expected aistudio, gcp_agent_platform, or openrouter)", name, p.Type)
+		return fmt.Errorf("ai.providers.%s: unsupported type %q (expected gemini, openai, or jev)", name, p.Type)
+	}
+	if strings.TrimSpace(p.Model) == "" {
+		return fmt.Errorf("ai.providers.%s (%s): model is required", name, p.Type)
+	}
+	if strings.TrimSpace(p.APIKey) == "" {
+		return fmt.Errorf("ai.providers.%s (%s): api_key is required", name, p.Type)
+	}
+	if p.BaseURL != "" {
+		u, err := url.Parse(p.BaseURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || strings.ContainsAny(p.BaseURL, " \t\r\n") {
+			return fmt.Errorf("ai.providers.%s (%s): base_url %q must be a valid http:// or https:// URL", name, p.Type, p.BaseURL)
+		}
 	}
 	return nil
 }
