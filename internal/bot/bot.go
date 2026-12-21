@@ -42,9 +42,11 @@ type Service struct {
 	adminCacheMu sync.RWMutex
 	adminCache   map[adminCacheKey]adminCacheEntry
 
-	chatCacheMu  sync.RWMutex
-	chatCache    map[int64]chatMetaEntry
-	pendingLocks sync.Map
+	chatCacheMu        sync.RWMutex
+	chatCache          map[int64]chatMetaEntry
+	pendingLocks       sync.Map
+	joinMsgTracker     postJoinMsgTracker
+	joinServiceMsgWait time.Duration
 }
 
 type adminCacheKey struct {
@@ -269,6 +271,12 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleChatJoinRequest(s.handleChatJoinRequest)
 	bh.HandleChatMember(s.handleChatMember)
 	bh.HandleMyChatMember(s.handleMyChatMember)
+	bh.HandleMessage(s.handleNewChatMembersMessage, func(_ context.Context, update telego.Update) bool {
+		return update.Message != nil && len(update.Message.NewChatMembers) > 0
+	})
+	bh.HandleMessage(s.handleLeftChatMemberMessage, func(_ context.Context, update telego.Update) bool {
+		return update.Message != nil && update.Message.LeftChatMember != nil
+	})
 
 	bh.HandleMessage(s.handleStartCommand, th.CommandEqual("start"))
 	bh.HandleMessage(s.handleHelpCommand, th.CommandEqual("help"))
@@ -469,6 +477,9 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 				action = "decline_pending"
 			}
 		case domain.ModePostJoin:
+			if groupCfg.FailAction != domain.FailActionMute {
+				s.joinMsgTracker.RecordRejection(chatID, userID)
+			}
 			act, err := s.applyPostJoinFailAction(ctx, chatID, userID, groupCfg.FailAction)
 			if err != nil {
 				return err
@@ -486,7 +497,7 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		s.logger.Warn("pending status already transitioned", "id", pending.ID, "target", status)
 	}
 
-	s.cleanupPromptMessage(ctx, *pending, groupCfg, status)
+	s.cleanupPromptMessage(ctx, *pending, groupCfg, status, !approve)
 
 	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 		ChatID: chatID,
@@ -607,6 +618,7 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 			}
 		case domain.ModePostJoin:
 			// Always kick on captcha timeout — never permanently ban even if group fail_action is ban.
+			s.joinMsgTracker.RecordRejection(cur.ChatID, cur.UserID)
 			if _, err := s.applyPostJoinFailAction(ctx, cur.ChatID, cur.UserID, domain.FailActionKick); err != nil {
 				s.logger.WarnContext(ctx, "kick post_join member on timeout failed", "id", cur.ID, "err", err)
 			}
@@ -625,7 +637,7 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 		return nil
 	}
 
-	s.cleanupPromptMessage(ctx, *cur, groupCfg, store.PendingStatusExpired)
+	s.cleanupPromptMessage(ctx, *cur, groupCfg, store.PendingStatusExpired, onTimeout != config.WebCaptchaOnTimeoutKeepPending)
 
 	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 		ChatID:    cur.ChatID,
@@ -648,18 +660,26 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 	return nil
 }
 
-func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerification, groupCfg domain.GroupConfig, finalStatus string) {
-	if s.bot == nil || p.MessageID <= 0 {
+func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerification, groupCfg domain.GroupConfig, finalStatus string, deleteServiceMsg bool) {
+	if s.bot == nil {
 		return
 	}
 	switch p.Mode {
 	case domain.ModePostJoin:
-		_ = s.bot.DeleteMessage(ctx, &telego.DeleteMessageParams{
-			ChatID:    tu.ID(p.ChatID),
-			MessageID: p.MessageID,
-		})
+		if p.MessageID > 0 {
+			s.deleteGroupMessage(ctx, p.ChatID, p.MessageID, "pending_prompt")
+		}
+		if deleteServiceMsg {
+			serviceMsgID := p.ServiceMessageID
+			if serviceMsgID <= 0 {
+				serviceMsgID = s.joinMsgTracker.ConsumeJoin(p.ChatID, p.UserID)
+			}
+			if serviceMsgID > 0 {
+				s.deleteGroupMessage(ctx, p.ChatID, serviceMsgID, "join_service_message")
+			}
+		}
 	case domain.ModeJoinRequest:
-		if p.UserChatID == 0 {
+		if p.MessageID <= 0 || p.UserChatID == 0 {
 			return
 		}
 		loc := i18n.ResolveLocale(groupCfg.BotLanguage, "")
@@ -687,19 +707,24 @@ func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerif
 
 func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req FallbackRequest) error {
 	pending := store.PendingVerification{
-		ID:         req.PendingID,
-		ChatID:     req.ChatID,
-		UserID:     req.UserID,
-		UserChatID: req.UserChatID,
-		Mode:       req.Mode,
-		Reason:     string(req.Reason),
-		Status:     store.PendingStatusActive,
-		Result:     req.Evaluation,
+		ID:               req.PendingID,
+		ChatID:           req.ChatID,
+		UserID:           req.UserID,
+		UserChatID:       req.UserChatID,
+		Mode:             req.Mode,
+		Reason:           string(req.Reason),
+		Status:           store.PendingStatusActive,
+		MessageID:        req.PromptMessageID,
+		ServiceMessageID: req.ServiceMessageID,
+		Result:           req.Evaluation,
 	}
 	outcome, fbErr := s.fallback.Handle(ctx, req)
 	if fbErr != nil {
 		s.logger.WarnContext(ctx, "fallback handler failed; keeping pending", "chat_id", req.ChatID, "user_id", req.UserID, "reason", req.Reason, "err", fbErr)
 		// Preserve pre-persisted external_ref/expires_at if the fallback handler generated them before failing.
+		if outcome.MessageID > 0 {
+			pending.MessageID = outcome.MessageID
+		}
 		if outcome.ExternalRef != "" {
 			pending.ExternalRef = outcome.ExternalRef
 		}
@@ -707,9 +732,28 @@ func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req Fallba
 			pending.ExpiresAt = outcome.ExpiresAt
 		}
 	} else {
-		pending.MessageID = outcome.MessageID
+		if outcome.MessageID > 0 {
+			pending.MessageID = outcome.MessageID
+		}
 		pending.ExternalRef = outcome.ExternalRef
 		pending.ExpiresAt = outcome.ExpiresAt
+	}
+	if req.Mode == domain.ModePostJoin && req.PromptMessageID > 0 && !outcome.Handled && s.bot != nil {
+		loc := i18n.ResolveLocale(req.GroupConfig.BotLanguage, req.Profile.LanguageCode)
+		mention := formatUserMention(req.UserID, req.Profile.DisplayName())
+		if _, editErr := s.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
+			ChatID:    tu.ID(req.ChatID),
+			MessageID: req.PromptMessageID,
+			Text:      i18n.T(loc, i18n.KeyPostJoinPendingNotice, mention),
+			ParseMode: telego.ModeHTML,
+		}); editErr != nil {
+			s.logger.DebugContext(ctx, "edit post_join pending notice failed",
+				"chat_id", req.ChatID,
+				"user_id", req.UserID,
+				"message_id", req.PromptMessageID,
+				"err", editErr,
+			)
+		}
 	}
 	err := s.store.Pending.Upsert(ctx, pending)
 	if err == nil {

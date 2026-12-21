@@ -116,16 +116,18 @@ func TestPendingRepo_QueryIDExternalRefTransitionExpiry(t *testing.T) {
 
 	now := time.Now().UTC().Truncate(time.Second)
 	err = s.Pending.Upsert(ctx, PendingVerification{
-		ID:          "-1002:7:join_request",
-		ChatID:      -1002,
-		UserID:      7,
-		UserChatID:  700,
-		QueryID:     "jrq_abc123",
-		Mode:        domain.ModeJoinRequest,
-		Reason:      "evaluating",
-		Status:      PendingStatusEvaluating,
-		ExternalRef: "wc:hash1",
-		ExpiresAt:   now.Add(-10 * time.Second),
+		ID:               "-1002:7:join_request",
+		ChatID:           -1002,
+		UserID:           7,
+		UserChatID:       700,
+		QueryID:          "jrq_abc123",
+		Mode:             domain.ModeJoinRequest,
+		Reason:           "evaluating",
+		Status:           PendingStatusEvaluating,
+		ExternalRef:      "wc:hash1",
+		MessageID:        701,
+		ServiceMessageID: 699,
+		ExpiresAt:        now.Add(-10 * time.Second),
 	})
 	if err != nil {
 		t.Fatalf("Upsert evaluating: %v", err)
@@ -135,7 +137,7 @@ func TestPendingRepo_QueryIDExternalRefTransitionExpiry(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("GetByExternalRef: found=%v err=%v", found, err)
 	}
-	if got.QueryID != "jrq_abc123" || got.Status != PendingStatusEvaluating {
+	if got.QueryID != "jrq_abc123" || got.Status != PendingStatusEvaluating || got.MessageID != 701 || got.ServiceMessageID != 699 {
 		t.Fatalf("unexpected record: %+v", got)
 	}
 
@@ -194,7 +196,7 @@ func TestSQLiteStore_MigratesLegacyPendingTable(t *testing.T) {
 	defer s.Close()
 
 	p, ok, err := s.Pending.GetByExternalRef(context.Background(), "wc:legacy")
-	if err != nil || !ok || p.QueryID != "" {
+	if err != nil || !ok || p.QueryID != "" || p.ServiceMessageID != 0 {
 		t.Fatalf("expected migrated legacy row: ok=%v p=%+v err=%v", ok, p, err)
 	}
 }

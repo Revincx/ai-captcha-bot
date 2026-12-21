@@ -91,9 +91,10 @@ func migrate(db *sql.DB) error {
 			mode         TEXT    NOT NULL,
 			reason       TEXT    NOT NULL,
 			status       TEXT    NOT NULL,
-			external_ref TEXT    NOT NULL DEFAULT '',
-			message_id   INTEGER NOT NULL DEFAULT 0,
-			result_json  TEXT    NOT NULL DEFAULT '',
+			external_ref       TEXT    NOT NULL DEFAULT '',
+			message_id         INTEGER NOT NULL DEFAULT 0,
+			service_message_id INTEGER NOT NULL DEFAULT 0,
+			result_json        TEXT    NOT NULL DEFAULT '',
 			expires_at   INTEGER NOT NULL DEFAULT 0,
 			created_at   INTEGER NOT NULL,
 			updated_at   INTEGER NOT NULL
@@ -123,6 +124,9 @@ func migrate(db *sql.DB) error {
 		}
 	}
 	if err := ensureColumn(db, "pending_verifications", "query_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := ensureColumn(db, "pending_verifications", "service_message_id", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	return nil

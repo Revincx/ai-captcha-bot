@@ -20,16 +20,18 @@ const (
 // FallbackRequest carries all information needed by a fallback verification flow
 // (such as the Telegram Mini App Cloudflare Turnstile Web Captcha handler).
 type FallbackRequest struct {
-	PendingID   string
-	ChatID      int64
-	UserID      int64
-	UserChatID  int64
-	Mode        domain.VerificationMode
-	Reason      FallbackReason
-	GroupConfig domain.GroupConfig
-	Profile     domain.UserProfile
-	Evaluation  *domain.EvaluationResult
-	Err         error
+	PendingID        string
+	ChatID           int64
+	UserID           int64
+	UserChatID       int64
+	Mode             domain.VerificationMode
+	Reason           FallbackReason
+	GroupConfig      domain.GroupConfig
+	Profile          domain.UserProfile
+	Evaluation       *domain.EvaluationResult
+	Err              error
+	PromptMessageID  int // Existing group prompt message ID to edit in-place (post_join), if any.
+	ServiceMessageID int // Join service message ID to reply to or delete on rejection (post_join), if any.
 }
 
 // FallbackOutcome describes the action taken by a FallbackHandler.

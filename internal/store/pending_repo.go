@@ -30,9 +30,10 @@ type PendingVerification struct {
 	Mode        domain.VerificationMode
 	Reason      string
 	Status      string
-	ExternalRef string
-	MessageID   int
-	Result      *domain.EvaluationResult
+	ExternalRef      string
+	MessageID        int
+	ServiceMessageID int
+	Result           *domain.EvaluationResult
 	ExpiresAt   time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
@@ -68,20 +69,21 @@ func (r *PendingRepo) Upsert(ctx context.Context, p PendingVerification) error {
 	_, err := r.db.ExecContext(
 		ctx,
 		`INSERT INTO pending_verifications
-		   (id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		   (id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, service_message_id, result_json, expires_at, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
-		   user_chat_id = excluded.user_chat_id,
-		   query_id     = excluded.query_id,
-		   reason       = excluded.reason,
-		   status       = excluded.status,
-		   external_ref = excluded.external_ref,
-		   message_id   = excluded.message_id,
-		   result_json  = excluded.result_json,
-		   expires_at   = excluded.expires_at,
-		   updated_at   = excluded.updated_at`,
+		   user_chat_id       = excluded.user_chat_id,
+		   query_id           = excluded.query_id,
+		   reason             = excluded.reason,
+		   status             = excluded.status,
+		   external_ref       = excluded.external_ref,
+		   message_id         = excluded.message_id,
+		   service_message_id = excluded.service_message_id,
+		   result_json        = excluded.result_json,
+		   expires_at         = excluded.expires_at,
+		   updated_at         = excluded.updated_at`,
 		p.ID, p.ChatID, p.UserID, p.UserChatID, p.QueryID, string(p.Mode), p.Reason, p.Status,
-		p.ExternalRef, p.MessageID, resultJSON, expiresUnix, p.CreatedAt.Unix(), p.UpdatedAt.Unix(),
+		p.ExternalRef, p.MessageID, p.ServiceMessageID, resultJSON, expiresUnix, p.CreatedAt.Unix(), p.UpdatedAt.Unix(),
 	)
 	if err != nil {
 		return fmt.Errorf("upsert pending_verifications %s: %w", p.ID, err)
@@ -92,7 +94,7 @@ func (r *PendingRepo) Upsert(ctx context.Context, p PendingVerification) error {
 func (r *PendingRepo) GetActive(ctx context.Context, chatID, userID int64) (*PendingVerification, bool, error) {
 	row := r.db.QueryRowContext(
 		ctx,
-		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, service_message_id, result_json, expires_at, created_at, updated_at
 		 FROM pending_verifications
 		 WHERE chat_id = ? AND user_id = ? AND status = ?
 		 ORDER BY updated_at DESC LIMIT 1`,
@@ -116,7 +118,7 @@ func (r *PendingRepo) GetByExternalRef(ctx context.Context, externalRef string) 
 	}
 	row := r.db.QueryRowContext(
 		ctx,
-		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, service_message_id, result_json, expires_at, created_at, updated_at
 		 FROM pending_verifications
 		 WHERE external_ref = ?
 		 ORDER BY updated_at DESC LIMIT 1`,
@@ -159,7 +161,7 @@ func (r *PendingRepo) ListExpiredActive(ctx context.Context, now time.Time, limi
 	}
 	rows, err := r.db.QueryContext(
 		ctx,
-		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, service_message_id, result_json, expires_at, created_at, updated_at
 		 FROM pending_verifications
 		 WHERE status IN (?, ?) AND expires_at > 0 AND expires_at <= ?
 		 ORDER BY expires_at ASC LIMIT ?`,
@@ -208,7 +210,7 @@ func (r *PendingRepo) ListActiveByGroup(ctx context.Context, chatID int64, limit
 	}
 	rows, err := r.db.QueryContext(
 		ctx,
-		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, result_json, expires_at, created_at, updated_at
+		`SELECT id, chat_id, user_id, user_chat_id, query_id, mode, reason, status, external_ref, message_id, service_message_id, result_json, expires_at, created_at, updated_at
 		 FROM pending_verifications
 		 WHERE chat_id = ? AND status = ?
 		 ORDER BY updated_at DESC LIMIT ?`,
@@ -240,7 +242,7 @@ func scanPending(row scannable) (*PendingVerification, error) {
 	var expiresUnix, createdUnix, updatedUnix int64
 	if err := row.Scan(
 		&p.ID, &p.ChatID, &p.UserID, &p.UserChatID, &p.QueryID, &mode, &p.Reason, &p.Status,
-		&p.ExternalRef, &p.MessageID, &resultJSON, &expiresUnix, &createdUnix, &updatedUnix,
+		&p.ExternalRef, &p.MessageID, &p.ServiceMessageID, &resultJSON, &expiresUnix, &createdUnix, &updatedUnix,
 	); err != nil {
 		return nil, err
 	}

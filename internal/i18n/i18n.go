@@ -252,6 +252,8 @@ const (
 	KeyToastBotLangSet    Key = "toast.blang.set"
 
 	// Web Captcha fallback prompts & results
+	KeyPostJoinVerifying           Key = "post_join.verifying"
+	KeyPostJoinPendingNotice       Key = "post_join.pending_notice"
 	KeyFallbackDMJoinPrompt        Key = "fallback.dm.join_prompt"
 	KeyFallbackGroupPostJoinPrompt Key = "fallback.group.post_join_prompt"
 	KeyFallbackBtnVerify           Key = "fallback.btn.verify"

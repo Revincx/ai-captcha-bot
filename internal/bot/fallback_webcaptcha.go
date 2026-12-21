@@ -63,16 +63,18 @@ func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequ
 	// Persist BEFORE sending the Telegram message so a fast click never races ahead of SQLite.
 	if h.pending != nil {
 		if err := h.pending.Upsert(ctx, store.PendingVerification{
-			ID:          req.PendingID,
-			ChatID:      req.ChatID,
-			UserID:      req.UserID,
-			UserChatID:  req.UserChatID,
-			Mode:        req.Mode,
-			Reason:      string(req.Reason),
-			Status:      store.PendingStatusActive,
-			ExternalRef: externalRef,
-			Result:      req.Evaluation,
-			ExpiresAt:   expiresAt,
+			ID:               req.PendingID,
+			ChatID:           req.ChatID,
+			UserID:           req.UserID,
+			UserChatID:       req.UserChatID,
+			Mode:             req.Mode,
+			Reason:           string(req.Reason),
+			Status:           store.PendingStatusActive,
+			ExternalRef:      externalRef,
+			MessageID:        req.PromptMessageID,
+			ServiceMessageID: req.ServiceMessageID,
+			Result:           req.Evaluation,
+			ExpiresAt:        expiresAt,
 		}); err != nil {
 			return FallbackOutcome{}, fmt.Errorf("pre-upsert pending verification: %w", err)
 		}
@@ -125,19 +127,49 @@ func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequ
 				"chat_id", req.ChatID,
 				"user_id", req.UserID,
 			)
-			return FallbackOutcome{Handled: false, ExternalRef: externalRef, ExpiresAt: expiresAt}, nil
+			return FallbackOutcome{Handled: false, MessageID: req.PromptMessageID, ExternalRef: externalRef, ExpiresAt: expiresAt}, nil
 		}
 		startAppURL := webcaptcha.BuildStartAppURL(username, h.cfg.MiniAppShortName, rawToken)
-		mention := fmt.Sprintf(`<a href="tg://user?id=%d">%s</a>`, req.UserID, html.EscapeString(req.Profile.DisplayName()))
+		mention := formatUserMention(req.UserID, req.Profile.DisplayName())
 		text := i18n.T(loc, i18n.KeyFallbackGroupPostJoinPrompt, mention, ttlMin)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyFallbackBtnVerify)).WithURL(startAppURL),
 			),
 		)
-		msg, err := h.bot.SendMessage(ctx, tu.Message(tu.ID(req.ChatID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb))
+		if req.PromptMessageID > 0 {
+			_, editErr := h.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
+				ChatID:      tu.ID(req.ChatID),
+				MessageID:   req.PromptMessageID,
+				Text:        text,
+				ParseMode:   telego.ModeHTML,
+				ReplyMarkup: kb,
+			})
+			if editErr == nil {
+				return FallbackOutcome{
+					Handled:     true,
+					MessageID:   req.PromptMessageID,
+					ExternalRef: externalRef,
+					ExpiresAt:   expiresAt,
+				}, nil
+			}
+			h.logger.WarnContext(ctx, "edit post_join verifying message failed; falling back to sendMessage",
+				"chat_id", req.ChatID,
+				"user_id", req.UserID,
+				"message_id", req.PromptMessageID,
+				"err", editErr,
+			)
+		}
+		params := tu.Message(tu.ID(req.ChatID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb)
+		if req.ServiceMessageID > 0 {
+			params = params.WithReplyParameters(&telego.ReplyParameters{
+				MessageID:                req.ServiceMessageID,
+				AllowSendingWithoutReply: true,
+			})
+		}
+		msg, err := h.bot.SendMessage(ctx, params)
 		if err != nil {
-			return FallbackOutcome{Handled: false, ExternalRef: externalRef, ExpiresAt: expiresAt}, fmt.Errorf("send post_join web captcha group message: %w", err)
+			return FallbackOutcome{Handled: false, MessageID: req.PromptMessageID, ExternalRef: externalRef, ExpiresAt: expiresAt}, fmt.Errorf("send post_join web captcha group message: %w", err)
 		}
 		return FallbackOutcome{
 			Handled:     true,

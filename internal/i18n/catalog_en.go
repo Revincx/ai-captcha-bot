@@ -259,6 +259,8 @@ var catalogEN = map[Key]string{
 	KeyToastCacheDisabled: "Cache is disabled",
 	KeyToastBotLangSet:    "Bot language: %s",
 
+	KeyPostJoinVerifying:           "⏳ Welcome, %s! Verifying your account, please wait a moment. Messaging is temporarily restricted until verification completes.",
+	KeyPostJoinPendingNotice:       "⏳ %s, automatic verification could not be completed right now. Please wait for a group administrator to review.",
 	KeyFallbackDMJoinPrompt:        "<b>🛡 Join Verification</b>\nYou requested to join <b>%s</b>.\n\nPlease tap the button below within <b>%d min</b> to complete a quick human check. Unverified requests are automatically declined after timeout.",
 	KeyFallbackGroupPostJoinPrompt: "👋 Welcome, %s!\nPlease tap the button below within <b>%d min</b> to complete a quick human check and unlock messaging. Otherwise you will be removed from the group.",
 	KeyFallbackBtnVerify:           "🛡 Verify Now",

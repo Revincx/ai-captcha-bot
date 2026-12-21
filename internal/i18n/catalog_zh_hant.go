@@ -259,6 +259,8 @@ var catalogZhHant = map[Key]string{
 	KeyToastCacheDisabled: "快取未開啟",
 	KeyToastBotLangSet:    "介面語言: %s",
 
+	KeyPostJoinVerifying:           "⏳ %s，歡迎入群！正在驗證你的帳號資訊，驗證期間暫時無法發言，請稍候…",
+	KeyPostJoinPendingNotice:       "⏳ %s，目前暫時無法自動完成入群驗證，請等待群組管理員處理。",
 	KeyFallbackDMJoinPrompt:        "<b>🛡 入群人機驗證</b>\n你正在申請加入群組 <b>%s</b>。\n\n為了確認你是真人用戶，請在 <b>%d 分鐘</b>內點擊下方按鈕完成驗證。逾時未驗證將自動拒絕本次申請。",
 	KeyFallbackGroupPostJoinPrompt: "👋 %s，歡迎入群！\n請在 <b>%d 分鐘</b>內點擊下方按鈕完成人機驗證，通過後即可正常發言。逾時未完成將會被移出群組。",
 	KeyFallbackBtnVerify:           "🛡 完成人機驗證",
