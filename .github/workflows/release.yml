@@ -50,8 +50,10 @@ jobs:
 
       - name: Publish multi-platform image
         run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
           docker buildx build --platform "$PLATFORMS" --push \
-            --tag "ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_REF_NAME" \
+            --tag "$image:$GITHUB_REF_NAME" \
+            --tag "$image:latest" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --label "org.opencontainers.image.version=$GITHUB_REF_NAME" .
