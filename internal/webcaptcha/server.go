@@ -46,6 +46,12 @@ type PendingResolver interface {
 	GetGroupBotLanguage(ctx context.Context, chatID int64) string
 }
 
+// ChatTypeProvider is an optional interface implemented by *bot.Service to report
+// whether a pending verification targets a group or a channel.
+type ChatTypeProvider interface {
+	GetChatType(ctx context.Context, chatID int64) string
+}
+
 // Server serves the Telegram Mini App verification page and Turnstile verification API.
 type Server struct {
 	cfg         config.WebCaptchaConfig
@@ -200,6 +206,7 @@ type sessionResponse struct {
 	SiteKey      string `json:"site_key,omitempty"`
 	Action       string `json:"action,omitempty"`
 	GroupTitle   string `json:"group_title,omitempty"`
+	ChatType     string `json:"chat_type,omitempty"`
 	Mode         string `json:"mode,omitempty"`
 	Locale       string `json:"locale,omitempty"`
 	ExpiresAt    int64  `json:"expires_at,omitempty"`
@@ -277,9 +284,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 
 	loc := string(i18n.ResolveLocale(s.resolver.GetGroupBotLanguage(r.Context(), pending.ChatID), initData.User.LanguageCode))
 	groupTitle := s.resolver.GetGroupTitle(r.Context(), pending.ChatID)
+	chatType := ""
+	if ctp, ok := s.resolver.(ChatTypeProvider); ok {
+		chatType = ctp.GetChatType(r.Context(), pending.ChatID)
+	}
 
 	resp := sessionResponse{
 		GroupTitle: groupTitle,
+		ChatType:   chatType,
 		Mode:       string(pending.Mode),
 		Locale:     loc,
 	}

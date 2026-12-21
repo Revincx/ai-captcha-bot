@@ -47,40 +47,58 @@ var catalogEN = map[Key]string{
 	KeyVerdictBorderlineWebCaptcha: "🟡 Needs Web Captcha",
 	KeyVerdictReject:               "🚫 Reject",
 
-	KeyAuthGroupOnly:     "Please run this command in a group, or send /settings in the group and tap \"DM Setup\".",
-	KeyAuthAdminOnly:     "⛔ Only group administrators can use this command.",
-	KeyAuthAdminOnlyDM:   "⛔ You are not an administrator of that group.",
-	KeyAuthAdminOnlyCB:   "Group admins only",
-	KeyPermHeader:        "⚠️ Permission Warnings",
-	KeyPermFetchFailed:   "Unable to inspect bot permissions. Please confirm the bot is still in the group.",
-	KeyPermNotAdmin:      "The bot is not a group administrator yet. Please promote it first.",
-	KeyPermNeedInvite:    "join_request mode requires \"Invite Users\" permission to approve/decline join requests.",
-	KeyPermNeedRestrict:  "post_join mode requires \"Restrict Members\" permission.",
-	KeyPermSuggestDelete: "Enabling \"Delete Messages\" is recommended to clean up command prompts.",
+	KeyAuthGroupOnly:          "Please run this command in a group, or send /settings in the group and tap \"DM Setup\".",
+	KeyAuthGroupOrConnect:     "Please connect to a group or channel first via <code>/settings &lt;chat_id&gt;</code> (or <code>/config &lt;chat_id&gt;</code>) in private chat, or run this command directly inside a group.",
+	KeyAuthAdminOnly:          "⛔ Only administrators can use this command.",
+	KeyAuthAdminOnlyDM:        "⛔ You are not an administrator of that group or channel.",
+	KeyAuthAdminOnlyCB:        "Admins only",
+	KeyPermHeader:             "⚠️ Permission Warnings",
+	KeyPermFetchFailed:        "Unable to inspect bot permissions. Please confirm the bot is still in the group.",
+	KeyPermFetchFailedChannel: "Unable to inspect bot permissions. Please confirm the bot is still in the channel.",
+	KeyPermNotAdmin:           "The bot is not a group administrator yet. Please promote it first.",
+	KeyPermNotAdminChannel:    "The bot is not a channel administrator yet. Please promote it first.",
+	KeyPermNeedInvite:         "join_request mode requires \"Invite Users\" permission to approve/decline join requests.",
+	KeyPermNeedInviteChannel:  "Approving channel join requests requires \"Invite Users\" permission.",
+	KeyPermNeedRestrict:       "post_join mode requires \"Restrict Members\" permission.",
+	KeyPermSuggestDelete:      "Enabling \"Delete Messages\" is recommended to clean up command prompts.",
+
+	KeyChatTypeChannel:       "Channel",
+	KeyChatTypeGroup:         "Group",
+	KeyDMConnectedHint:       "🔗 Target %s: <b>%s</b> (<code>%d</code>)\n\n",
+	KeyCmdConnectUsage:       "Usage: <code>/settings &lt;chat_id&gt;</code> (e.g. <code>-1001234567890</code> or <code>@channel</code>)\nDisconnect: <code>/settings disconnect</code>",
+	KeyCmdConnectDMOnly:      "Please run <code>/settings &lt;chat_id&gt;</code> in a private chat with the bot to connect another group or channel.",
+	KeyCmdConnectNotFound:    "⚠️ Chat not found. Make sure the bot has been added to that group or channel and the ID is correct.",
+	KeyCmdConnectInvalidType: "⚠️ Only groups, supergroups, and channels can be connected.",
+	KeyCmdDisconnected:       "✅ Disconnected from the active chat.",
+	KeyCmdNotConnected:       "ℹ️ You are not currently connected to any group or channel.",
 
 	KeyCmdStartWelcome: "<b>👋 AI Captcha Bot</b>\n" +
-		"AI-powered Telegram group join verification bot.\n\n" +
-		"• Add this bot to your group as an administrator\n" +
-		"• Send /settings in the group to open the configuration panel\n" +
-		"• Supports mutually exclusive <code>join_request</code> and <code>post_join</code> modes\n" +
+		"AI-powered Telegram group and private channel join verification bot.\n\n" +
+		"• Add this bot to your group or channel as an administrator\n" +
+		"• Send /settings in a group to open the configuration panel\n" +
+		"• To manage a private channel (or remotely manage a group), send <code>/settings &lt;chat_id&gt;</code> in DM\n" +
+		"• Groups support <code>join_request</code> or <code>post_join</code>; channels support <code>join_request</code> only\n" +
 		"• Use /setlang to change the bot display language (auto-detects from Telegram by default)\n" +
 		"• Use /help for full command usage",
 	KeyCmdHelp: "<b>📖 Commands &amp; Permissions</b>\n\n" +
 		"<b>Admin Commands</b>\n" +
-		"/settings or /config — Open interactive settings panel\n" +
-		"/mode [off|join_request|post_join] — View or switch verification mode\n" +
-		"/status — View group settings, cache, and 24h stats\n" +
+		"/settings or /config — Open settings panel (in DM: pass <code>chat_id</code> to connect, or <code>disconnect</code> to unlink)\n" +
+		"/mode [off|join_request|post_join] — View or switch verification mode (channels support <code>off</code> and <code>join_request</code> only)\n" +
+		"/status — View settings, cache, and 24h stats\n" +
 		"/check [user_id] — Reply to a user or pass an ID to dry-run scoring\n" +
-		"/cache [stats|clear [user_id]] — View or clear group/user cache\n" +
-		"/setlang [auto|zh-hans|zh-hant|en] — Set bot display language\n" +
-		"/setrules &lt;rules|clear&gt; — Set custom group rules (takes priority over built-in rules)\n\n" +
+		"/cache [stats|clear [user_id]] — View or clear cache\n" +
+		"/setlang [auto|zh-hans|zh-hant|en] — Set bot display language (updates connected chat when linked in DM)\n" +
+		"/setrules &lt;rules|clear&gt; — Set custom rules (takes priority over built-in rules)\n\n" +
 		"<b>Required Admin Permissions</b>\n" +
 		"• <code>join_request</code>: Invite Users\n" +
-		"• <code>post_join</code>: Restrict Members\n" +
-		"• Recommended: Delete Messages",
+		"• <code>post_join</code> (groups only): Restrict Members\n" +
+		"• Recommended for groups: Delete Messages",
 	KeyCmdHelpForceCaptcha:        "\n/forcecaptcha [on|off] — Enable or disable Force Web Captcha",
 	KeyCmdModeCurrent:             "Current mode: <b>%s</b>\nOptions: <code>off</code> | <code>join_request</code> | <code>post_join</code> (mutually exclusive)",
+	KeyCmdModeCurrentChannel:      "Current mode: <b>%s</b>\nChannel options: <code>off</code> | <code>join_request</code>\nChannels do not support post_join mode.",
 	KeyCmdModeInvalid:             "Invalid mode. Use: <code>off</code>, <code>join_request</code>, or <code>post_join</code>.",
+	KeyCmdModeInvalidChannel:      "Invalid mode for a channel. Use: <code>off</code> or <code>join_request</code>.",
+	KeyCmdModeChannelNoPJ:         "⚠️ Channels do not support <code>post_join</code> mode. Use <code>off</code> or <code>join_request</code>.",
 	KeyCmdModeSwitchFail:          "Failed to switch mode.",
 	KeyCmdModeSwitched:            "✅ Verification mode switched to: <b>%s</b>\n",
 	KeyCmdForceCaptchaUnavailable: "Web Captcha is not enabled on this bot, so Force Captcha is unavailable.",
@@ -131,8 +149,11 @@ var catalogEN = map[Key]string{
 	KeyReportEvalCached:   "Cached",
 	KeyReportEvalMeta:     "\nSource: %s | Latency: %dms",
 
-	KeyReportStatusTitle:  "<b>📊 Group Verification Status</b>\n",
-	KeyReportStatusChatID: "Chat ID: <code>%d</code>\n",
+	KeyReportStatusTitle:        "<b>📊 Group Verification Status</b>\n",
+	KeyReportStatusTitleChannel: "<b>📊 Channel Verification Status</b>\n",
+	KeyReportStatusTitleLine:    "Name: <b>%s</b>\n",
+	KeyReportStatusChatID:       "Chat ID: <code>%d</code>\n",
+	KeyReportStatusChannelID:    "Channel ID: <code>%d</code>\n",
 	KeyReportStatusMode:         "Mode: <b>%s</b>\n",
 	KeyReportStatusForceCaptcha: "Force Web Captcha: <b>%s</b>\n",
 	KeyReportStatusBotLn:        "Bot language: <b>%s</b>\n",
@@ -155,17 +176,28 @@ var catalogEN = map[Key]string{
 		"• Allowed user languages: %s\n" +
 		"• Cache: %s (TTL %s)\n" +
 		"• Borderline: %s | Error: %s",
+	KeyMenuHomeTextChannel: "<b>⚙️ Channel Approval Settings</b>\n" +
+		"Channel ID: <code>%d</code>\n" +
+		"• Mode: <b>%s</b>\n" +
+		"• Bot language: <b>%s</b>\n" +
+		"• Allowed user languages: %s\n" +
+		"• Cache: %s (TTL %s)\n" +
+		"• Borderline: %s | Error: %s",
+	KeyMenuHomeTitleLine:        "Name: <b>%s</b>\n",
+	KeyMenuHomeDMHint:           "\n<i>Connected in DM: subsequent commands apply to this chat.</i>",
 	KeyMenuHomeForceCaptchaLine: "\n• Force Web Captcha: <b>%s</b>",
-	KeyMenuBtnMode:      "🔀 Mode",
-	KeyMenuBtnThresh:    "🎯 Thresholds",
-	KeyMenuBtnDims:      "🧩 Dimensions",
-	KeyMenuBtnAct:       "⚡ Actions",
-	KeyMenuBtnLang:    "🌐 User Languages",
-	KeyMenuBtnCache:   "🗄️ Cache",
-	KeyMenuBtnBotLang: "🗣️ Language",
-	KeyMenuBtnDM:      "📩 DM Setup",
+	KeyMenuBtnMode:              "🔀 Mode",
+	KeyMenuBtnThresh:            "🎯 Thresholds",
+	KeyMenuBtnDims:              "🧩 Dimensions",
+	KeyMenuBtnAct:               "⚡ Actions",
+	KeyMenuBtnLang:              "🌐 User Languages",
+	KeyMenuBtnCache:             "🗄️ Cache",
+	KeyMenuBtnBotLang:           "🗣️ Language",
+	KeyMenuBtnDM:                "📩 DM Setup",
+	KeyMenuBtnDisconnect:        "🔌 Disconnect",
 
 	KeyMenuModeText:            "<b>🔀 Verification Mode (Mutually Exclusive)</b>\nEach group can enable only one mode at a time.\n\nCurrent mode: <b>%s</b>\n",
+	KeyMenuModeTextChannel:     "<b>🔀 Channel Verification Mode</b>\nChannels only support join request approval or off.\n\nCurrent mode: <b>%s</b>\n",
 	KeyMenuModeForceCaptchaLn:  "Force Web Captcha: <b>%s</b> (skips AI evaluation and always requires Web Captcha)\n",
 	KeyMenuModeBtnOff:          "Off (off)",
 	KeyMenuModeBtnJR:           "Join Request (join_request)",
@@ -194,6 +226,10 @@ var catalogEN = map[Key]string{
 	KeyMenuDimAvatar: "Avatar Image Check",
 	KeyMenuActText: "<b>⚡ Enforcement Policies</b>\n" +
 		"• post_join reject action: <b>%s</b>\n" +
+		"• Borderline (uncertain): <b>%s</b>\n" +
+		"• Error / Timeout: <b>%s</b>\n\n" +
+		"<i>%s</i>",
+	KeyMenuActTextChannel: "<b>⚡ Enforcement Policies</b>\n" +
 		"• Borderline (uncertain): <b>%s</b>\n" +
 		"• Error / Timeout: <b>%s</b>\n\n" +
 		"<i>%s</i>",
@@ -230,9 +266,11 @@ var catalogEN = map[Key]string{
 		"Or run: <code>/setlang auto|zh-hans|zh-hant|en</code>",
 	KeyMenuBLangAuto: "Auto (follow Telegram)",
 
-	KeyToastModeOff:         "Verification disabled",
-	KeyToastModeJR:          "Switched to join_request mode",
-	KeyToastModePJ:          "Switched to post_join mode",
+	KeyToastModeOff:           "Verification disabled",
+	KeyToastModeJR:            "Switched to join_request mode",
+	KeyToastModePJ:            "Switched to post_join mode",
+	KeyToastChannelNoPostJoin: "Channels do not support post_join mode",
+	KeyToastDisconnected:      "Disconnected",
 	KeyToastForceCaptchaOn:  "Force Web Captcha enabled",
 	KeyToastForceCaptchaOff: "Force Web Captcha disabled",
 	KeyToastPresetRelaxed: "Preset applied: Relaxed",
@@ -264,9 +302,13 @@ var catalogEN = map[Key]string{
 	KeyPostJoinVerifying:           "⏳ Welcome, %s! Verifying your account, please wait a moment. Messaging is temporarily restricted until verification completes.",
 	KeyPostJoinPendingNotice:       "⏳ %s, automatic verification could not be completed right now. Please wait for a group administrator to review.",
 	KeyFallbackDMJoinPrompt:        "<b>🛡 Join Verification</b>\nYou requested to join <b>%s</b>.\n\nPlease tap the button below within <b>%d min</b> to complete a quick human check. Unverified requests are automatically declined after timeout.",
+	KeyFallbackDMJoinPromptChannel: "<b>🛡 Channel Verification</b>\nYou requested to join the channel <b>%s</b>.\n\nPlease tap the button below within <b>%d min</b> to complete a quick human check. Unverified requests are automatically declined after timeout.",
 	KeyFallbackGroupPostJoinPrompt: "👋 Welcome, %s!\nPlease tap the button below within <b>%d min</b> to complete a quick human check and unlock messaging. Otherwise you will be removed from the group.",
 	KeyFallbackBtnVerify:           "🛡 Verify Now",
 	KeyFallbackDMApproved:          "✅ Your verification for <b>%s</b> is complete. Welcome!",
+	KeyFallbackDMApprovedChannel:   "✅ Your verification for channel <b>%s</b> is complete. Welcome!",
 	KeyFallbackDMExpired:           "⌛ Your verification link for <b>%s</b> has expired. Please request to join again.",
+	KeyFallbackDMExpiredChannel:    "⌛ Your verification link for channel <b>%s</b> has expired. Please request to join the channel again.",
 	KeyFallbackDMRejected:          "🚫 Your join request for <b>%s</b> was not approved.",
+	KeyFallbackDMRejectedChannel:   "🚫 Your request to join channel <b>%s</b> was not approved.",
 }

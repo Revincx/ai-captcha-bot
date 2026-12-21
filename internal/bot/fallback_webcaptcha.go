@@ -100,7 +100,11 @@ func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequ
 			groupTitle = fmt.Sprintf("%d", req.ChatID)
 		}
 		verifyURL := webcaptcha.BuildVerifyURL(h.cfg.PublicURL, rawToken)
-		text := i18n.T(loc, i18n.KeyFallbackDMJoinPrompt, html.EscapeString(groupTitle), ttlMin)
+		promptKey := i18n.KeyFallbackDMJoinPrompt
+		if req.GroupConfig.IsChannel() {
+			promptKey = i18n.KeyFallbackDMJoinPromptChannel
+		}
+		text := i18n.T(loc, promptKey, html.EscapeString(groupTitle), ttlMin)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyFallbackBtnVerify)).WithWebApp(&telego.WebAppInfo{URL: verifyURL}),

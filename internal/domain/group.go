@@ -9,8 +9,14 @@ import (
 	"time"
 )
 
-// VerificationMode defines the mutually exclusive verification mode for a group.
+// VerificationMode defines the mutually exclusive verification mode for a group or channel.
 type VerificationMode string
+
+const (
+	ChatTypeGroup      = "group"
+	ChatTypeSupergroup = "supergroup"
+	ChatTypeChannel    = "channel"
+)
 
 const (
 	ModeOff         VerificationMode = "off"
@@ -100,6 +106,7 @@ func (p ErrorPolicy) Valid() bool {
 // Mode is strictly mutually exclusive: a group can only use one mode at a time.
 type GroupConfig struct {
 	ChatID       int64            `json:"chat_id"`
+	ChatType     string           `json:"chat_type,omitempty"`
 	Mode         VerificationMode `json:"mode"`
 	ForceCaptcha bool             `json:"force_captcha,omitempty"`
 	ProviderName string           `json:"provider_name,omitempty"`
@@ -135,6 +142,23 @@ type GroupConfig struct {
 	CacheTTLSec  int  `json:"cache_ttl_sec"`
 
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// IsChannel reports whether this configuration belongs to a Telegram channel.
+func (g GroupConfig) IsChannel() bool {
+	return strings.EqualFold(strings.TrimSpace(g.ChatType), ChatTypeChannel)
+}
+
+// SupportsMode reports whether m is a valid verification mode for this chat type.
+// Channels only support off and join_request (never post_join).
+func (g GroupConfig) SupportsMode(m VerificationMode) bool {
+	if !m.Valid() {
+		return false
+	}
+	if g.IsChannel() {
+		return m == ModeOff || m == ModeJoinRequest
+	}
+	return true
 }
 
 // GroupDefaults provides default field values for newly initialized group configs.

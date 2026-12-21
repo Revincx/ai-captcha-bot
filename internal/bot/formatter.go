@@ -251,11 +251,28 @@ func FormatStatusReport(loc i18n.Locale, cfg domain.GroupConfig, cacheCount, pen
 	return FormatStatusReportWithFallback(loc, cfg, cacheCount, pendingCount, stats, permWarnings, false)
 }
 
-// FormatStatusReportWithFallback renders a localized group status summary reflecting whether Web Captcha fallback is enabled.
+// FormatStatusReportWithFallback renders a localized group/channel status summary reflecting whether Web Captcha fallback is enabled.
 func FormatStatusReportWithFallback(loc i18n.Locale, cfg domain.GroupConfig, cacheCount, pendingCount int, stats store.AuditStats, permWarnings []string, webCaptcha bool) string {
+	return FormatStatusReportWithTitleAndFallback(loc, cfg, "", cacheCount, pendingCount, stats, permWarnings, webCaptcha)
+}
+
+// FormatStatusReportWithTitleAndFallback renders a localized group/channel status summary with an optional chat title.
+func FormatStatusReportWithTitleAndFallback(loc i18n.Locale, cfg domain.GroupConfig, chatTitle string, cacheCount, pendingCount int, stats store.AuditStats, permWarnings []string, webCaptcha bool) string {
+	isChannel := cfg.IsChannel()
 	var sb strings.Builder
-	sb.WriteString(i18n.T(loc, i18n.KeyReportStatusTitle))
-	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusChatID), cfg.ChatID)
+	if isChannel {
+		sb.WriteString(i18n.T(loc, i18n.KeyReportStatusTitleChannel))
+	} else {
+		sb.WriteString(i18n.T(loc, i18n.KeyReportStatusTitle))
+	}
+	if strings.TrimSpace(chatTitle) != "" {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusTitleLine), html.EscapeString(strings.TrimSpace(chatTitle)))
+	}
+	if isChannel {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusChannelID), cfg.ChatID)
+	} else {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusChatID), cfg.ChatID)
+	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusMode), formatModeShort(loc, cfg.Mode))
 	if webCaptcha {
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusForceCaptcha), formatBool(loc, cfg.ForceCaptcha))
@@ -269,7 +286,9 @@ func FormatStatusReportWithFallback(loc i18n.Locale, cfg domain.GroupConfig, cac
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusPend), pendingCount)
 	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusPolicy), formatBorderlineAction(loc, cfg.BorderlineAction, webCaptcha), formatErrorPolicy(loc, cfg.ErrorPolicy, webCaptcha))
-	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusFailA), formatFailAction(loc, cfg.FailAction))
+	if !isChannel {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusFailA), formatFailAction(loc, cfg.FailAction))
+	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusThresh),
 		cfg.SpamRejectThreshold, cfg.CrawlingBotRejectThreshold, cfg.LanguageMismatchThreshold,
 		cfg.CompositeRejectThreshold, cfg.BorderlineThreshold)
@@ -301,4 +320,16 @@ func formatBool(loc i18n.Locale, b bool) string {
 		return i18n.T(loc, i18n.KeyCommonOn)
 	}
 	return i18n.T(loc, i18n.KeyCommonOff)
+}
+
+func formatDMTargetPrefix(loc i18n.Locale, target adminTarget) string {
+	typeLabel := i18n.T(loc, i18n.KeyChatTypeGroup)
+	if target.isChannel() {
+		typeLabel = i18n.T(loc, i18n.KeyChatTypeChannel)
+	}
+	title := strings.TrimSpace(target.ChatTitle)
+	if title == "" {
+		title = fmt.Sprintf("%d", target.ChatID)
+	}
+	return i18n.T(loc, i18n.KeyDMConnectedHint, typeLabel, html.EscapeString(title), target.ChatID)
 }

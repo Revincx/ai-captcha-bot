@@ -271,6 +271,39 @@
         }
       };
 
+      const CHANNEL_OVERRIDES = {
+        "zh-hans": {
+          pageTitle: "频道验证",
+          evalTitle: "正在审核你加入频道的申请",
+          approvedDesc: "你的验证已经通过，欢迎加入频道！",
+          rejectedTitle: "加入频道申请未通过",
+          rejectedDesc: "很抱歉，你加入频道的申请没有通过审核。",
+          expiredDesc: "本次验证链接已经过期，请重新申请加入频道。",
+          forbiddenDesc: "这个验证链接只限申请人本人使用，请用申请加入频道的账号打开。",
+          notFoundDesc: "这个验证链接无效或已被清理，请重新申请加入频道。"
+        },
+        "zh-hant": {
+          pageTitle: "頻道驗證",
+          evalTitle: "正在審核你加入頻道的申請",
+          approvedDesc: "你的驗證已經通過，歡迎加入頻道！",
+          rejectedTitle: "加入頻道申請未通過",
+          rejectedDesc: "很抱歉，你加入頻道的申請沒有通過審核。",
+          expiredDesc: "本次驗證連結已經過期，請重新申請加入頻道。",
+          forbiddenDesc: "這個驗證連結只限申請人本人使用，請用申請加入頻道的帳號開啟。",
+          notFoundDesc: "這個驗證連結無效或已被清理，請重新申請加入頻道。"
+        },
+        "en": {
+          pageTitle: "Channel Verification",
+          evalTitle: "Reviewing your channel request",
+          approvedDesc: "Your verification is complete. Welcome to the channel!",
+          rejectedTitle: "Request declined",
+          rejectedDesc: "Sorry, your request to join the channel was not approved.",
+          expiredDesc: "This verification link has expired. Please request to join the channel again.",
+          forbiddenDesc: "This verification link can only be used by the account that requested to join.",
+          notFoundDesc: "This verification link is invalid or no longer active."
+        }
+      };
+
       function detectLang(code) {
         const s = String(code || "").toLowerCase().replace(/_/g, "-");
         if (s === "zh-hant" || s === "zh-tw" || s === "zh-hk" || s === "zh-mo" || s === "yue" || s.startsWith("zh-hant-")) {
@@ -300,15 +333,21 @@
       let pollCount = 0;
       const MAX_POLLS = 40;
       let currentSession = null;
+      let isChannel = false;
       let submitting = false;
+
+      function applyLocaleText() {
+        const base = I18N[lang] || I18N["en"];
+        t = isChannel ? Object.assign({}, base, CHANNEL_OVERRIDES[lang] || CHANNEL_OVERRIDES["en"]) : base;
+        document.title = t.pageTitle;
+        elRetry.textContent = t.retryBtn;
+        elClose.textContent = t.closeBtn;
+      }
 
       function setLocale(code) {
         if (I18N[code]) {
           lang = code;
-          t = I18N[lang];
-          document.title = t.pageTitle;
-          elRetry.textContent = t.retryBtn;
-          elClose.textContent = t.closeBtn;
+          applyLocaleText();
         }
       }
 
@@ -532,6 +571,10 @@
             token: token,
             init_data: tg.initData
           });
+          if (data.chat_type === "channel") {
+            isChannel = true;
+            applyLocaleText();
+          }
           if (data.locale) setLocale(data.locale);
           setGroupBadge(data.group_title || "");
 

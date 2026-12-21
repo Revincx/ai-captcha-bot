@@ -173,7 +173,7 @@ func (s *Service) handleNewChatMembersMessage(_ *th.Context, msg telego.Message)
 }
 
 func (s *Service) recordNewChatMembersMessage(msg telego.Message) {
-	if msg.MessageID <= 0 || msg.Chat.Type == telego.ChatTypePrivate || len(msg.NewChatMembers) == 0 {
+	if msg.MessageID <= 0 || msg.Chat.Type == telego.ChatTypePrivate || msg.Chat.Type == telego.ChatTypeChannel || len(msg.NewChatMembers) == 0 {
 		return
 	}
 	for _, member := range msg.NewChatMembers {
@@ -207,6 +207,9 @@ func (s *Service) handleChatMember(ctx *th.Context, update telego.ChatMemberUpda
 }
 
 func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatMemberUpdated) error {
+	if update.Chat.Type == telego.ChatTypeChannel {
+		return nil
+	}
 	if !isNewMemberJoin(update) {
 		return nil
 	}

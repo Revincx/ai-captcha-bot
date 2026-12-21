@@ -11,11 +11,12 @@ import (
 
 // SQLiteStore wraps the embedded pure-Go SQLite database and repositories.
 type SQLiteStore struct {
-	db      *sql.DB
-	Groups  *GroupRepo
-	Cache   *CacheRepo
-	Pending *PendingRepo
-	Audit   *AuditRepo
+	db          *sql.DB
+	Groups      *GroupRepo
+	Cache       *CacheRepo
+	Pending     *PendingRepo
+	Audit       *AuditRepo
+	Connections *ConnectionRepo
 }
 
 // NewSQLite opens (or creates) the SQLite database file, configures WAL mode,
@@ -55,11 +56,12 @@ func NewSQLite(path string) (*SQLiteStore, error) {
 	}
 
 	return &SQLiteStore{
-		db:      db,
-		Groups:  &GroupRepo{db: db},
-		Cache:   &CacheRepo{db: db},
-		Pending: &PendingRepo{db: db},
-		Audit:   &AuditRepo{db: db},
+		db:          db,
+		Groups:      &GroupRepo{db: db},
+		Cache:       &CacheRepo{db: db},
+		Pending:     &PendingRepo{db: db},
+		Audit:       &AuditRepo{db: db},
+		Connections: &ConnectionRepo{db: db},
 	}, nil
 }
 
@@ -117,6 +119,13 @@ func migrate(db *sql.DB) error {
 			created_at     INTEGER NOT NULL
 		);`,
 		`CREATE INDEX IF NOT EXISTS idx_audit_chat_created ON audit_logs(chat_id, created_at);`,
+		`CREATE TABLE IF NOT EXISTS admin_connections (
+			user_id      INTEGER PRIMARY KEY,
+			chat_id      INTEGER NOT NULL,
+			chat_type    TEXT    NOT NULL DEFAULT '',
+			chat_title   TEXT    NOT NULL DEFAULT '',
+			connected_at INTEGER NOT NULL
+		);`,
 	}
 	for _, stmt := range stmts {
 		if _, err := db.Exec(stmt); err != nil {

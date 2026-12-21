@@ -6,6 +6,7 @@ import (
 	"html"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -62,6 +63,7 @@ type adminCacheEntry struct {
 type chatMetaEntry struct {
 	title       string
 	description string
+	chatType    string
 	expiresAt   time.Time
 }
 
@@ -152,6 +154,21 @@ func (s *Service) GetGroupTitle(ctx context.Context, chatID int64) string {
 	}
 	title, _ := s.getChatMeta(ctx, chatID)
 	return title
+}
+
+// GetChatType returns the best-effort Telegram chat type (e.g. "channel", "supergroup", "group") for chatID.
+func (s *Service) GetChatType(ctx context.Context, chatID int64) string {
+	if s.store != nil && s.store.Groups != nil {
+		if cfg, found, err := s.store.Groups.Get(ctx, chatID); err == nil && found && strings.TrimSpace(cfg.ChatType) != "" {
+			return strings.TrimSpace(cfg.ChatType)
+		}
+	}
+	_, _, chatType := s.getChatMetaFull(ctx, chatID)
+	return chatType
+}
+
+func (s *Service) isChannelChat(ctx context.Context, chatID int64) bool {
+	return strings.EqualFold(strings.TrimSpace(s.GetChatType(ctx, chatID)), domain.ChatTypeChannel)
 }
 
 // GetGroupBotLanguage returns the configured Bot UI display language for chatID.
@@ -294,18 +311,18 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 
 func (s *Service) registerCommands(ctx context.Context) {
 	enCmds := []telego.BotCommand{
-		{Command: "settings", Description: "Open interactive settings panel"},
-		{Command: "mode", Description: "Switch mode (off/join_request/post_join)"},
+		{Command: "settings", Description: "Open settings panel (DM: /settings <chat_id> to connect)"},
+		{Command: "mode", Description: "Switch mode (off/join_request/post_join; channels: off/join_request)"},
 	}
 	if s.isWebCaptchaEnabled() {
 		enCmds = append(enCmds, telego.BotCommand{Command: "forcecaptcha", Description: "Force Web Captcha for all joins (on/off)"})
 	}
 	enCmds = append(enCmds,
-		telego.BotCommand{Command: "status", Description: "View group settings and stats"},
+		telego.BotCommand{Command: "status", Description: "View chat settings and stats"},
 		telego.BotCommand{Command: "check", Description: "Dry-run user risk evaluation"},
 		telego.BotCommand{Command: "cache", Description: "View or clear evaluation cache"},
 		telego.BotCommand{Command: "setlang", Description: "Set bot display language (auto/zh-hans/zh-hant/en)"},
-		telego.BotCommand{Command: "setrules", Description: "Set custom group rules (highest priority)"},
+		telego.BotCommand{Command: "setrules", Description: "Set custom review rules (highest priority)"},
 		telego.BotCommand{Command: "help", Description: "Show help and permissions"},
 	)
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: enCmds}); err != nil {
@@ -315,18 +332,18 @@ func (s *Service) registerCommands(ctx context.Context) {
 	}
 
 	zhCmds := []telego.BotCommand{
-		{Command: "settings", Description: "打开设置面板"},
+		{Command: "settings", Description: "打开设置面板（私聊可带 chat_id 连接群组/频道）"},
 		{Command: "mode", Description: "切换验证方式"},
 	}
 	if s.isWebCaptchaEnabled() {
 		zhCmds = append(zhCmds, telego.BotCommand{Command: "forcecaptcha", Description: "开关强制网页人机验证"})
 	}
 	zhCmds = append(zhCmds,
-		telego.BotCommand{Command: "status", Description: "查看本群状态和统计"},
+		telego.BotCommand{Command: "status", Description: "查看当前设置和统计"},
 		telego.BotCommand{Command: "check", Description: "测试某个用户的风险评分"},
 		telego.BotCommand{Command: "cache", Description: "查看或清空缓存"},
 		telego.BotCommand{Command: "setlang", Description: "设置界面语言"},
-		telego.BotCommand{Command: "setrules", Description: "设置本群自定义审核规则"},
+		telego.BotCommand{Command: "setrules", Description: "设置自定义审核规则"},
 		telego.BotCommand{Command: "help", Description: "查看使用说明"},
 	)
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{
@@ -382,6 +399,20 @@ func (s *Service) handleMyChatMember(ctx *th.Context, update telego.ChatMemberUp
 		"old_status", oldStatus,
 		"new_status", newStatus,
 	)
+	if newStatus == telego.MemberStatusLeft || newStatus == telego.MemberStatusBanned {
+		s.chatCacheMu.Lock()
+		delete(s.chatCache, update.Chat.ID)
+		s.chatCacheMu.Unlock()
+		s.adminCacheMu.Lock()
+		for k := range s.adminCache {
+			if k.chatID == update.Chat.ID {
+				delete(s.adminCache, k)
+			}
+		}
+		s.adminCacheMu.Unlock()
+	} else {
+		s.cacheChatInfo(update.Chat.ID, update.Chat.Title, "", update.Chat.Type)
+	}
 	return nil
 }
 
@@ -392,6 +423,52 @@ func (s *Service) getGroupConfig(ctx context.Context, chatID int64) (domain.Grou
 	}
 	if !found {
 		return domain.DefaultGroupConfig(chatID, s.cfg.GroupDefaults()), nil
+	}
+	return cfg, nil
+}
+
+// getChatConfig loads the stored config (or defaults), resolves ChatType from
+// knownChatType -> stored ChatType -> cached/live getChat, and ensures channels
+// never operate in post_join mode.
+func (s *Service) getChatConfig(ctx context.Context, chatID int64, knownChatType string) (domain.GroupConfig, error) {
+	var (
+		cfg   domain.GroupConfig
+		found bool
+		err   error
+	)
+	if s.store != nil && s.store.Groups != nil {
+		cfg, found, err = s.store.Groups.Get(ctx, chatID)
+		if err != nil {
+			return domain.GroupConfig{}, err
+		}
+	}
+	if !found {
+		var defaults domain.GroupDefaults
+		if s.cfg != nil {
+			defaults = s.cfg.GroupDefaults()
+		}
+		cfg = domain.DefaultGroupConfig(chatID, defaults)
+	}
+	origChatType := cfg.ChatType
+	origMode := cfg.Mode
+
+	chatType := strings.TrimSpace(knownChatType)
+	if chatType == "" {
+		chatType = strings.TrimSpace(cfg.ChatType)
+	}
+	if chatType == "" {
+		_, _, chatType = s.getChatMetaFull(ctx, chatID)
+	}
+	if chatType != "" {
+		cfg.ChatType = chatType
+	}
+	if cfg.IsChannel() && cfg.Mode == domain.ModePostJoin {
+		cfg.Mode = domain.ModeOff
+	}
+	if found && s.store != nil && s.store.Groups != nil && (origChatType != cfg.ChatType || origMode != cfg.Mode) {
+		if saveErr := s.store.Groups.Save(ctx, cfg); saveErr != nil {
+			s.logger.DebugContext(ctx, "sync normalized chat config failed", "chat_id", chatID, "err", saveErr)
+		}
 	}
 	return cfg, nil
 }
@@ -687,14 +764,27 @@ func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerif
 		if title == "" {
 			title = fmt.Sprintf("%d", p.ChatID)
 		}
+		isChannel := groupCfg.IsChannel() || s.isChannelChat(ctx, p.ChatID)
 		var key i18n.Key
 		switch finalStatus {
 		case store.PendingStatusApproved:
-			key = i18n.KeyFallbackDMApproved
+			if isChannel {
+				key = i18n.KeyFallbackDMApprovedChannel
+			} else {
+				key = i18n.KeyFallbackDMApproved
+			}
 		case store.PendingStatusRejected:
-			key = i18n.KeyFallbackDMRejected
+			if isChannel {
+				key = i18n.KeyFallbackDMRejectedChannel
+			} else {
+				key = i18n.KeyFallbackDMRejected
+			}
 		default:
-			key = i18n.KeyFallbackDMExpired
+			if isChannel {
+				key = i18n.KeyFallbackDMExpiredChannel
+			} else {
+				key = i18n.KeyFallbackDMExpired
+			}
 		}
 		_, _ = s.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
 			ChatID:    tu.ID(p.UserChatID),

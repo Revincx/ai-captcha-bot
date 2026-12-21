@@ -3,12 +3,16 @@ package bot
 import (
 	"context"
 	"errors"
+	"fmt"
+	"html"
 	"time"
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
+	tu "github.com/mymmrac/telego/telegoutil"
 
 	"github.com/revincx/ai-captcha-bot/internal/domain"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/store"
 	"github.com/revincx/ai-captcha-bot/internal/webcaptcha"
 )
@@ -16,16 +20,19 @@ import (
 func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequest) error {
 	chatID := req.Chat.ID
 	userID := req.From.ID
+	isChannel := req.Chat.Type == telego.ChatTypeChannel
+	s.cacheChatInfo(chatID, req.Chat.Title, "", req.Chat.Type)
 
-	groupCfg, err := s.getGroupConfig(ctx, chatID)
+	groupCfg, err := s.getChatConfig(ctx, chatID, req.Chat.Type)
 	if err != nil {
-		s.logger.ErrorContext(ctx, "load group config failed", "chat_id", chatID, "err", err)
+		s.logger.ErrorContext(ctx, "load chat config failed", "chat_id", chatID, "chat_type", req.Chat.Type, "err", err)
 		return nil
 	}
-	// Strict mutual exclusion: only handle join requests when group mode is join_request.
+	// Strict mutual exclusion: only handle join requests when chat mode is join_request.
 	if groupCfg.Mode != domain.ModeJoinRequest {
-		s.logger.DebugContext(ctx, "ignoring chat_join_request: group mode mismatch",
+		s.logger.DebugContext(ctx, "ignoring chat_join_request: mode mismatch",
 			"chat_id", chatID,
+			"chat_type", req.Chat.Type,
 			"user_id", userID,
 			"group_mode", string(groupCfg.Mode),
 		)
@@ -35,6 +42,7 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 	s.logger.InfoContext(ctx, "received chat_join_request",
 		"chat_id", chatID,
 		"chat_title", req.Chat.Title,
+		"chat_type", req.Chat.Type,
 		"user_id", userID,
 		"username", req.From.Username,
 		"display_name", req.From.FirstName,
@@ -44,9 +52,8 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 		"has_invite_link", req.InviteLink != nil,
 	)
 
-	// Telegram Guard Bot mode: open the Mini App immediately (within Telegram's 10s deadline)
-	// while AI evaluation runs (or directly activate Turnstile when AI is disabled).
-	if s.cfg != nil && s.cfg.WebCaptcha.Enabled && s.cfg.WebCaptcha.GuardBotMode && req.QueryID != "" {
+	// Telegram Guard Bot mode applies only to groups (channels have no Guard Mode popup).
+	if !isChannel && s.cfg != nil && s.cfg.WebCaptcha.Enabled && s.cfg.WebCaptcha.GuardBotMode && req.QueryID != "" {
 		return s.handleGuardBotJoinRequest(ctx, groupCfg, req)
 	}
 
@@ -94,11 +101,14 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			"reasons", evalRes.Reasons,
 		)
 	case domain.VerdictReject:
-		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+		declineErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
-		}); err != nil {
-			s.logger.WarnContext(ctx, "declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
+		})
+		if declineErr != nil {
+			s.logger.WarnContext(ctx, "declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", declineErr)
+		} else if isChannel {
+			s.sendChannelJoinRejectedDM(ctx, groupCfg, req)
 		}
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 			ChatID:        chatID,
@@ -145,11 +155,14 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 		}
 		action = "approve"
 	case domain.BorderlineReject:
-		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+		declineErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
-		}); err != nil {
-			s.logger.Warn("declineChatJoinRequest (borderline) failed", "chat_id", chatID, "user_id", userID, "err", err)
+		})
+		if declineErr != nil {
+			s.logger.Warn("declineChatJoinRequest (borderline) failed", "chat_id", chatID, "user_id", userID, "err", declineErr)
+		} else if groupCfg.IsChannel() {
+			s.sendChannelJoinRejectedDM(ctx, groupCfg, req)
 		}
 		action = "decline"
 	default:
@@ -213,10 +226,15 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		})
 		action = "fail_open_approve"
 	case domain.ErrorPolicyFailClosed:
-		_ = s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+		declineErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		})
+		if declineErr != nil {
+			s.logger.WarnContext(ctx, "declineChatJoinRequest (fail_closed) failed", "chat_id", chatID, "user_id", userID, "err", declineErr)
+		} else if groupCfg.IsChannel() {
+			s.sendChannelJoinRejectedDM(ctx, groupCfg, req)
+		}
 		action = "fail_closed_decline"
 	default:
 		_ = s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
@@ -249,6 +267,29 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		"action", action,
 	)
 	return nil
+}
+
+func (s *Service) sendChannelJoinRejectedDM(ctx context.Context, groupCfg domain.GroupConfig, req telego.ChatJoinRequest) {
+	if s.bot == nil || req.UserChatID == 0 {
+		return
+	}
+	loc := s.resolveLocale(groupCfg, &req.From)
+	title := req.Chat.Title
+	if title == "" {
+		title = s.GetGroupTitle(ctx, req.Chat.ID)
+	}
+	if title == "" {
+		title = fmt.Sprintf("%d", req.Chat.ID)
+	}
+	text := i18n.T(loc, i18n.KeyFallbackDMRejectedChannel, html.EscapeString(title))
+	if _, err := s.bot.SendMessage(ctx, tu.Message(tu.ID(req.UserChatID), text).WithParseMode(telego.ModeHTML)); err != nil {
+		s.logger.DebugContext(ctx, "send channel rejection DM failed",
+			"chat_id", req.Chat.ID,
+			"user_id", req.From.ID,
+			"user_chat_id", req.UserChatID,
+			"err", err,
+		)
+	}
 }
 
 func (s *Service) handleJoinRequestDirectCaptcha(ctx context.Context, groupCfg domain.GroupConfig, req telego.ChatJoinRequest) error {

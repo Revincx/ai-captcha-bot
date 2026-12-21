@@ -62,9 +62,14 @@ func (s *Service) isGroupAdmin(ctx context.Context, chatID, userID, senderChatID
 	return isAdmin
 }
 
-// checkBotPermissions inspects the bot's own administrator permissions against the target mode.
+// checkBotPermissions inspects the bot's own administrator permissions against the target group mode.
 func (s *Service) checkBotPermissions(ctx context.Context, chatID int64, mode domain.VerificationMode, loc i18n.Locale) []string {
-	if mode == domain.ModeOff || s.botID == 0 {
+	return s.checkBotPermissionsForChat(ctx, chatID, false, mode, loc)
+}
+
+// checkBotPermissionsForChat inspects the bot's own administrator permissions against the target chat type and mode.
+func (s *Service) checkBotPermissionsForChat(ctx context.Context, chatID int64, isChannel bool, mode domain.VerificationMode, loc i18n.Locale) []string {
+	if mode == domain.ModeOff || s.botID == 0 || s.bot == nil {
 		return nil
 	}
 	member, err := s.bot.GetChatMember(ctx, &telego.GetChatMemberParams{
@@ -72,12 +77,18 @@ func (s *Service) checkBotPermissions(ctx context.Context, chatID int64, mode do
 		UserID: s.botID,
 	})
 	if err != nil {
+		if isChannel {
+			return []string{i18n.T(loc, i18n.KeyPermFetchFailedChannel)}
+		}
 		return []string{i18n.T(loc, i18n.KeyPermFetchFailed)}
 	}
 	admin, ok := member.(*telego.ChatMemberAdministrator)
 	if !ok {
 		if _, isOwner := member.(*telego.ChatMemberOwner); isOwner {
 			return nil
+		}
+		if isChannel {
+			return []string{i18n.T(loc, i18n.KeyPermNotAdminChannel)}
 		}
 		return []string{i18n.T(loc, i18n.KeyPermNotAdmin)}
 	}
@@ -86,14 +97,18 @@ func (s *Service) checkBotPermissions(ctx context.Context, chatID int64, mode do
 	switch mode {
 	case domain.ModeJoinRequest:
 		if !admin.CanInviteUsers {
-			warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedInvite))
+			if isChannel {
+				warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedInviteChannel))
+			} else {
+				warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedInvite))
+			}
 		}
 	case domain.ModePostJoin:
-		if !admin.CanRestrictMembers {
+		if !isChannel && !admin.CanRestrictMembers {
 			warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedRestrict))
 		}
 	}
-	if !admin.CanDeleteMessages {
+	if !isChannel && !admin.CanDeleteMessages {
 		warnings = append(warnings, i18n.T(loc, i18n.KeyPermSuggestDelete))
 	}
 	return warnings

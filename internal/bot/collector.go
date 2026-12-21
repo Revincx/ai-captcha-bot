@@ -275,26 +275,52 @@ func truncateRunes(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
+func (s *Service) cacheChatInfo(chatID int64, title, desc, chatType string) {
+	if chatID == 0 {
+		return
+	}
+	now := time.Now()
+	s.chatCacheMu.Lock()
+	if s.chatCache == nil {
+		s.chatCache = make(map[int64]chatMetaEntry)
+	}
+	entry := s.chatCache[chatID]
+	if title != "" {
+		entry.title = title
+	}
+	if desc != "" {
+		entry.description = desc
+	}
+	if chatType != "" {
+		entry.chatType = chatType
+	}
+	entry.expiresAt = now.Add(chatMetaTTL)
+	s.chatCache[chatID] = entry
+	s.chatCacheMu.Unlock()
+}
+
 func (s *Service) getChatMeta(ctx context.Context, chatID int64) (string, string) {
+	title, desc, _ := s.getChatMetaFull(ctx, chatID)
+	return title, desc
+}
+
+func (s *Service) getChatMetaFull(ctx context.Context, chatID int64) (string, string, string) {
 	now := time.Now()
 	s.chatCacheMu.RLock()
 	entry, ok := s.chatCache[chatID]
 	s.chatCacheMu.RUnlock()
-	if ok && entry.expiresAt.After(now) {
-		return entry.title, entry.description
+	if ok && entry.expiresAt.After(now) && (entry.title != "" || entry.chatType != "") {
+		return entry.title, entry.description, entry.chatType
+	}
+	if s.bot == nil {
+		return entry.title, entry.description, entry.chatType
 	}
 	info, err := s.bot.GetChat(ctx, &telego.GetChatParams{ChatID: telego.ChatID{ID: chatID}})
 	if err != nil || info == nil {
-		return "", ""
+		return entry.title, entry.description, entry.chatType
 	}
-	s.chatCacheMu.Lock()
-	s.chatCache[chatID] = chatMetaEntry{
-		title:       info.Title,
-		description: info.Description,
-		expiresAt:   now.Add(chatMetaTTL),
-	}
-	s.chatCacheMu.Unlock()
-	return info.Title, info.Description
+	s.cacheChatInfo(chatID, info.Title, info.Description, info.Type)
+	return info.Title, info.Description, info.Type
 }
 
 // selectAvatarSize prefers a medium resolution (~320-640px) to balance visual detail and latency/tokens.

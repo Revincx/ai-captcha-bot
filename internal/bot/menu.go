@@ -40,6 +40,28 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 		return nil
 	}
 
+	// Allow private DM users to disconnect their own active chat session even if demoted.
+	if page == "conn" && op == "disc" {
+		msg := query.Message.Message()
+		if msg == nil || msg.Chat.Type == telego.ChatTypePrivate {
+			loc := s.resolvePrivateOrChatLocale(ctx, query.From.ID, &query.From)
+			if s.store != nil && s.store.Connections != nil {
+				_, _ = s.store.Connections.Delete(ctx, query.From.ID)
+			}
+			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyToastDisconnected)))
+			if msg != nil {
+				_, _ = s.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
+					ChatID:    tu.ID(msg.Chat.ID),
+					MessageID: msg.MessageID,
+					Text:      i18n.T(loc, i18n.KeyCmdDisconnected),
+					ParseMode: telego.ModeHTML,
+				})
+			}
+			s.logger.InfoContext(ctx, "admin disconnected DM chat session via menu", "chat_id", chatID, "actor_id", query.From.ID)
+			return nil
+		}
+	}
+
 	// Allow private DM users to manage their own /setlang picker or close their own panel.
 	isOwnPrivate := chatID == query.From.ID && (page == "slang" || page == "close")
 	if !isOwnPrivate && !s.isGroupAdmin(ctx, chatID, query.From.ID, 0) {
@@ -74,7 +96,7 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 		return nil
 	}
 
-	cfg, err := s.getGroupConfig(ctx, chatID)
+	cfg, err := s.getChatConfig(ctx, chatID, "")
 	if err != nil {
 		loc := i18n.DetectLocale(query.From.LanguageCode)
 		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonReadErr)).WithShowAlert())
@@ -142,6 +164,9 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 			cfg.Mode = domain.ModeJoinRequest
 			return i18n.T(loc, i18n.KeyToastModeJR), true
 		case "pj":
+			if cfg.IsChannel() {
+				return i18n.T(loc, i18n.KeyToastChannelNoPostJoin), false
+			}
 			cfg.Mode = domain.ModePostJoin
 			return i18n.T(loc, i18n.KeyToastModePJ), true
 		case "fc":
@@ -217,12 +242,21 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 	case "act":
 		switch op {
 		case "fk":
+			if cfg.IsChannel() {
+				return i18n.T(loc, i18n.KeyToastChannelNoPostJoin), false
+			}
 			cfg.FailAction = domain.FailActionKick
 			return i18n.T(loc, i18n.KeyToastFailAction, formatFailAction(loc, cfg.FailAction)), true
 		case "fb":
+			if cfg.IsChannel() {
+				return i18n.T(loc, i18n.KeyToastChannelNoPostJoin), false
+			}
 			cfg.FailAction = domain.FailActionBan
 			return i18n.T(loc, i18n.KeyToastFailAction, formatFailAction(loc, cfg.FailAction)), true
 		case "fm":
+			if cfg.IsChannel() {
+				return i18n.T(loc, i18n.KeyToastChannelNoPostJoin), false
+			}
 			cfg.FailAction = domain.FailActionMute
 			return i18n.T(loc, i18n.KeyToastFailAction, formatFailAction(loc, cfg.FailAction)), true
 		case "bp":
@@ -304,9 +338,14 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 
 	switch page {
 	case "mode":
-		warnings := s.checkBotPermissions(ctx, id, cfg.Mode, loc)
+		isChannel := cfg.IsChannel()
+		warnings := s.checkBotPermissionsForChat(ctx, id, isChannel, cfg.Mode, loc)
 		var sb strings.Builder
-		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeText), formatModeShort(loc, cfg.Mode))
+		if isChannel {
+			fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeTextChannel), formatModeShort(loc, cfg.Mode))
+		} else {
+			fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeText), formatModeShort(loc, cfg.Mode))
+		}
 		if s.isWebCaptchaEnabled() {
 			fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeForceCaptchaLn), formatBool(loc, cfg.ForceCaptcha))
 		}
@@ -319,7 +358,9 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		rows := [][]telego.InlineKeyboardButton{
 			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeOff, i18n.T(loc, i18n.KeyMenuModeBtnOff))).WithCallbackData(encodeMenuCB(id, "mode", "off"))),
 			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModeJoinRequest, i18n.T(loc, i18n.KeyMenuModeBtnJR))).WithCallbackData(encodeMenuCB(id, "mode", "jr"))),
-			tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModePostJoin, i18n.T(loc, i18n.KeyMenuModeBtnPJ))).WithCallbackData(encodeMenuCB(id, "mode", "pj"))),
+		}
+		if !isChannel {
+			rows = append(rows, tu.InlineKeyboardRow(tu.InlineKeyboardButton(radio(cfg.Mode == domain.ModePostJoin, i18n.T(loc, i18n.KeyMenuModeBtnPJ))).WithCallbackData(encodeMenuCB(id, "mode", "pj"))))
 		}
 		if s.isWebCaptchaEnabled() {
 			rows = append(rows, tu.InlineKeyboardRow(
@@ -379,6 +420,7 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		return text, kb
 
 	case "act":
+		isChannel := cfg.IsChannel()
 		webCap := s.isWebCaptchaEnabled()
 		noteKey := i18n.KeyMenuActNotePending
 		bPendKey := i18n.KeyMenuActBPend
@@ -388,18 +430,28 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			bPendKey = i18n.KeyMenuActBPendWebCaptcha
 			ePendKey = i18n.KeyMenuActEPendWebCaptcha
 		}
-		text := i18n.T(loc, i18n.KeyMenuActText,
-			formatFailAction(loc, cfg.FailAction),
-			formatBorderlineAction(loc, cfg.BorderlineAction, webCap),
-			formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
-			i18n.T(loc, noteKey),
-		)
-		kb := tu.InlineKeyboard(
-			tu.InlineKeyboardRow(
+		var text string
+		rows := make([][]telego.InlineKeyboardButton, 0, 4)
+		if isChannel {
+			text = i18n.T(loc, i18n.KeyMenuActTextChannel,
+				formatBorderlineAction(loc, cfg.BorderlineAction, webCap),
+				formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
+				i18n.T(loc, noteKey),
+			)
+		} else {
+			text = i18n.T(loc, i18n.KeyMenuActText,
+				formatFailAction(loc, cfg.FailAction),
+				formatBorderlineAction(loc, cfg.BorderlineAction, webCap),
+				formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
+				i18n.T(loc, noteKey),
+			)
+			rows = append(rows, tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionKick, i18n.T(loc, i18n.KeyMenuActFailKick))).WithCallbackData(encodeMenuCB(id, "act", "fk")),
 				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionBan, i18n.T(loc, i18n.KeyMenuActFailBan))).WithCallbackData(encodeMenuCB(id, "act", "fb")),
 				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionMute, i18n.T(loc, i18n.KeyMenuActFailMute))).WithCallbackData(encodeMenuCB(id, "act", "fm")),
-			),
+			))
+		}
+		rows = append(rows,
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlinePending, i18n.T(loc, bPendKey))).WithCallbackData(encodeMenuCB(id, "act", "bp")),
 				tu.InlineKeyboardButton(radio(cfg.BorderlineAction == domain.BorderlineReject, i18n.T(loc, i18n.KeyMenuActBRej))).WithCallbackData(encodeMenuCB(id, "act", "br")),
@@ -412,7 +464,7 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			),
 			backRow,
 		)
-		return text, kb
+		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 
 	case "lang":
 		langHint := ""
@@ -495,7 +547,11 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 
 	default: // home
 		webCap := s.isWebCaptchaEnabled()
-		text := i18n.T(loc, i18n.KeyMenuHomeText,
+		homeKey := i18n.KeyMenuHomeText
+		if cfg.IsChannel() {
+			homeKey = i18n.KeyMenuHomeTextChannel
+		}
+		text := i18n.T(loc, homeKey,
 			id,
 			formatModeShort(loc, cfg.Mode),
 			formatBotLangSetting(loc, cfg.BotLanguage, loc),
@@ -504,8 +560,17 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			formatBorderlineAction(loc, cfg.BorderlineAction, webCap),
 			formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
 		)
+		if title := strings.TrimSpace(s.GetGroupTitle(ctx, id)); title != "" {
+			titleLine := i18n.T(loc, i18n.KeyMenuHomeTitleLine, html.EscapeString(title))
+			if nl := strings.IndexByte(text, '\n'); nl >= 0 {
+				text = text[:nl+1] + titleLine + text[nl+1:]
+			}
+		}
 		if webCap {
 			text += i18n.T(loc, i18n.KeyMenuHomeForceCaptchaLine, formatBool(loc, cfg.ForceCaptcha))
+		}
+		if !isGroup {
+			text += i18n.T(loc, i18n.KeyMenuHomeDMHint)
 		}
 		lastRow := []telego.InlineKeyboardButton{
 			tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnBotLang)).WithCallbackData(encodeMenuCB(id, "nav", "blang")),
@@ -513,6 +578,8 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		if isGroup && s.botUsername != "" {
 			deepLink := fmt.Sprintf("https://t.me/%s?start=cfg_%d", s.botUsername, id)
 			lastRow = append(lastRow, tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnDM)).WithURL(deepLink))
+		} else if !isGroup {
+			lastRow = append(lastRow, tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnDisconnect)).WithCallbackData(encodeMenuCB(id, "conn", "disc")))
 		}
 		lastRow = append(lastRow, tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonClose)).WithCallbackData(encodeMenuCB(id, "close", "x")))
 

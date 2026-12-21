@@ -102,6 +102,75 @@ func TestTokenHelpers(t *testing.T) {
 	}
 }
 
+func TestServer_SessionReturnsChatTypeChannel(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	botToken := "987654:test_bot_token"
+
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	rawToken, extRef, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	if err := st.Pending.Upsert(context.Background(), store.PendingVerification{
+		ID:          "-100555:42:join_request",
+		ChatID:      -100555,
+		UserID:      42,
+		Mode:        domain.ModeJoinRequest,
+		Reason:      "borderline",
+		Status:      store.PendingStatusActive,
+		ExternalRef: extRef,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	}); err != nil {
+		t.Fatalf("Upsert pending: %v", err)
+	}
+
+	res := &fakeResolver{
+		pendingRepo: st.Pending,
+		groupTitle:  "My Channel",
+		groupLang:   "zh-hans",
+		chatType:    domain.ChatTypeChannel,
+	}
+	cfg := config.WebCaptchaConfig{
+		Enabled:        true,
+		ListenAddr:     "127.0.0.1:0",
+		PublicURL:      "https://cap.example.com",
+		ChallengeTTL:   5 * time.Minute,
+		InitDataMaxAge: 5 * time.Minute,
+		OnTimeout:      config.WebCaptchaOnTimeoutReject,
+		MaxAttempts:    3,
+		Turnstile: config.TurnstileConfig{
+			SiteKey:   "site_test",
+			SecretKey: "secret_test",
+		},
+	}
+	srv, err := NewServer(cfg, botToken, st.Pending, res, slog.Default())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.nowFn = func() time.Time { return now }
+
+	initData := signInitData(botToken, map[string]string{
+		"auth_date":   strconv.FormatInt(now.Unix(), 10),
+		"user":        makeUserJSON(42, false, "zh-CN"),
+		"start_param": rawToken,
+	})
+	code, body, _ := postAPI(t, srv.Handler(), "/api/session", map[string]string{
+		"token":     rawToken,
+		"init_data": initData,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%+v", code, body)
+	}
+	if body["chat_type"] != domain.ChatTypeChannel || body["group_title"] != "My Channel" {
+		t.Fatalf("expected chat_type=channel and group_title='My Channel', got %+v", body)
+	}
+}
+
 func TestValidateInitData(t *testing.T) {
 	now := time.Unix(1700000100, 0).UTC()
 	token := "123456:ABCDEF_test_token"
@@ -219,6 +288,7 @@ type fakeResolver struct {
 	lastRef       string
 	groupTitle    string
 	groupLang     string
+	chatType      string
 }
 
 func (f *fakeResolver) ResolvePending(ctx context.Context, chatID, userID int64, approve bool, externalRef string) error {
@@ -249,6 +319,7 @@ func (f *fakeResolver) ResolvePending(ctx context.Context, chatID, userID int64,
 
 func (f *fakeResolver) GetGroupTitle(_ context.Context, _ int64) string       { return f.groupTitle }
 func (f *fakeResolver) GetGroupBotLanguage(_ context.Context, _ int64) string { return f.groupLang }
+func (f *fakeResolver) GetChatType(_ context.Context, _ int64) string         { return f.chatType }
 
 func postAPI(t *testing.T, handler http.Handler, path string, payload any) (int, map[string]any, http.Header) {
 	t.Helper()

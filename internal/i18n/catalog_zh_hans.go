@@ -47,42 +47,60 @@ var catalogZhHans = map[Key]string{
 	KeyVerdictBorderlineWebCaptcha: "🟡 需人机验证",
 	KeyVerdictReject:               "🚫 拒绝",
 
-	KeyAuthGroupOnly:     "请在群里使用这个命令，或者在群里发 /settings 后点「私聊设置」。",
-	KeyAuthAdminOnly:     "⛔ 只有群管理员可以使用这个命令。",
-	KeyAuthAdminOnlyDM:   "⛔ 你不是这个群的管理员，无法修改设置。",
-	KeyAuthAdminOnlyCB:   "只有群管理员可以操作",
-	KeyPermHeader:        "⚠️ 权限提醒",
-	KeyPermFetchFailed:   "无法查看机器人权限，请确认机器人还在群里。",
-	KeyPermNotAdmin:      "机器人还不是群管理员，请先将它设为管理员。",
-	KeyPermNeedInvite:    "使用「审批入群申请」模式时，请给机器人开启「邀请用户」权限。",
-	KeyPermNeedRestrict:  "使用「入群后验证」模式时，请给机器人开启「封禁/限制用户」权限。",
-	KeyPermSuggestDelete: "建议同时开启「删除消息」权限，方便清理命令提示。",
+	KeyAuthGroupOnly:          "请在群里使用这个命令，或者在群里发 /settings 后点「私聊设置」。",
+	KeyAuthGroupOrConnect:     "请先在私聊中发送 <code>/settings &lt;群组或频道ID&gt;</code>（或 <code>/config &lt;群组或频道ID&gt;</code>）连接到要管理的聊天，或在群里直接使用。",
+	KeyAuthAdminOnly:          "⛔ 只有管理员可以使用这个命令。",
+	KeyAuthAdminOnlyDM:        "⛔ 你不是这个群组或频道的管理员，无法修改设置。",
+	KeyAuthAdminOnlyCB:        "只有管理员可以操作",
+	KeyPermHeader:             "⚠️ 权限提醒",
+	KeyPermFetchFailed:        "无法查看机器人权限，请确认机器人还在群里。",
+	KeyPermFetchFailedChannel: "无法查看机器人权限，请确认机器人还在频道里。",
+	KeyPermNotAdmin:           "机器人还不是群管理员，请先将它设为管理员。",
+	KeyPermNotAdminChannel:    "机器人还不是频道管理员，请先将它设为管理员。",
+	KeyPermNeedInvite:         "使用「审批入群申请」模式时，请给机器人开启「邀请用户」权限。",
+	KeyPermNeedInviteChannel:  "审批频道加入申请时，请给机器人开启「邀请用户」权限。",
+	KeyPermNeedRestrict:       "使用「入群后验证」模式时，请给机器人开启「封禁/限制用户」权限。",
+	KeyPermSuggestDelete:      "建议同时开启「删除消息」权限，方便清理命令提示。",
 
-	KeyCmdStartWelcome: "<b>👋 入群验证机器人</b>\n" +
-		"帮你自动审核新成员、拦住广告号和恶意机器人。\n\n" +
-		"• 把机器人拉进群并设为管理员\n" +
-		"• 在群里发送 /settings 打开按钮设置面板\n" +
-		"• 支持「审批入群申请」和「入群后验证」两种方式（二选一）\n" +
+	KeyChatTypeChannel:       "频道",
+	KeyChatTypeGroup:         "群组",
+	KeyDMConnectedHint:       "🔗 当前%s: <b>%s</b>（<code>%d</code>）\n\n",
+	KeyCmdConnectUsage:       "用法: <code>/settings &lt;群组或频道ID&gt;</code>（例如 <code>-1001234567890</code> 或 <code>@channel</code>）\n断开当前连接: <code>/settings disconnect</code>",
+	KeyCmdConnectDMOnly:      "请在与机器人的私聊中使用 <code>/settings &lt;群组或频道ID&gt;</code> 连接其他聊天。",
+	KeyCmdConnectNotFound:    "⚠️ 找不到这个群组或频道，请确认机器人已经加入该聊天且 ID 正确。",
+	KeyCmdConnectInvalidType: "⚠️ 只能连接群组、超级群组或频道。",
+	KeyCmdDisconnected:       "✅ 已断开当前聊天的私聊管理连接。",
+	KeyCmdNotConnected:       "ℹ️ 当前没有连接任何群组或频道。",
+
+	KeyCmdStartWelcome: "<b>👋 入群与频道验证机器人</b>\n" +
+		"帮你自动审核群组与私密频道的新成员、拦住广告号和恶意机器人。\n\n" +
+		"• 把机器人拉进群组或频道并设为管理员\n" +
+		"• 群组内直接发送 /settings 打开按钮设置面板\n" +
+		"• 管理私密频道（或远程管理群组）：在私聊发送 <code>/settings &lt;chat_id&gt;</code>\n" +
+		"• 群组支持「审批入群申请」和「入群后验证」二选一；频道仅支持「审批加入申请」\n" +
 		"• 发送 /setlang 可以切换界面语言（默认自动跟随 Telegram）\n" +
 		"• 发送 /help 查看所有命令说明",
 	KeyCmdHelp: "<b>📖 命令与权限说明</b>\n\n" +
 		"<b>管理员命令</b>\n" +
-		"/settings 或 /config — 打开按钮设置面板\n" +
-		"/mode [off|join_request|post_join] — 查看或切换验证方式\n" +
-		"/status — 查看本群设置、缓存和近 24 小时统计\n" +
+		"/settings 或 /config — 打开设置面板（私聊中支持带 <code>chat_id</code> 连接群组/频道，或带 <code>disconnect</code> 断开连接）\n" +
+		"/mode [off|join_request|post_join] — 查看或切换验证方式（频道仅支持 <code>off</code> 和 <code>join_request</code>）\n" +
+		"/status — 查看设置、缓存和近 24 小时统计\n" +
 		"/check [用户ID] — 回复某人消息或输入用户ID，试测一下风险评分\n" +
 		"/cache [stats|clear [用户ID]] — 查看或清空缓存\n" +
-		"/setlang [auto|zh-hans|zh-hant|en] — 设置机器人界面语言\n" +
-		"/setrules &lt;规则内容|clear&gt; — 设置本群自定义审核规则（优先于默认规则）\n\n" +
+		"/setlang [auto|zh-hans|zh-hant|en] — 设置机器人界面语言（私聊已连接时修改目标聊天语言）\n" +
+		"/setrules &lt;规则内容|clear&gt; — 设置自定义审核规则（优先于默认规则）\n\n" +
 		"<b>需要的管理员权限</b>\n" +
-		"• 审批入群申请：需要「邀请用户」权限\n" +
-		"• 入群后验证：需要「封禁/限制用户」权限\n" +
-		"• 两种方式都建议开启「删除消息」权限",
+		"• 审批入群/频道申请：需要「邀请用户」权限\n" +
+		"• 群组入群后验证：需要「封禁/限制用户」权限\n" +
+		"• 群组场景建议开启「删除消息」权限",
 	KeyCmdHelpForceCaptcha:        "\n/forcecaptcha [on|off] — 开启或关闭强制网页人机验证",
 	KeyCmdModeCurrent:             "当前验证方式: <b>%s</b>\n可选: <code>off</code> 关闭 | <code>join_request</code> 审批入群申请 | <code>post_join</code> 入群后验证\n同一时间只能开一种。",
+	KeyCmdModeCurrentChannel:      "当前验证方式: <b>%s</b>\n频道可选: <code>off</code> 关闭 | <code>join_request</code> 审批加入申请\n频道不支持入群后验证。",
 	KeyCmdModeInvalid:             "参数不对，请填写: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。",
+	KeyCmdModeInvalidChannel:      "参数不对，频道请填写: <code>off</code> 或 <code>join_request</code>。",
+	KeyCmdModeChannelNoPJ:         "⚠️ 频道不支持「入群后验证」模式，只能选择 <code>off</code> 或 <code>join_request</code>。",
 	KeyCmdModeSwitchFail:          "切换失败，请稍后重试。",
-	KeyCmdModeSwitched:            "✅ 已将本群验证方式改为: <b>%s</b>\n",
+	KeyCmdModeSwitched:            "✅ 已将验证方式改为: <b>%s</b>\n",
 	KeyCmdForceCaptchaUnavailable: "当前未启用网页人机验证，无法开启强制人机验证。",
 	KeyCmdForceCaptchaCurrent:     "当前强制人机验证: <b>%s</b>\n用法: <code>/forcecaptcha on</code> 开启 | <code>/forcecaptcha off</code> 关闭\n开启后将跳过智能审核，所有入群均直接使用网页人机验证。",
 	KeyCmdForceCaptchaInvalid:     "参数不对，请填写: <code>on</code> 或 <code>off</code>。",
@@ -131,8 +149,11 @@ var catalogZhHans = map[Key]string{
 	KeyReportEvalCached:   "命中缓存",
 	KeyReportEvalMeta:     "\n来源: %s | 耗时: %d 毫秒",
 
-	KeyReportStatusTitle:  "<b>📊 本群验证状态</b>\n",
-	KeyReportStatusChatID: "群组编号: <code>%d</code>\n",
+	KeyReportStatusTitle:        "<b>📊 本群验证状态</b>\n",
+	KeyReportStatusTitleChannel: "<b>📊 频道验证状态</b>\n",
+	KeyReportStatusTitleLine:    "名称: <b>%s</b>\n",
+	KeyReportStatusChatID:       "群组编号: <code>%d</code>\n",
+	KeyReportStatusChannelID:    "频道编号: <code>%d</code>\n",
 	KeyReportStatusMode:         "验证方式: <b>%s</b>\n",
 	KeyReportStatusForceCaptcha: "强制人机验证: <b>%s</b>\n",
 	KeyReportStatusBotLn:        "机器人界面语言: <b>%s</b>\n",
@@ -155,17 +176,28 @@ var catalogZhHans = map[Key]string{
 		"• 允许的用户语言: %s\n" +
 		"• 缓存: %s（时长 %s）\n" +
 		"• 拿不准时: %s | 出错时: %s",
+	KeyMenuHomeTextChannel: "<b>⚙️ 频道审批设置</b>\n" +
+		"频道编号: <code>%d</code>\n" +
+		"• 验证方式: <b>%s</b>\n" +
+		"• 界面语言: <b>%s</b>\n" +
+		"• 允许的用户语言: %s\n" +
+		"• 缓存: %s（时长 %s）\n" +
+		"• 拿不准时: %s | 出错时: %s",
+	KeyMenuHomeTitleLine:        "名称: <b>%s</b>\n",
+	KeyMenuHomeDMHint:           "\n<i>已连接到私聊管理：后续命令将直接作用于此聊天。</i>",
 	KeyMenuHomeForceCaptchaLine: "\n• 强制人机验证: <b>%s</b>",
-	KeyMenuBtnMode:      "🔀 验证方式",
-	KeyMenuBtnThresh:    "🎯 严格程度",
-	KeyMenuBtnDims:      "🧩 检查项目",
-	KeyMenuBtnAct:       "⚡ 处理方式",
-	KeyMenuBtnLang:    "🌐 允许的语言",
-	KeyMenuBtnCache:   "🗄️ 缓存设置",
-	KeyMenuBtnBotLang: "🗣️ 界面语言",
-	KeyMenuBtnDM:      "📩 私聊设置",
+	KeyMenuBtnMode:              "🔀 验证方式",
+	KeyMenuBtnThresh:            "🎯 严格程度",
+	KeyMenuBtnDims:              "🧩 检查项目",
+	KeyMenuBtnAct:               "⚡ 处理方式",
+	KeyMenuBtnLang:              "🌐 允许的语言",
+	KeyMenuBtnCache:             "🗄️ 缓存设置",
+	KeyMenuBtnBotLang:           "🗣️ 界面语言",
+	KeyMenuBtnDM:                "📩 私聊设置",
+	KeyMenuBtnDisconnect:        "🔌 断开连接",
 
 	KeyMenuModeText:            "<b>🔀 选择验证方式</b>\n同一个群只能选其中一种方式：\n\n当前方式: <b>%s</b>\n",
+	KeyMenuModeTextChannel:     "<b>🔀 选择频道验证方式</b>\n频道仅支持审批加入申请或关闭验证：\n\n当前方式: <b>%s</b>\n",
 	KeyMenuModeForceCaptchaLn:  "强制人机验证: <b>%s</b>（开启后跳过智能审核，全部使用网页人机验证）\n",
 	KeyMenuModeBtnOff:          "关闭",
 	KeyMenuModeBtnJR:           "审批入群申请",
@@ -194,6 +226,10 @@ var catalogZhHans = map[Key]string{
 	KeyMenuDimAvatar: "头像图片检查",
 	KeyMenuActText: "<b>⚡ 处理方式</b>\n" +
 		"• 入群后验证未通过时: <b>%s</b>\n" +
+		"• 拿不准时: <b>%s</b>\n" +
+		"• 检查出错或超时时: <b>%s</b>\n\n" +
+		"<i>%s</i>",
+	KeyMenuActTextChannel: "<b>⚡ 处理方式</b>\n" +
 		"• 拿不准时: <b>%s</b>\n" +
 		"• 检查出错或超时时: <b>%s</b>\n\n" +
 		"<i>%s</i>",
@@ -230,9 +266,11 @@ var catalogZhHans = map[Key]string{
 		"也可以直接发送命令: <code>/setlang auto|zh-hans|zh-hant|en</code>",
 	KeyMenuBLangAuto: "自动跟随 Telegram",
 
-	KeyToastModeOff:         "已关闭验证",
-	KeyToastModeJR:          "已改为审批入群申请",
-	KeyToastModePJ:          "已改为入群后验证",
+	KeyToastModeOff:           "已关闭验证",
+	KeyToastModeJR:            "已改为审批入群申请",
+	KeyToastModePJ:            "已改为入群后验证",
+	KeyToastChannelNoPostJoin: "频道不支持入群后验证",
+	KeyToastDisconnected:      "已断开连接",
 	KeyToastForceCaptchaOn:  "已开启强制人机验证",
 	KeyToastForceCaptchaOff: "已关闭强制人机验证",
 	KeyToastPresetRelaxed: "已切换为宽松",
@@ -264,9 +302,13 @@ var catalogZhHans = map[Key]string{
 	KeyPostJoinVerifying:           "⏳ %s，欢迎入群！正在验证你的账号信息，验证期间暂时无法发言，请稍候…",
 	KeyPostJoinPendingNotice:       "⏳ %s，当前暂时无法自动完成入群验证，请等待群管理员处理。",
 	KeyFallbackDMJoinPrompt:        "<b>🛡 入群人机验证</b>\n你正在申请加入群组 <b>%s</b>。\n\n为了确认你是真人用户，请在 <b>%d 分钟</b>内点击下方按钮完成验证。超时未验证将自动拒绝本次申请。",
+	KeyFallbackDMJoinPromptChannel: "<b>🛡 频道人机验证</b>\n你正在申请加入频道 <b>%s</b>。\n\n为了确认你是真人用户，请在 <b>%d 分钟</b>内点击下方按钮完成验证。超时未验证将自动拒绝本次申请。",
 	KeyFallbackGroupPostJoinPrompt: "👋 %s，欢迎入群！\n请在 <b>%d 分钟</b>内点击下方按钮完成人机验证，通过后即可正常发言。超时未完成将会被移出群组。",
 	KeyFallbackBtnVerify:           "🛡 完成人机验证",
 	KeyFallbackDMApproved:          "✅ 你已通过群组 <b>%s</b> 的人机验证，欢迎加入！",
+	KeyFallbackDMApprovedChannel:   "✅ 你已通过频道 <b>%s</b> 的人机验证，欢迎加入！",
 	KeyFallbackDMExpired:           "⌛ 群组 <b>%s</b> 的验证链接已过期，请重新申请入群。",
+	KeyFallbackDMExpiredChannel:    "⌛ 频道 <b>%s</b> 的验证链接已过期，请重新申请加入频道。",
 	KeyFallbackDMRejected:          "🚫 群组 <b>%s</b> 的入群申请未通过。",
+	KeyFallbackDMRejectedChannel:   "🚫 你加入频道 <b>%s</b> 的申请未通过。",
 }

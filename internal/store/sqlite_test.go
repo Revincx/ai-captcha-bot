@@ -200,3 +200,71 @@ func TestSQLiteStore_MigratesLegacyPendingTable(t *testing.T) {
 		t.Fatalf("expected migrated legacy row: ok=%v p=%+v err=%v", ok, p, err)
 	}
 }
+
+func TestConnectionRepo_CRUDAndPersistence(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "conn.db")
+	s, err := NewSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+
+	// Initially absent
+	if _, found, err := s.Connections.Get(ctx, 101); err != nil || found {
+		t.Fatalf("expected missing connection, got found=%v err=%v", found, err)
+	}
+
+	// Set channel connection
+	err = s.Connections.Set(ctx, AdminConnection{
+		UserID:    101,
+		ChatID:    -100200300,
+		ChatType:  domain.ChatTypeChannel,
+		ChatTitle: "Private News",
+	})
+	if err != nil {
+		t.Fatalf("Set connection: %v", err)
+	}
+
+	// Reopen DB to verify persistence
+	_ = s.Close()
+	s2, err := NewSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("reopen NewSQLite: %v", err)
+	}
+	defer s2.Close()
+
+	got, found, err := s2.Connections.Get(ctx, 101)
+	if err != nil || !found {
+		t.Fatalf("Get after reopen: found=%v err=%v", found, err)
+	}
+	if got.ChatID != -100200300 || got.ChatType != domain.ChatTypeChannel || got.ChatTitle != "Private News" || got.ConnectedAt.IsZero() {
+		t.Fatalf("unexpected persisted connection: %+v", got)
+	}
+
+	// Overwrite with a group connection
+	if err := s2.Connections.Set(ctx, AdminConnection{
+		UserID:    101,
+		ChatID:    -100999888,
+		ChatType:  domain.ChatTypeSupergroup,
+		ChatTitle: "My Group",
+	}); err != nil {
+		t.Fatalf("overwrite Set: %v", err)
+	}
+	got, found, err = s2.Connections.Get(ctx, 101)
+	if err != nil || !found || got.ChatID != -100999888 || got.ChatType != domain.ChatTypeSupergroup {
+		t.Fatalf("unexpected overwritten connection: found=%v got=%+v err=%v", found, got, err)
+	}
+
+	// Delete twice
+	removed, err := s2.Connections.Delete(ctx, 101)
+	if err != nil || !removed {
+		t.Fatalf("first Delete: removed=%v err=%v", removed, err)
+	}
+	removed, err = s2.Connections.Delete(ctx, 101)
+	if err != nil || removed {
+		t.Fatalf("second Delete should return false: removed=%v err=%v", removed, err)
+	}
+	if _, found, err := s2.Connections.Get(ctx, 101); err != nil || found {
+		t.Fatalf("expected missing connection after delete, got found=%v err=%v", found, err)
+	}
+}

@@ -47,42 +47,60 @@ var catalogZhHant = map[Key]string{
 	KeyVerdictBorderlineWebCaptcha: "🟡 需人機驗證",
 	KeyVerdictReject:               "🚫 拒絕",
 
-	KeyAuthGroupOnly:     "請在群組裡使用這個指令，或在群組裡發 /settings 後點「私聊設定」。",
-	KeyAuthAdminOnly:     "⛔ 只有群組管理員可以使用這個指令。",
-	KeyAuthAdminOnlyDM:   "⛔ 你不是這個群組的管理員，無法修改設定。",
-	KeyAuthAdminOnlyCB:   "只有群組管理員可以操作",
-	KeyPermHeader:        "⚠️ 權限提醒",
-	KeyPermFetchFailed:   "無法查看機器人權限，請確認機器人還在群組裡。",
-	KeyPermNotAdmin:      "機器人還不是群組管理員，請先將它設為管理員。",
-	KeyPermNeedInvite:    "使用「審批入群申請」模式時，請給機器人開啟「邀請使用者」權限。",
-	KeyPermNeedRestrict:  "使用「入群後驗證」模式時，請給機器人開啟「封鎖/限制使用者」權限。",
-	KeyPermSuggestDelete: "建議同時開啟「刪除訊息」權限，方便清理指令提示。",
+	KeyAuthGroupOnly:          "請在群組裡使用這個指令，或在群組裡發 /settings 後點「私聊設定」。",
+	KeyAuthGroupOrConnect:     "請先在私聊中傳送 <code>/settings &lt;群組或頻道ID&gt;</code>（或 <code>/config &lt;群組或頻道ID&gt;</code>）連線到要管理的對話，或在群組裡直接使用。",
+	KeyAuthAdminOnly:          "⛔ 只有管理員可以使用這個指令。",
+	KeyAuthAdminOnlyDM:        "⛔ 你不是這個群組或頻道的管理員，無法修改設定。",
+	KeyAuthAdminOnlyCB:        "只有管理員可以操作",
+	KeyPermHeader:             "⚠️ 權限提醒",
+	KeyPermFetchFailed:        "無法查看機器人權限，請確認機器人還在群組裡。",
+	KeyPermFetchFailedChannel: "無法查看機器人權限，請確認機器人還在頻道裡。",
+	KeyPermNotAdmin:           "機器人還不是群組管理員，請先將它設為管理員。",
+	KeyPermNotAdminChannel:    "機器人還不是頻道管理員，請先將它設為管理員。",
+	KeyPermNeedInvite:         "使用「審批入群申請」模式時，請給機器人開啟「邀請使用者」權限。",
+	KeyPermNeedInviteChannel:  "審批頻道加入申請時，請給機器人開啟「邀請使用者」權限。",
+	KeyPermNeedRestrict:       "使用「入群後驗證」模式時，請給機器人開啟「封鎖/限制使用者」權限。",
+	KeyPermSuggestDelete:      "建議同時開啟「刪除訊息」權限，方便清理指令提示。",
 
-	KeyCmdStartWelcome: "<b>👋 入群驗證機器人</b>\n" +
-		"幫你自動審核新成員、攔住廣告帳號和惡意機器人。\n\n" +
-		"• 把機器人拉進群組並設為管理員\n" +
-		"• 在群組裡傳送 /settings 開啟按鈕設定面板\n" +
-		"• 支援「審批入群申請」和「入群後驗證」兩種方式（二選一）\n" +
+	KeyChatTypeChannel:       "頻道",
+	KeyChatTypeGroup:         "群組",
+	KeyDMConnectedHint:       "🔗 目前%s: <b>%s</b>（<code>%d</code>）\n\n",
+	KeyCmdConnectUsage:       "用法: <code>/settings &lt;群組或頻道ID&gt;</code>（例如 <code>-1001234567890</code> 或 <code>@channel</code>）\n中斷目前連線: <code>/settings disconnect</code>",
+	KeyCmdConnectDMOnly:      "請在與機器人的私聊中使用 <code>/settings &lt;群組或頻道ID&gt;</code> 連線其他對話。",
+	KeyCmdConnectNotFound:    "⚠️ 找不到這個群組或頻道，請確認機器人已經加入該對話且 ID 正確。",
+	KeyCmdConnectInvalidType: "⚠️ 只能連線群組、超級群組或頻道。",
+	KeyCmdDisconnected:       "✅ 已中斷目前對話的私聊管理連線。",
+	KeyCmdNotConnected:       "ℹ️ 目前沒有連線任何群組或頻道。",
+
+	KeyCmdStartWelcome: "<b>👋 入群與頻道驗證機器人</b>\n" +
+		"幫你自動審核群組與私密頻道的新成員、攔住廣告帳號和惡意機器人。\n\n" +
+		"• 把機器人拉進群組或頻道並設為管理員\n" +
+		"• 群組內直接傳送 /settings 開啟按鈕設定面板\n" +
+		"• 管理私密頻道（或遠端管理群組）：在私聊傳送 <code>/settings &lt;chat_id&gt;</code>\n" +
+		"• 群組支援「審批入群申請」和「入群後驗證」二選一；頻道僅支援「審批加入申請」\n" +
 		"• 傳送 /setlang 可以切換介面語言（預設自動跟隨 Telegram）\n" +
 		"• 傳送 /help 查看所有指令說明",
 	KeyCmdHelp: "<b>📖 指令與權限說明</b>\n\n" +
 		"<b>管理員指令</b>\n" +
-		"/settings 或 /config — 開啟按鈕設定面板\n" +
-		"/mode [off|join_request|post_join] — 查看或切換驗證方式\n" +
-		"/status — 查看本群設定、快取和近 24 小時統計\n" +
+		"/settings 或 /config — 開啟設定面板（私聊中支援帶 <code>chat_id</code> 連線群組/頻道，或帶 <code>disconnect</code> 中斷連線）\n" +
+		"/mode [off|join_request|post_join] — 查看或切換驗證方式（頻道僅支援 <code>off</code> 和 <code>join_request</code>）\n" +
+		"/status — 查看設定、快取和近 24 小時統計\n" +
 		"/check [使用者ID] — 回覆某人訊息或輸入使用者ID，試測一下風險評分\n" +
 		"/cache [stats|clear [使用者ID]] — 查看或清空快取\n" +
-		"/setlang [auto|zh-hans|zh-hant|en] — 設定機器人介面語言\n" +
-		"/setrules &lt;規則內容|clear&gt; — 設定本群自訂審核規則（優先於預設規則）\n\n" +
+		"/setlang [auto|zh-hans|zh-hant|en] — 設定機器人介面語言（私聊已連線時修改目標對話語言）\n" +
+		"/setrules &lt;規則內容|clear&gt; — 設定自訂審核規則（優先於預設規則）\n\n" +
 		"<b>需要的管理員權限</b>\n" +
-		"• 審批入群申請：需要「邀請使用者」權限\n" +
-		"• 入群後驗證：需要「封鎖/限制使用者」權限\n" +
-		"• 兩種方式都建議開啟「刪除訊息」權限",
+		"• 審批入群/頻道申請：需要「邀請使用者」權限\n" +
+		"• 群組入群後驗證：需要「封鎖/限制使用者」權限\n" +
+		"• 群組場景建議開啟「刪除訊息」權限",
 	KeyCmdHelpForceCaptcha:        "\n/forcecaptcha [on|off] — 開啟或關閉強制網頁人機驗證",
 	KeyCmdModeCurrent:             "目前驗證方式: <b>%s</b>\n可選: <code>off</code> 關閉 | <code>join_request</code> 審批入群申請 | <code>post_join</code> 入群後驗證\n同一時間只能開一種。",
+	KeyCmdModeCurrentChannel:      "目前驗證方式: <b>%s</b>\n頻道可選: <code>off</code> 關閉 | <code>join_request</code> 審批加入申請\n頻道不支援入群後驗證。",
 	KeyCmdModeInvalid:             "參數不對，請填寫: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。",
+	KeyCmdModeInvalidChannel:      "參數不對，頻道請填寫: <code>off</code> 或 <code>join_request</code>。",
+	KeyCmdModeChannelNoPJ:         "⚠️ 頻道不支援「入群後驗證」模式，只能選擇 <code>off</code> 或 <code>join_request</code>。",
 	KeyCmdModeSwitchFail:          "切換失敗，請稍後再試。",
-	KeyCmdModeSwitched:            "✅ 已將本群驗證方式改為: <b>%s</b>\n",
+	KeyCmdModeSwitched:            "✅ 已將驗證方式改為: <b>%s</b>\n",
 	KeyCmdForceCaptchaUnavailable: "目前未啟用網頁人機驗證，無法開啟強制人機驗證。",
 	KeyCmdForceCaptchaCurrent:     "目前強制人機驗證: <b>%s</b>\n用法: <code>/forcecaptcha on</code> 開啟 | <code>/forcecaptcha off</code> 關閉\n開啟後將跳過智慧審核，所有入群均直接使用網頁人機驗證。",
 	KeyCmdForceCaptchaInvalid:     "參數不對，請填寫: <code>on</code> 或 <code>off</code>。",
@@ -131,8 +149,11 @@ var catalogZhHant = map[Key]string{
 	KeyReportEvalCached:   "命中快取",
 	KeyReportEvalMeta:     "\n來源: %s | 耗時: %d 毫秒",
 
-	KeyReportStatusTitle:  "<b>📊 本群驗證狀態</b>\n",
-	KeyReportStatusChatID: "群組編號: <code>%d</code>\n",
+	KeyReportStatusTitle:        "<b>📊 本群驗證狀態</b>\n",
+	KeyReportStatusTitleChannel: "<b>📊 頻道驗證狀態</b>\n",
+	KeyReportStatusTitleLine:    "名稱: <b>%s</b>\n",
+	KeyReportStatusChatID:       "群組編號: <code>%d</code>\n",
+	KeyReportStatusChannelID:    "頻道編號: <code>%d</code>\n",
 	KeyReportStatusMode:         "驗證方式: <b>%s</b>\n",
 	KeyReportStatusForceCaptcha: "強制人機驗證: <b>%s</b>\n",
 	KeyReportStatusBotLn:        "機器人介面語言: <b>%s</b>\n",
@@ -155,17 +176,28 @@ var catalogZhHant = map[Key]string{
 		"• 允許的使用者語言: %s\n" +
 		"• 快取: %s（時長 %s）\n" +
 		"• 拿不準時: %s | 出錯時: %s",
+	KeyMenuHomeTextChannel: "<b>⚙️ 頻道審批設定</b>\n" +
+		"頻道編號: <code>%d</code>\n" +
+		"• 驗證方式: <b>%s</b>\n" +
+		"• 介面語言: <b>%s</b>\n" +
+		"• 允許的使用者語言: %s\n" +
+		"• 快取: %s（時長 %s）\n" +
+		"• 拿不準時: %s | 出錯時: %s",
+	KeyMenuHomeTitleLine:        "名稱: <b>%s</b>\n",
+	KeyMenuHomeDMHint:           "\n<i>已連線到私聊管理：後續指令將直接作用於此對話。</i>",
 	KeyMenuHomeForceCaptchaLine: "\n• 強制人機驗證: <b>%s</b>",
-	KeyMenuBtnMode:      "🔀 驗證方式",
-	KeyMenuBtnThresh:    "🎯 嚴格程度",
-	KeyMenuBtnDims:      "🧩 檢查項目",
-	KeyMenuBtnAct:       "⚡ 處理方式",
-	KeyMenuBtnLang:    "🌐 允許的語言",
-	KeyMenuBtnCache:   "🗄️ 快取設定",
-	KeyMenuBtnBotLang: "🗣️ 介面語言",
-	KeyMenuBtnDM:      "📩 私聊設定",
+	KeyMenuBtnMode:              "🔀 驗證方式",
+	KeyMenuBtnThresh:            "🎯 嚴格程度",
+	KeyMenuBtnDims:              "🧩 檢查項目",
+	KeyMenuBtnAct:               "⚡ 處理方式",
+	KeyMenuBtnLang:              "🌐 允許的語言",
+	KeyMenuBtnCache:             "🗄️ 快取設定",
+	KeyMenuBtnBotLang:           "🗣️ 介面語言",
+	KeyMenuBtnDM:                "📩 私聊設定",
+	KeyMenuBtnDisconnect:        "🔌 中斷連線",
 
 	KeyMenuModeText:            "<b>🔀 選擇驗證方式</b>\n同一個群組只能選其中一種方式：\n\n目前方式: <b>%s</b>\n",
+	KeyMenuModeTextChannel:     "<b>🔀 選擇頻道驗證方式</b>\n頻道僅支援審批加入申請或關閉驗證：\n\n目前方式: <b>%s</b>\n",
 	KeyMenuModeForceCaptchaLn:  "強制人機驗證: <b>%s</b>（開啟後跳過智慧審核，全部使用網頁人機驗證）\n",
 	KeyMenuModeBtnOff:          "關閉",
 	KeyMenuModeBtnJR:           "審批入群申請",
@@ -194,6 +226,10 @@ var catalogZhHant = map[Key]string{
 	KeyMenuDimAvatar: "頭像圖片檢查",
 	KeyMenuActText: "<b>⚡ 處理方式</b>\n" +
 		"• 入群後驗證未通過時: <b>%s</b>\n" +
+		"• 拿不準時: <b>%s</b>\n" +
+		"• 檢查出錯或逾時時: <b>%s</b>\n\n" +
+		"<i>%s</i>",
+	KeyMenuActTextChannel: "<b>⚡ 處理方式</b>\n" +
 		"• 拿不準時: <b>%s</b>\n" +
 		"• 檢查出錯或逾時時: <b>%s</b>\n\n" +
 		"<i>%s</i>",
@@ -230,9 +266,11 @@ var catalogZhHant = map[Key]string{
 		"也可以直接傳送指令: <code>/setlang auto|zh-hans|zh-hant|en</code>",
 	KeyMenuBLangAuto: "自動跟隨 Telegram",
 
-	KeyToastModeOff:         "已關閉驗證",
-	KeyToastModeJR:          "已改為審批入群申請",
-	KeyToastModePJ:          "已改為入群後驗證",
+	KeyToastModeOff:           "已關閉驗證",
+	KeyToastModeJR:            "已改為審批入群申請",
+	KeyToastModePJ:            "已改為入群後驗證",
+	KeyToastChannelNoPostJoin: "頻道不支援入群後驗證",
+	KeyToastDisconnected:      "已中斷連線",
 	KeyToastForceCaptchaOn:  "已開啟強制人機驗證",
 	KeyToastForceCaptchaOff: "已關閉強制人機驗證",
 	KeyToastPresetRelaxed: "已切換為寬鬆",
@@ -264,9 +302,13 @@ var catalogZhHant = map[Key]string{
 	KeyPostJoinVerifying:           "⏳ %s，歡迎入群！正在驗證你的帳號資訊，驗證期間暫時無法發言，請稍候…",
 	KeyPostJoinPendingNotice:       "⏳ %s，目前暫時無法自動完成入群驗證，請等待群組管理員處理。",
 	KeyFallbackDMJoinPrompt:        "<b>🛡 入群人機驗證</b>\n你正在申請加入群組 <b>%s</b>。\n\n為了確認你是真人用戶，請在 <b>%d 分鐘</b>內點擊下方按鈕完成驗證。逾時未驗證將自動拒絕本次申請。",
+	KeyFallbackDMJoinPromptChannel: "<b>🛡 頻道人機驗證</b>\n你正在申請加入頻道 <b>%s</b>。\n\n為了確認你是真人用戶，請在 <b>%d 分鐘</b>內點擊下方按鈕完成驗證。逾時未驗證將自動拒絕本次申請。",
 	KeyFallbackGroupPostJoinPrompt: "👋 %s，歡迎入群！\n請在 <b>%d 分鐘</b>內點擊下方按鈕完成人機驗證，通過後即可正常發言。逾時未完成將會被移出群組。",
 	KeyFallbackBtnVerify:           "🛡 完成人機驗證",
 	KeyFallbackDMApproved:          "✅ 你已通過群組 <b>%s</b> 的人機驗證，歡迎加入！",
+	KeyFallbackDMApprovedChannel:   "✅ 你已通過頻道 <b>%s</b> 的人機驗證，歡迎加入！",
 	KeyFallbackDMExpired:           "⌛ 群組 <b>%s</b> 的驗證連結已過期，請重新申請入群。",
+	KeyFallbackDMExpiredChannel:    "⌛ 頻道 <b>%s</b> 的驗證連結已過期，請重新申請加入頻道。",
 	KeyFallbackDMRejected:          "🚫 群組 <b>%s</b> 的入群申請未通過。",
+	KeyFallbackDMRejectedChannel:   "🚫 你加入頻道 <b>%s</b> 的申請未通過。",
 }

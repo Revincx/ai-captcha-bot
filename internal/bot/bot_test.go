@@ -41,6 +41,7 @@ func TestMenuCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
 		{"blang", "zh-hant"},
 		{"blang", "en"},
 		{"slang", "zh-hant"},
+		{"conn", "disc"},
 	}
 	for _, tc := range cases {
 		cb := encodeMenuCB(chatID, tc[0], tc[1])
@@ -316,9 +317,10 @@ func TestMenu_NoProviderAndBotLanguageSwitch(t *testing.T) {
 		t.Fatalf("expected 4 rows in DM home menu, got %d", len(dmKB.InlineKeyboard))
 	}
 	row4DM := dmKB.InlineKeyboard[3]
-	if len(row4DM) != 2 ||
+	if len(row4DM) != 3 ||
 		!strings.HasSuffix(row4DM[0].CallbackData, ":nav:blang") ||
-		!strings.HasSuffix(row4DM[1].CallbackData, ":close:x") {
-		t.Fatalf("expected DM row 4 to be [blang, close], got %+v", row4DM)
+		!strings.HasSuffix(row4DM[1].CallbackData, ":conn:disc") ||
+		!strings.HasSuffix(row4DM[2].CallbackData, ":close:x") {
+		t.Fatalf("expected DM row 4 to be [blang, conn:disc, close], got %+v", row4DM)
 	}
 }
