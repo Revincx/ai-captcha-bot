@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -82,6 +83,7 @@ type TurnstileConfig struct {
 type TelegramConfig struct {
 	Token           string        `yaml:"token"`
 	APIURL          string        `yaml:"api_url"`
+	LocalFileDir    string        `yaml:"local_file_dir"`
 	Mode            string        `yaml:"mode"`
 	WebhookURL      string        `yaml:"webhook_url"`
 	WebhookSecret   string        `yaml:"webhook_secret"`
@@ -189,6 +191,9 @@ func (c *Config) applyEnvOverrides() {
 	if v := strings.TrimSpace(os.Getenv("BOT_TELEGRAM_API_URL")); v != "" {
 		c.Telegram.APIURL = v
 	}
+	if v := strings.TrimSpace(os.Getenv("BOT_TELEGRAM_LOCAL_FILE_DIR")); v != "" {
+		c.Telegram.LocalFileDir = v
+	}
 	if v := strings.TrimSpace(os.Getenv("BOT_AI_DEFAULT_PROVIDER")); v != "" {
 		c.AI.DefaultProvider = v
 	}
@@ -208,6 +213,11 @@ func (c *Config) applyEnvOverrides() {
 
 func (c *Config) applyDefaults() {
 	c.Telegram.APIURL = strings.TrimRight(strings.TrimSpace(c.Telegram.APIURL), "/")
+	if v := strings.TrimSpace(c.Telegram.LocalFileDir); v != "" {
+		c.Telegram.LocalFileDir = filepath.Clean(v)
+	} else {
+		c.Telegram.LocalFileDir = ""
+	}
 	if c.Telegram.Mode == "" {
 		c.Telegram.Mode = "polling"
 	}

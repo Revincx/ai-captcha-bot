@@ -183,6 +183,7 @@ func newAvatarTestService(t *testing.T, opts avatarMockOptions) (*Service, *[]st
 		bot: tgBot,
 		cfg: &config.Config{
 			Telegram: config.TelegramConfig{
+				APIURL:          srv.URL,
 				DownloadTimeout: 2 * time.Second,
 				MaxAvatarBytes:  1024 * 1024,
 			},
@@ -440,6 +441,84 @@ func TestDownloadAvatar_SelfHostedBotAPILocalAndRemotePaths(t *testing.T) {
 		wantPath := "/file/bot" + testBotToken + "/photos/file_7.jpg"
 		if len(*fileReqPaths) != 1 || (*fileReqPaths)[0] != wantPath {
 			t.Fatalf("expected HTTP path %q, got %v", wantPath, *fileReqPaths)
+		}
+	})
+
+	t.Run("local_file_dir remaps container --local path to different mount point", func(t *testing.T) {
+		remappedImg := append(append([]byte(nil), testJPEGHeader...), []byte("REMAPPED_VOL")...)
+		mountDir := t.TempDir()
+		target := filepath.Join(mountDir, testBotToken, "photos", "file_9.jpg")
+		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := os.WriteFile(target, remappedImg, 0o640); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+
+		svc, _, fileReqPaths := newAvatarTestService(t, avatarMockOptions{
+			userChatPhoto: &telego.ChatPhoto{
+				BigFileID:       "remap_big_id",
+				BigFileUniqueID: "remap_big_uid",
+			},
+			profilePhotosCount: 0,
+			filePaths: map[string]string{
+				"remap_big_id": "/var/lib/telegram-bot-api/" + testBotToken + "/photos/file_9.jpg",
+			},
+		})
+		svc.cfg.Telegram.LocalFileDir = mountDir
+
+		profile := svc.collectUserProfile(context.Background(), -1001, telego.User{ID: 52, FirstName: "Remap"}, nil, "manual_check", true)
+		if profile.Avatar == nil || !bytes.Equal(profile.Avatar.Bytes, remappedImg) {
+			t.Fatalf("expected remapped local volume file read, got %+v", profile.Avatar)
+		}
+		if len(*fileReqPaths) != 0 {
+			t.Fatalf("expected no HTTP /file/ request when remapped local file exists, got %v", *fileReqPaths)
+		}
+	})
+
+	t.Run("local_file_dir blocks reading files outside configured directory", func(t *testing.T) {
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "secret.jpg")
+		if err := os.WriteFile(outsideFile, append(append([]byte(nil), testJPEGHeader...), []byte("OUTSIDE")...), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		allowedDir := t.TempDir()
+
+		svc, _, _ := newAvatarTestService(t, avatarMockOptions{
+			filePaths: map[string]string{
+				"escape_id": outsideFile,
+			},
+		})
+		svc.cfg.Telegram.LocalFileDir = allowedDir
+
+		_, err := svc.downloadAvatar(context.Background(), telego.PhotoSize{FileID: "escape_id", FileUniqueID: "u_escape"})
+		if err == nil {
+			t.Fatal("expected outside local file to be rejected and fail HTTP fallback")
+		}
+		if !strings.Contains(err.Error(), "not found under local_file_dir=") {
+			t.Fatalf("expected local_file_dir hint in error, got: %v", err)
+		}
+	})
+
+	t.Run("official api without api_url or local_file_dir does not read local disk", func(t *testing.T) {
+		tmpFile := filepath.Join(t.TempDir(), "should_not_read.jpg")
+		if err := os.WriteFile(tmpFile, append(append([]byte(nil), testJPEGHeader...), []byte("LOCAL")...), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		svc, _, fileReqPaths := newAvatarTestService(t, avatarMockOptions{
+			filePaths: map[string]string{
+				"abs_id": tmpFile,
+			},
+		})
+		svc.cfg.Telegram.APIURL = ""
+		svc.cfg.Telegram.LocalFileDir = ""
+
+		_, err := svc.downloadAvatar(context.Background(), telego.PhotoSize{FileID: "abs_id", FileUniqueID: "u_abs"})
+		if err == nil {
+			t.Fatal("expected HTTP 404 instead of reading local disk when api_url and local_file_dir are empty")
+		}
+		if len(*fileReqPaths) != 1 {
+			t.Fatalf("expected HTTP download attempt when local mode disabled, got %v", *fileReqPaths)
 		}
 	})
 

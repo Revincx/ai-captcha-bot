@@ -432,6 +432,62 @@ func readLocalAvatarFile(path string, maxBytes int64) ([]byte, bool, error) {
 	return data, true, nil
 }
 
+func isPathWithinDir(baseDir, target string) bool {
+	base := filepath.Clean(baseDir)
+	cleanTarget := filepath.Clean(target)
+	rel, err := filepath.Rel(base, cleanTarget)
+	if err != nil {
+		return false
+	}
+	return rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+// localAvatarCandidates resolves local filesystem candidates for a getFile file_path returned
+// by a same-host self-hosted telegram-bot-api (--local) server. When localFileDir is configured,
+// all returned paths are strictly confined inside localFileDir and support remapping container
+// paths (e.g. /var/lib/telegram-bot-api/<token>/photos/file_0.jpg) to another mount point.
+func localAvatarCandidates(filePath, token, localFileDir string) []string {
+	p := strings.TrimSpace(filePath)
+	if p == "" {
+		return nil
+	}
+	dir := strings.TrimSpace(localFileDir)
+	if dir == "" {
+		if filepath.IsAbs(p) {
+			return []string{filepath.Clean(p)}
+		}
+		return nil
+	}
+
+	dir = filepath.Clean(dir)
+	seen := make(map[string]struct{}, 4)
+	out := make([]string, 0, 4)
+	add := func(cand string) {
+		cand = filepath.Clean(cand)
+		if !isPathWithinDir(dir, cand) {
+			return
+		}
+		if _, exists := seen[cand]; exists {
+			return
+		}
+		seen[cand] = struct{}{}
+		out = append(out, cand)
+	}
+
+	if filepath.IsAbs(p) {
+		add(p)
+	}
+	if rel := normalizeFileDownloadPath(p, token); rel != "" {
+		relNative := filepath.FromSlash(rel)
+		if token != "" {
+			add(filepath.Join(dir, token, relNative))
+			add(filepath.Join(dir, "bot"+token, relNative))
+		}
+		add(filepath.Join(dir, relNative))
+	}
+	return out
+}
+
 func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*domain.AvatarImage, error) {
 	start := time.Now()
 	token := s.bot.Token()
@@ -444,22 +500,38 @@ func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*d
 		return nil, fmt.Errorf("empty file path returned by telegram getFile")
 	}
 
-	var maxBytes int64
+	var (
+		maxBytes     int64
+		apiURL       string
+		localFileDir string
+	)
 	if s.cfg != nil {
 		maxBytes = s.cfg.Telegram.MaxAvatarBytes
+		apiURL = strings.TrimSpace(s.cfg.Telegram.APIURL)
+		localFileDir = strings.TrimSpace(s.cfg.Telegram.LocalFileDir)
 	}
 	if maxBytes <= 0 {
 		maxBytes = 2 * 1024 * 1024
 	}
 
-	var data []byte
-	if filepath.IsAbs(file.FilePath) {
-		localData, found, localErr := readLocalAvatarFile(file.FilePath, maxBytes)
-		if localErr != nil {
-			return nil, fmt.Errorf("read local avatar (%s): %s", redactBotToken(file.FilePath, token), redactBotToken(localErr.Error(), token))
-		}
-		if found {
-			data = localData
+	var (
+		data       []byte
+		avatarFrom string
+	)
+	if apiURL != "" || localFileDir != "" {
+		for _, cand := range localAvatarCandidates(file.FilePath, token, localFileDir) {
+			localData, found, localErr := readLocalAvatarFile(cand, maxBytes)
+			if localErr != nil {
+				if os.IsPermission(localErr) {
+					return nil, fmt.Errorf("read local avatar (%s): %s (check shared volume mount and group_add/permissions)", redactBotToken(cand, token), redactBotToken(localErr.Error(), token))
+				}
+				return nil, fmt.Errorf("read local avatar (%s): %s", redactBotToken(cand, token), redactBotToken(localErr.Error(), token))
+			}
+			if found {
+				data = localData
+				avatarFrom = "local_file"
+				break
+			}
 		}
 	}
 
@@ -487,6 +559,9 @@ func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*d
 		defer resp.Body.Close()
 
 		if resp.StatusCode != http.StatusOK {
+			if localFileDir != "" {
+				return nil, fmt.Errorf("download avatar HTTP %d (file_path=%s; not found under local_file_dir=%s)", resp.StatusCode, redactBotToken(file.FilePath, token), localFileDir)
+			}
 			return nil, fmt.Errorf("download avatar HTTP %d (file_path=%s)", resp.StatusCode, redactBotToken(file.FilePath, token))
 		}
 		data, err = io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
@@ -499,6 +574,7 @@ func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*d
 		if len(data) == 0 {
 			return nil, fmt.Errorf("downloaded avatar is empty")
 		}
+		avatarFrom = "http"
 	}
 
 	mimeType := http.DetectContentType(data)
@@ -523,6 +599,7 @@ func (s *Service) downloadAvatar(ctx context.Context, size telego.PhotoSize) (*d
 	}
 	s.logger.DebugContext(ctx, "avatar downloaded",
 		"file_unique_id", size.FileUniqueID,
+		"source", avatarFrom,
 		"width", width,
 		"height", height,
 		"mime_type", mimeType,

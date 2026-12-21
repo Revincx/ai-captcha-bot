@@ -480,4 +480,24 @@ ai:
 			}
 		})
 	}
+
+	// 5. Optional telegram.local_file_dir cleans path and supports BOT_TELEGRAM_LOCAL_FILE_DIR override.
+	t.Run("local_file_dir_and_env_override", func(t *testing.T) {
+		cfg, err := Parse([]byte(`telegram: { token: "t", api_url: "http://telegram-bot-api:8081", local_file_dir: "/var/lib/telegram-bot-api/" }` + baseAI))
+		if err != nil {
+			t.Fatalf("Parse local_file_dir: %v", err)
+		}
+		if cfg.Telegram.LocalFileDir != "/var/lib/telegram-bot-api" {
+			t.Fatalf("expected cleaned local_file_dir, got %q", cfg.Telegram.LocalFileDir)
+		}
+
+		t.Setenv("BOT_TELEGRAM_LOCAL_FILE_DIR", "/mnt/tg-api-data/")
+		cfgEnv, err := Parse([]byte(`telegram: { token: "t", local_file_dir: "/ignored" }` + baseAI))
+		if err != nil {
+			t.Fatalf("Parse local_file_dir env override: %v", err)
+		}
+		if cfgEnv.Telegram.LocalFileDir != "/mnt/tg-api-data" {
+			t.Fatalf("expected env override local_file_dir, got %q", cfgEnv.Telegram.LocalFileDir)
+		}
+	})
 }

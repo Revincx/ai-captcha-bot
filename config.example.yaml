@@ -3,6 +3,11 @@ telegram:
   # Optional self-hosted Telegram Bot API server base URL (e.g. "http://127.0.0.1:8081" or "https://bot-api.example.com")
   # Leave empty to use the official https://api.telegram.org endpoint.
   api_url: ""
+  # Optional shared local data directory of a same-host telegram-bot-api (--local) server
+  # (e.g. "/var/lib/telegram-bot-api"). When set, getFile paths are read directly from this
+  # directory (strictly confined inside it) instead of downloading over HTTP.
+  # Leave empty to auto-read matching absolute paths when api_url is configured.
+  local_file_dir: ""
   # polling | webhook
   mode: polling
   # Required only when mode is webhook

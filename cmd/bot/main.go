@@ -41,6 +41,7 @@ func main() {
 		"log_format", cfg.Log.Format,
 		"telegram_mode", cfg.Telegram.Mode,
 		"telegram_api_url", redactURL(cfg.Telegram.APIURL),
+		"telegram_local_file_dir", cfg.Telegram.LocalFileDir,
 		"sqlite_path", cfg.Storage.SQLitePath,
 		"ai_enabled", cfg.AI.IsEnabled(),
 		"web_captcha_enabled", cfg.WebCaptcha.Enabled,

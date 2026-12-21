@@ -44,6 +44,30 @@ make build
 
 > 也可以直接运行 `go test -v -race ./...` 和 `go vet ./...` 验证。
 
+### 3. Docker Compose 与同机本地 Bot API 部署
+
+仓库提供 [docker-compose.example.yaml](docker-compose.example.yaml)，支持直接启动 Bot，或通过 `--profile local-api` 一并拉起同机 `aiogram/telegram-bot-api`（`--local` 模式）并共享数据卷直接读取本地头像文件（免 HTTP 下载）：
+
+```bash
+cp config.example.yaml config.yaml
+cp .env.example .env
+# 在 .env 中填写 TELEGRAM_BOT_TOKEN 与模型 API Key
+
+# 1）使用官方 Telegram Bot API 启动：
+docker compose -f docker-compose.example.yaml up -d --build
+
+# 2）使用同机本地 Bot API（共享 telegram-bot-api-data 数据卷）：
+#    在 .env 中取消注释并填写：
+#      BOT_TELEGRAM_API_URL=http://telegram-bot-api:8081
+#      BOT_TELEGRAM_LOCAL_FILE_DIR=/var/lib/telegram-bot-api
+#      TELEGRAM_API_ID=<从 https://my.telegram.org 获取>
+#      TELEGRAM_API_HASH=<从 https://my.telegram.org 获取>
+#    若该 Bot 之前已在官方 API 运行过，切换前需先调用一次官方 logOut 接口。
+docker compose -f docker-compose.example.yaml --profile local-api up -d --build
+```
+
+> **共享数据卷工作原理**：`telegram-bot-api` 开启 `TELEGRAM_LOCAL=1`（即 `--local`），调用 `getFile` 会返回 `/var/lib/telegram-bot-api/<token>/photos/...` 本地路径；`bot` 容器以只读方式挂载同一命名卷 `telegram-bot-api-data:/var/lib/telegram-bot-api:ro` 并加入 `group_add: ["101"]`（匹配 `aiogram/telegram-bot-api` 的 GID `101`，可读其生成的 `0750`/`0640` 媒体文件），直接从共享卷读取头像，无需走 HTTP 下载。若非 Docker 部署或宿主机挂载到其他目录，可通过 `telegram.local_file_dir`（或环境变量 `BOT_TELEGRAM_LOCAL_FILE_DIR`）指定宿主机目录，程序会自动将容器路径重映射到该目录下并限制路径逃逸。
+
 ## 三大协议 Provider 配置说明
 
 在 `config.yaml` 的 `ai.providers` 下可以同时配置多个命名实例，通过 `ai.default_provider` 指定默认实例。架构与具体平台解耦，**每项必填字段均为 `type`、`model`（无内置默认模型）、`api_key`**；`base_url` 可选（留空使用内置默认地址，填写时覆盖为目标 POST 端点）：
