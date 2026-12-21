@@ -931,3 +931,103 @@ func TestEvaluator_OpenAIAndJevEndToEnd(t *testing.T) {
 		t.Fatalf("unexpected jev result: %+v", jevRes)
 	}
 }
+
+func TestEvaluator_ContentBlockedProducesRejectAndSanitizesReasons(t *testing.T) {
+	calls := 0
+	blockedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":400,"message":"Input blocked: PROHIBITED_CONTENT","status":"INVALID_ARGUMENT"}}`))
+	}))
+	defer blockedSrv.Close()
+
+	reg, err := provider.NewRegistry(context.Background(), config.AIConfig{
+		DefaultProvider: "secret-provider-alias",
+		Timeout:         5 * time.Second,
+		Providers: map[string]config.ProviderConfig{
+			"secret-provider-alias": {
+				Type:    config.ProviderGemini,
+				Model:   "secret-gemini-model-v9",
+				APIKey:  "k",
+				BaseURL: blockedSrv.URL,
+			},
+		},
+	}, blockedSrv.Client(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	gCfg := domain.DefaultGroupConfig(-100777, domain.GroupDefaults{
+		Mode:                     domain.ModeJoinRequest,
+		ErrorPolicy:              domain.ErrorPolicyFailOpen,
+		CompositeRejectThreshold: 0.99,
+		BorderlineThreshold:      0.95,
+		CacheEnabled:             true,
+		CacheTTLSec:              3600,
+	})
+	dc := cache.NewDecisionCache(nil, config.CacheKeyUserGroup, 64, slog.Default())
+	ev := New(reg, dc, false, 5*time.Second, slog.Default())
+	profile := domain.UserProfile{UserID: 777, FirstName: "BadActor"}
+
+	res, err := ev.Evaluate(context.Background(), gCfg, profile, false)
+	if err != nil {
+		t.Fatalf("expected nil error for content-blocked input, got %v", err)
+	}
+	if !res.ContentBlocked {
+		t.Fatalf("expected ContentBlocked=true, got %+v", res)
+	}
+	if res.ContentBlockedReason != provider.ContentBlockCategoryProhibitedContent {
+		t.Fatalf("expected content_blocked_reason=%q, got %q", provider.ContentBlockCategoryProhibitedContent, res.ContentBlockedReason)
+	}
+	if res.Verdict != domain.VerdictReject || res.CompositeRisk != 1.0 {
+		t.Fatalf("expected VerdictReject with CompositeRisk=1.0, got verdict=%s risk=%v", res.Verdict, res.CompositeRisk)
+	}
+	if len(res.Reasons) != 1 || res.Reasons[0] != "input_blocked_by_safety_filter=prohibited_content" {
+		t.Fatalf("unexpected reasons: %v", res.Reasons)
+	}
+	joined := strings.Join(res.Reasons, " ")
+	if strings.Contains(joined, "secret-provider-alias") || strings.Contains(joined, "secret-gemini-model-v9") {
+		t.Fatalf("provider or model leaked into reasons: %s", joined)
+	}
+
+	// Second call hits cache and ApplyPolicy must still force VerdictReject with sanitized reasons.
+	cached, err := ev.Evaluate(context.Background(), gCfg, profile, false)
+	if err != nil {
+		t.Fatalf("cached Evaluate failed: %v", err)
+	}
+	if !cached.FromCache || calls != 1 {
+		t.Fatalf("expected cache hit (calls=1), got from_cache=%v calls=%d", cached.FromCache, calls)
+	}
+	if !cached.ContentBlocked || cached.Verdict != domain.VerdictReject || cached.CompositeRisk != 1.0 {
+		t.Fatalf("expected cached content-blocked reject, got %+v", cached)
+	}
+
+	// ApplyPolicy must sanitize unknown/unsafe categories.
+	tampered := &domain.EvaluationResult{
+		ContentBlocked:       true,
+		ContentBlockedReason: "secret-provider-alias leaked",
+		Verdict:              domain.VerdictApprove,
+		CompositeRisk:        0.01,
+	}
+	ApplyPolicy(gCfg, tampered)
+	if tampered.Verdict != domain.VerdictReject || tampered.CompositeRisk != 1.0 || tampered.ContentBlockedReason != provider.ContentBlockCategorySafetyFilter {
+		t.Fatalf("expected ApplyPolicy to sanitize & reject, got %+v", tampered)
+	}
+
+	// Regular API error (e.g. OpenRouter 502 Zod usage error) must still return an error.
+	errSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`[{"expected":"object","code":"invalid_type","path":["usage"],"message":"Invalid input: expected object, received undefined"}]`))
+	}))
+	defer errSrv.Close()
+	errReg, _ := provider.NewRegistry(context.Background(), config.AIConfig{
+		DefaultProvider: "p",
+		Timeout:         5 * time.Second,
+		Providers: map[string]config.ProviderConfig{
+			"p": {Type: config.ProviderJev, Model: "google/gemini-decision-2", APIKey: "k", BaseURL: errSrv.URL},
+		},
+	}, errSrv.Client(), slog.Default())
+	if _, err := New(errReg, nil, false, 5*time.Second, slog.Default()).Evaluate(context.Background(), gCfg, profile, true); err == nil {
+		t.Fatalf("expected regular 502 error to propagate from Evaluate")
+	}
+}

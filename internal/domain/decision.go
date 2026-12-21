@@ -35,9 +35,11 @@ type EvaluationResult struct {
 	OverallRiskChoice     string  `json:"overall_risk_choice,omitempty"`
 	OverallRiskConfidence float64 `json:"overall_risk_confidence,omitempty"`
 
-	CompositeRisk float64  `json:"composite_risk"`
-	Verdict       Verdict  `json:"verdict"`
-	Reasons       []string `json:"reasons,omitempty"`
+	CompositeRisk        float64  `json:"composite_risk"`
+	Verdict              Verdict  `json:"verdict"`
+	Reasons              []string `json:"reasons,omitempty"`
+	ContentBlocked       bool     `json:"content_blocked,omitempty"`
+	ContentBlockedReason string   `json:"content_blocked_reason,omitempty"`
 
 	ProviderName string    `json:"provider_name"`
 	ProviderType string    `json:"provider_type"`

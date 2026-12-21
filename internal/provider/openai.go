@@ -152,6 +152,22 @@ func (p *OpenAIProvider) Decide(ctx context.Context, req *DecisionRequest) (*Dec
 	}
 	resp, err := decodeOpenAIResponse(p.name, body, model, orderedKeys, latencyMs)
 	if err != nil {
+		if blocked, ok := AsContentBlocked(err); ok {
+			p.logger.WarnContext(ctx, "ai decisions input blocked by safety filter",
+				"endpoint", p.endpoint,
+				"status_code", blocked.StatusCode,
+				"latency_ms", latencyMs,
+				"category", blocked.Category,
+				"detail", blocked.Detail,
+			)
+			if p.logger.Enabled(ctx, slog.LevelDebug) {
+				p.logger.DebugContext(ctx, "ai decisions content blocked response",
+					"endpoint", p.endpoint,
+					"status_code", blocked.StatusCode,
+					"response_body", truncateString(string(body), 4096),
+				)
+			}
+		}
 		return nil, err
 	}
 	logResponse(ctx, p.logger, p.endpoint, resp, body, qCount, hasImg)
@@ -288,6 +304,9 @@ func scoreCriterionToOpenAILevel(idx int, text string) openAIScoreLevel {
 }
 
 func decodeOpenAIResponse(providerName string, body []byte, fallbackModel string, orderedKeys []string, latencyMs int64) (*DecisionResponse, error) {
+	if blocked := classifyContentBlockedBody(providerName, http.StatusOK, body, latencyMs); blocked != nil {
+		return nil, blocked
+	}
 	var raw openAIDecisionResponse
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode openai decisions response: %w", err)
@@ -309,7 +328,13 @@ func decodeOpenAIResponse(providerName string, body []byte, fallbackModel string
 		aType := strings.ToLower(strings.TrimSpace(a.Type))
 		switch aType {
 		case "refusal":
-			return nil, fmt.Errorf("openai provider %q refused question %q", providerName, key)
+			return nil, &ContentBlockedError{
+				Provider:   providerName,
+				StatusCode: http.StatusOK,
+				Category:   ContentBlockCategoryRefusal,
+				Detail:     fmt.Sprintf("refused question %q", key),
+				LatencyMs:  latencyMs,
+			}
 		case "predicate":
 			if a.Probability == nil {
 				return nil, fmt.Errorf("openai decisions response predicate answer %q missing probability", key)

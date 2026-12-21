@@ -140,6 +140,22 @@ func (p *JevProvider) Decide(ctx context.Context, req *DecisionRequest) (*Decisi
 	}
 	resp, err := decodeJevResponse(p.name, body, model, latencyMs)
 	if err != nil {
+		if blocked, ok := AsContentBlocked(err); ok {
+			p.logger.WarnContext(ctx, "ai decisions input blocked by safety filter",
+				"endpoint", p.endpoint,
+				"status_code", blocked.StatusCode,
+				"latency_ms", latencyMs,
+				"category", blocked.Category,
+				"detail", blocked.Detail,
+			)
+			if p.logger.Enabled(ctx, slog.LevelDebug) {
+				p.logger.DebugContext(ctx, "ai decisions content blocked response",
+					"endpoint", p.endpoint,
+					"status_code", blocked.StatusCode,
+					"response_body", truncateString(string(body), 4096),
+				)
+			}
+		}
 		return nil, err
 	}
 	logResponse(ctx, p.logger, p.endpoint, resp, body, qCount, hasImg)
@@ -238,6 +254,9 @@ func encodeJevRequestWithOptions(model string, req *DecisionRequest, redactImage
 }
 
 func decodeJevResponse(providerName string, body []byte, fallbackModel string, latencyMs int64) (*DecisionResponse, error) {
+	if blocked := classifyContentBlockedBody(providerName, http.StatusOK, body, latencyMs); blocked != nil {
+		return nil, blocked
+	}
 	var raw jevDecisionResponse
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode jev decisions response: %w", err)
@@ -250,7 +269,13 @@ func decodeJevResponse(providerName string, body []byte, fallbackModel string, l
 	for k, a := range raw.Answers {
 		aType := strings.ToLower(strings.TrimSpace(a.Type))
 		if aType == "refusal" {
-			return nil, fmt.Errorf("jev provider %q refused question %q", providerName, k)
+			return nil, &ContentBlockedError{
+				Provider:   providerName,
+				StatusCode: http.StatusOK,
+				Category:   ContentBlockCategoryRefusal,
+				Detail:     fmt.Sprintf("refused question %q", k),
+				LatencyMs:  latencyMs,
+			}
 		}
 		answers[k] = Answer{
 			Type:          QuestionType(aType),

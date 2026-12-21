@@ -304,6 +304,17 @@ func doJSONPostWithRetry(
 			)
 		}
 
+		if blocked := classifyContentBlockedHTTPError(providerName, resp.StatusCode, body, latencyMs); blocked != nil {
+			logger.WarnContext(ctx, "ai decisions input blocked by safety filter",
+				"endpoint", url,
+				"status_code", resp.StatusCode,
+				"latency_ms", latencyMs,
+				"category", blocked.Category,
+				"detail", blocked.Detail,
+			)
+			return nil, latencyMs, blocked
+		}
+
 		apiErr := &APIError{
 			Provider:   providerName,
 			StatusCode: resp.StatusCode,

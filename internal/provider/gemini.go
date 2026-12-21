@@ -134,6 +134,22 @@ func (p *GeminiProvider) Decide(ctx context.Context, req *DecisionRequest) (*Dec
 	}
 	resp, err := decodeGeminiResponse(p.name, body, model, latencyMs)
 	if err != nil {
+		if blocked, ok := AsContentBlocked(err); ok {
+			p.logger.WarnContext(ctx, "ai decisions input blocked by safety filter",
+				"endpoint", p.endpoint,
+				"status_code", blocked.StatusCode,
+				"latency_ms", latencyMs,
+				"category", blocked.Category,
+				"detail", blocked.Detail,
+			)
+			if p.logger.Enabled(ctx, slog.LevelDebug) {
+				p.logger.DebugContext(ctx, "ai decisions content blocked response",
+					"endpoint", p.endpoint,
+					"status_code", blocked.StatusCode,
+					"response_body", truncateString(string(body), 4096),
+				)
+			}
+		}
 		return nil, err
 	}
 	logResponse(ctx, p.logger, p.endpoint, resp, body, qCount, hasImg)
@@ -213,6 +229,9 @@ func encodeGeminiRequestWithOptions(model string, req *DecisionRequest, redactIm
 }
 
 func decodeGeminiResponse(providerName string, body []byte, fallbackModel string, latencyMs int64) (*DecisionResponse, error) {
+	if blocked := classifyContentBlockedBody(providerName, http.StatusOK, body, latencyMs); blocked != nil {
+		return nil, blocked
+	}
 	var raw geminiDecisionResponse
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("decode gemini decisions response: %w", err)
@@ -225,7 +244,13 @@ func decodeGeminiResponse(providerName string, body []byte, fallbackModel string
 	for k, a := range raw.Answers {
 		aType := strings.ToLower(strings.TrimSpace(a.Type))
 		if aType == "refusal" {
-			return nil, fmt.Errorf("gemini provider %q refused question %q", providerName, k)
+			return nil, &ContentBlockedError{
+				Provider:   providerName,
+				StatusCode: http.StatusOK,
+				Category:   ContentBlockCategoryRefusal,
+				Detail:     fmt.Sprintf("refused question %q", k),
+				LatencyMs:  latencyMs,
+			}
 		}
 		answers[k] = Answer{
 			Type:          QuestionType(aType),

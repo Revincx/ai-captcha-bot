@@ -660,3 +660,311 @@ func TestProvider_DebugAndInfoLoggingRedactsSecretsAndImages(t *testing.T) {
 		})
 	}
 }
+
+func TestContentBlockedClassification(t *testing.T) {
+	t.Run("positive_http_errors", func(t *testing.T) {
+		cases := []struct {
+			name         string
+			status       int
+			body         string
+			wantCategory string
+			notContains  string
+		}{
+			{
+				name:         "gemini_400_prohibited_content",
+				status:       http.StatusBadRequest,
+				body:         `{"error":{"code":400,"message":"Input blocked: PROHIBITED_CONTENT","status":"INVALID_ARGUMENT"}}`,
+				wantCategory: ContentBlockCategoryProhibitedContent,
+			},
+			{
+				name:         "gemini_400_error_details_harm_category",
+				status:       http.StatusBadRequest,
+				body:         `{"error":{"code":400,"message":"Request rejected","details":[{"reason":"HARM_CATEGORY_SEXUALLY_EXPLICIT"}]}}`,
+				wantCategory: ContentBlockCategorySafetyFilter,
+			},
+			{
+				name:         "gemini_400_error_details_prohibited",
+				status:       http.StatusBadRequest,
+				body:         `{"error":{"code":400,"message":"Request rejected","details":[{"reason":"BLOCKED_REASON_PROHIBITED_CONTENT"}]}}`,
+				wantCategory: ContentBlockCategoryProhibitedContent,
+			},
+			{
+				name:         "openai_400_content_policy_violation",
+				status:       http.StatusBadRequest,
+				body:         `{"error":{"message":"Your request was rejected as a result of our safety system.","type":"invalid_request_error","code":"content_policy_violation"}}`,
+				wantCategory: ContentBlockCategoryContentPolicy,
+			},
+			{
+				name:         "openai_400_invalid_prompt_usage_policy",
+				status:       http.StatusBadRequest,
+				body:         `{"error":{"message":"Invalid prompt: your prompt was flagged as potentially violating our usage policy.","type":"invalid_request_error","code":"invalid_prompt"}}`,
+				wantCategory: ContentBlockCategoryContentPolicy,
+			},
+			{
+				name:         "azure_400_responsible_ai_policy_violation",
+				status:       http.StatusBadRequest,
+				body:         `{"error":{"message":"The response was filtered due to the prompt triggering Azure OpenAI's content management policy.","code":"content_filter","innererror":{"code":"ResponsibleAIPolicyViolation","content_filter_result":{"sexual":{"filtered":true}}}}}`,
+				wantCategory: ContentBlockCategoryContentPolicy,
+			},
+			{
+				name:         "azure_400_innererror_content_filter_result_only",
+				status:       http.StatusBadRequest,
+				body:         `{"error":{"message":"Filtered","innererror":{"content_filter_result":{"hate":{"filtered":true}}}}}`,
+				wantCategory: ContentBlockCategoryContentPolicy,
+			},
+			{
+				name:         "openrouter_403_metadata_reasons_sanitizes_flagged_input",
+				status:       http.StatusForbidden,
+				body:         `{"error":{"code":403,"message":"Moderation error","metadata":{"reasons":["sexual/minors","csam"],"flagged_input":"secret bad spam profile text"}}}`,
+				wantCategory: ContentBlockCategoryProhibitedContent,
+				notContains:  "secret bad spam profile text",
+			},
+			{
+				name:         "openrouter_403_metadata_flagged_input_only",
+				status:       http.StatusForbidden,
+				body:         `{"error":{"code":403,"message":"Moderation error","metadata":{"flagged_input":"bad profile text"}}}`,
+				wantCategory: ContentBlockCategoryModeration,
+				notContains:  "bad profile text",
+			},
+			{
+				name:         "openrouter_403_metadata_raw_double_encoded_gemini",
+				status:       http.StatusForbidden,
+				body:         `{"error":{"code":403,"message":"Provider returned error","metadata":{"provider_name":"Google","raw":"{\"error\":{\"code\":400,\"message\":\"Request blocked due to PROHIBITED_CONTENT\",\"status\":\"INVALID_ARGUMENT\"}}"}}}`,
+				wantCategory: ContentBlockCategoryProhibitedContent,
+			},
+			{
+				name:         "openrouter_502_metadata_raw_wrapped_gemini",
+				status:       http.StatusBadGateway,
+				body:         `{"error":{"code":502,"message":"Provider returned error","metadata":{"provider_name":"Google","raw":{"error":{"code":400,"message":"Input blocked: IMAGE_SAFETY"}}}}}`,
+				wantCategory: ContentBlockCategorySafetyFilter,
+			},
+			{
+				name:         "openrouter_502_metadata_reasons",
+				status:       http.StatusBadGateway,
+				body:         `{"error":{"code":502,"message":"Provider returned error","metadata":{"reasons":["harassment"]}}}`,
+				wantCategory: ContentBlockCategoryModeration,
+			},
+			{
+				name:         "http_451_safety_phrase",
+				status:       http.StatusUnavailableForLegalReasons,
+				body:         `{"error":{"message":"Blocked by safety filter"}}`,
+				wantCategory: ContentBlockCategorySafetyFilter,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				cb := classifyContentBlockedHTTPError("test-prov", tc.status, []byte(tc.body), 42)
+				if cb == nil {
+					t.Fatalf("expected ContentBlockedError for %s, got nil", tc.name)
+				}
+				if !IsContentBlocked(cb) {
+					t.Fatalf("expected IsContentBlocked=true")
+				}
+				if cb.Category != tc.wantCategory {
+					t.Fatalf("expected category %q, got %q (detail=%q)", tc.wantCategory, cb.Category, cb.Detail)
+				}
+				if tc.notContains != "" && strings.Contains(cb.Error(), tc.notContains) {
+					t.Fatalf("expected error not to contain %q, got %q", tc.notContains, cb.Error())
+				}
+			})
+		}
+	})
+
+	t.Run("negative_non_safety_errors", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			status int
+			body   string
+		}{
+			{
+				name:   "openrouter_502_zod_usage_undefined",
+				status: http.StatusBadGateway,
+				body:   `[{"expected":"object","code":"invalid_type","path":["usage"],"message":"Invalid input: expected object, received undefined"}]`,
+			},
+			{
+				name:   "bare_502_safety_message_without_metadata_raw",
+				status: http.StatusBadGateway,
+				body:   `{"error":{"message":"PROHIBITED_CONTENT gateway glitch"}}`,
+			},
+			{
+				name:   "bare_503_safety_message_without_metadata_raw",
+				status: http.StatusServiceUnavailable,
+				body:   `{"error":{"message":"safety filter service unavailable"}}`,
+			},
+			{
+				name:   "403_region_restricted",
+				status: http.StatusForbidden,
+				body:   `{"error":{"code":403,"message":"Region not supported for this model"}}`,
+			},
+			{
+				name:   "403_data_policy",
+				status: http.StatusForbidden,
+				body:   `{"error":{"code":403,"message":"No endpoints found matching your data policy"}}`,
+			},
+			{
+				name:   "403_terms_of_service_generic",
+				status: http.StatusForbidden,
+				body:   `{"error":{"code":403,"message":"The request is prohibited due to a violation of provider Terms Of Service"}}`,
+			},
+			{
+				name:   "403_cloudflare_waf",
+				status: http.StatusForbidden,
+				body:   `<html><title>Access denied</title><body>Error 1020 Cloudflare</body></html>`,
+			},
+			{
+				name:   "400_generic_invalid_question",
+				status: http.StatusBadRequest,
+				body:   `{"error":{"code":"invalid_prompt","message":"missing required field instructions"}}`,
+			},
+			{
+				name:   "401_unauthorized_even_with_safety_word",
+				status: http.StatusUnauthorized,
+				body:   `{"error":{"message":"PROHIBITED_CONTENT invalid api key"}}`,
+			},
+			{
+				name:   "402_payment_required",
+				status: http.StatusPaymentRequired,
+				body:   `{"error":{"message":"insufficient credits"}}`,
+			},
+			{
+				name:   "429_rate_limit",
+				status: http.StatusTooManyRequests,
+				body:   `{"error":{"message":"rate limit exceeded","code":"content_policy_violation"}}`,
+			},
+			{
+				name:   "504_timeout",
+				status: http.StatusGatewayTimeout,
+				body:   `{"error":{"message":"gateway timeout"}}`,
+			},
+			{
+				name:   "529_overloaded",
+				status: 529,
+				body:   `{"error":{"message":"overloaded"}}`,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if cb := classifyContentBlockedHTTPError("test-prov", tc.status, []byte(tc.body), 42); cb != nil {
+					t.Fatalf("expected nil ContentBlockedError for %s, got %+v", tc.name, cb)
+				}
+			})
+		}
+	})
+}
+
+func TestProvider_ContentBlockedSkipsRetry(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":{"code":502,"message":"Provider returned error","metadata":{"raw":"{\"error\":{\"code\":400,\"message\":\"Input blocked: PROHIBITED_CONTENT\"}}"}}}`))
+	}))
+	defer srv.Close()
+
+	p, err := NewJevProvider("openrouter", config.ProviderConfig{
+		Type:    config.ProviderJev,
+		Model:   "google/gemini-decision-2",
+		APIKey:  "k",
+		BaseURL: srv.URL,
+	}, srv.Client(), 3)
+	if err != nil {
+		t.Fatalf("NewJevProvider: %v", err)
+	}
+
+	_, err = p.Decide(context.Background(), &DecisionRequest{
+		Input:     []InputPart{{Kind: KindText, Text: "x"}},
+		Questions: map[string]QuestionSpec{"q": {Type: QuestionNoul, Instructions: "ok?"}},
+	})
+	cb, ok := AsContentBlocked(err)
+	if !ok {
+		t.Fatalf("expected ContentBlockedError, got %v", err)
+	}
+	if cb.Category != ContentBlockCategoryProhibitedContent {
+		t.Fatalf("unexpected category: %q", cb.Category)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected content block to skip retries (1 call), got %d", calls.Load())
+	}
+}
+
+func TestGeminiProvider_PromptFeedbackAndRefusalAreContentBlocked(t *testing.T) {
+	t.Run("http_200_prompt_feedback", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}`))
+		}))
+		defer srv.Close()
+
+		p, _ := NewGeminiProvider("g", config.ProviderConfig{
+			Type:    config.ProviderGemini,
+			Model:   "gemini-decision-2",
+			APIKey:  "k",
+			BaseURL: srv.URL,
+		}, srv.Client(), 2)
+		_, err := p.Decide(context.Background(), &DecisionRequest{
+			Input:     []InputPart{{Kind: KindText, Text: "x"}},
+			Questions: map[string]QuestionSpec{"q": {Type: QuestionNoul, Instructions: "ok?"}},
+		})
+		cb, ok := AsContentBlocked(err)
+		if !ok || cb.Category != ContentBlockCategoryProhibitedContent {
+			t.Fatalf("expected prohibited_content ContentBlockedError, got %v", err)
+		}
+	})
+
+	t.Run("http_200_refusal", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"model":"gemini-decision-2","answers":{"avatar_risk":{"type":"refusal"}}}`))
+		}))
+		defer srv.Close()
+
+		p, _ := NewGeminiProvider("g", config.ProviderConfig{
+			Type:    config.ProviderGemini,
+			Model:   "gemini-decision-2",
+			APIKey:  "k",
+			BaseURL: srv.URL,
+		}, srv.Client(), 0)
+		_, err := p.Decide(context.Background(), &DecisionRequest{
+			Input:     []InputPart{{Kind: KindText, Text: "x"}},
+			Questions: map[string]QuestionSpec{"avatar_risk": testQuestions()["avatar_risk"]},
+		})
+		cb, ok := AsContentBlocked(err)
+		if !ok || cb.Category != ContentBlockCategoryRefusal || !strings.Contains(err.Error(), "refused") {
+			t.Fatalf("expected refusal ContentBlockedError containing 'refused', got %v", err)
+		}
+	})
+}
+
+func TestOpenAIAndJevRefusal_AreContentBlocked(t *testing.T) {
+	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"gpt-6-luna","answers":[{"type":"refusal","name":"avatar_risk"}]}`))
+	}))
+	defer oaSrv.Close()
+
+	oaP, _ := NewOpenAIProvider("oa", config.ProviderConfig{
+		Type: config.ProviderOpenAI, Model: "gpt-6-luna", APIKey: "k", BaseURL: oaSrv.URL,
+	}, oaSrv.Client(), 0)
+	_, err := oaP.Decide(context.Background(), &DecisionRequest{
+		Input:     []InputPart{{Kind: KindText, Text: "x"}},
+		Questions: map[string]QuestionSpec{"avatar_risk": testQuestions()["avatar_risk"]},
+	})
+	if cb, ok := AsContentBlocked(err); !ok || cb.Category != ContentBlockCategoryRefusal || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("openai: expected refusal ContentBlockedError, got %v", err)
+	}
+
+	jevSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"jev-1.16.0","answers":{"avatar_risk":{"type":"refusal"}}}`))
+	}))
+	defer jevSrv.Close()
+
+	jevP, _ := NewJevProvider("jev", config.ProviderConfig{
+		Type: config.ProviderJev, Model: "jev-1.16.0", APIKey: "k", BaseURL: jevSrv.URL,
+	}, jevSrv.Client(), 0)
+	_, err = jevP.Decide(context.Background(), &DecisionRequest{
+		Input:     []InputPart{{Kind: KindText, Text: "x"}},
+		Questions: map[string]QuestionSpec{"avatar_risk": testQuestions()["avatar_risk"]},
+	})
+	if cb, ok := AsContentBlocked(err); !ok || cb.Category != ContentBlockCategoryRefusal || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("jev: expected refusal ContentBlockedError, got %v", err)
+	}
+}

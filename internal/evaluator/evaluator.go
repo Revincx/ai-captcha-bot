@@ -107,6 +107,24 @@ func (e *Evaluator) Evaluate(
 		req := BuildDecisionRequestWithPrompts(promptCfg, groupCfg, profile, prov.Model())
 		resp, err := prov.Decide(callCtx, req)
 		if err != nil {
+			if blocked, ok := provider.AsContentBlocked(err); ok {
+				cat := sanitizeBlockedCategory(blocked.Category)
+				e.logger.WarnContext(c, "user evaluation input blocked by upstream safety filter; rejecting directly",
+					"chat_id", groupCfg.ChatID,
+					"user_id", profile.UserID,
+					"username", profile.Username,
+					"join_source", profile.JoinSource,
+					"provider", prov.Name(),
+					"provider_type", prov.Type(),
+					"model", prov.Model(),
+					"status_code", blocked.StatusCode,
+					"category", cat,
+					"detail", blocked.Detail,
+					"latency_ms", blocked.LatencyMs,
+				)
+				res := buildContentBlockedResult(prov, profileHash, blocked)
+				return &res, nil
+			}
 			return nil, err
 		}
 		res := mapAnswersToResult(groupCfg, req, resp, prov, profileHash)
@@ -169,6 +187,9 @@ func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupCon
 	}
 	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled {
 		attrs = append(attrs, "custom_rules_violation", round2(res.CustomRulesViolation.Score))
+	}
+	if res.ContentBlocked {
+		attrs = append(attrs, "content_blocked", true, "content_blocked_reason", res.ContentBlockedReason)
 	}
 	attrs = append(attrs,
 		"overall_risk", res.OverallRiskChoice,
@@ -318,6 +339,14 @@ func normalizeScoreAnswer(a provider.Answer, numLevels int) domain.DimensionScor
 
 // ApplyPolicy computes CompositeRisk, Verdict, and human-readable Reasons deterministically.
 func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
+	if res.ContentBlocked {
+		cat := sanitizeBlockedCategory(res.ContentBlockedReason)
+		res.ContentBlockedReason = cat
+		res.CompositeRisk = 1.0
+		res.Verdict = domain.VerdictReject
+		res.Reasons = []string{"input_blocked_by_safety_filter=" + cat}
+		return
+	}
 	var weightedSum float64
 	var weightTotal float64
 
@@ -460,4 +489,36 @@ func clamp01(v float64) float64 {
 
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+func sanitizeBlockedCategory(cat string) string {
+	switch strings.ToLower(strings.TrimSpace(cat)) {
+	case provider.ContentBlockCategoryProhibitedContent,
+		provider.ContentBlockCategorySafetyFilter,
+		provider.ContentBlockCategoryContentPolicy,
+		provider.ContentBlockCategoryModeration,
+		provider.ContentBlockCategoryRefusal:
+		return strings.ToLower(strings.TrimSpace(cat))
+	default:
+		return provider.ContentBlockCategorySafetyFilter
+	}
+}
+
+func buildContentBlockedResult(prov provider.Provider, profileHash string, blocked *provider.ContentBlockedError) domain.EvaluationResult {
+	cat := sanitizeBlockedCategory(blocked.Category)
+	return domain.EvaluationResult{
+		OverallRiskChoice:     "high_risk",
+		OverallRiskConfidence: 1.0,
+		CompositeRisk:         1.0,
+		Verdict:               domain.VerdictReject,
+		Reasons:               []string{"input_blocked_by_safety_filter=" + cat},
+		ContentBlocked:        true,
+		ContentBlockedReason:  cat,
+		ProviderName:          prov.Name(),
+		ProviderType:          prov.Type(),
+		Model:                 prov.Model(),
+		LatencyMs:             blocked.LatencyMs,
+		EvaluatedAt:           time.Now().UTC(),
+		ProfileHash:           profileHash,
+	}
 }
