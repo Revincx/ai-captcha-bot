@@ -106,6 +106,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 | `/settings` / `/config` | 打开交互式 Inline Keyboard 配置面板 |
 | `/mode [off\|join_request\|post_join]` | 查看或互斥切换验证模式（附带 Bot 权限自检） |
 | `/forcecaptcha [on\|off]` | 群级开关「强制网页人机验证」（跳过 AI 评分，全部使用 Web Captcha；仅在配置开启 `web_captcha` 时可用） |
+| `/setttl [时长\|default]` | 设置或重置群级验证超时时间（如 `30s`、`2min`、`5m`、`1h`；范围 `30s`～`24h`，无参数弹出快捷按钮面板；仅开启 `web_captcha` 时可用） |
 | `/status` | 查看当前群模式、Bot 界面语言、允许用户语言、阈值、缓存统计、待审数量与近 24h 审核统计 |
 | `/check [user_id]` | 回复某用户消息或指定 `user_id` 试运行多维度打分（显示缓存命中与耗时，不暴露底层 Provider/模型） |
 | `/cache [stats\|clear [user_id]]` | 查看缓存状态或清除指定用户/本群缓存 |
@@ -119,6 +120,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 - **维度开关**：独立开关 Spamming、Crawling Bot、语言匹配、资料真实度、头像图片检测
 - **处置策略**：配置 `post_join` 拒绝动作（`kick` / `ban` / `mute`）、待定策略（`pending`：开启 Web Captcha 时显示并执行「网页人机验证」，未开启时「暂不处理」 / `reject` / `approve`）、异常策略（`pending` / `fail_open` / `fail_closed`）
 - **用户语言与缓存**：12 种常用允许用户语言多选切换按钮（匹配任意一种即放行，并支持清空不限语言；其他自定义语种可在 `config.yaml` 的 `defaults.allowed_languages` 中配置）、缓存开关、TTL 档位（`10m` / `1h` / `6h` / `24h` / `7d`）与清空本群缓存
+- **验证超时**：启用 `web_captcha` 时在主面板提供「验证超时」快捷选择菜单（`30s` / `1m` / `2m` / `3m` / `5m` / `10m` / `15m` / `30m` / `1h` 与恢复默认），也可通过 `/setttl` 设置任意时长（`30s`～`24h`）
 - **Bot 界面语言**：`自动跟随 Telegram` / `简体中文` / `繁體中文` / `English`
 
 ## 日志级别说明
@@ -139,7 +141,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
    - 默认模式：私聊 `user_chat_id` 发送带 `WebApp` 按钮的验证提示。
    - **Guard Bot 模式（`guard_bot_mode: true`）**：收到带 `query_id` 的入群申请时立即通过 `sendChatJoinRequestWebApp` 弹出 Mini App；网页实时显示“正在审核 / 已通过 / 已拒绝”状态，仅在 AI 无法确定或出错/超时（且策略为 `pending`）时渲染 Cloudflare Turnstile。
 3. **`post_join` 模式（`startapp` 直链）**：管理员在 `@BotFather` 配置好 Mini App URL 后，群内发送 `https://t.me/<bot>/<miniapp_short_name>?startapp=<token>`（未填 `miniapp_short_name` 时使用主 Mini App 链接 `https://t.me/<bot>?startapp=<token>`）。
-4. **超时与重试**：在 `challenge_ttl` 内允许重试（默认最多 `max_attempts: 5` 次）；`on_timeout: reject`（默认）会自动拒绝入群申请或在 `post_join` 模式下踢出（**不会永久封禁**）。
+4. **超时与重试**：在验证超时时间（默认读取 `web_captcha.challenge_ttl`，可按群通过 `/settings` 或 `/setttl` 自定义 `30s`～`24h`）内允许重试（默认最多 `max_attempts: 5` 次）；`on_timeout: reject`（默认）会自动拒绝入群申请或在 `post_join` 模式下踢出（**不会永久封禁**）。
 5. **安全校验**：严格校验 Telegram `initData` 的 HMAC-SHA256 签名与 `auth_date` 时效、禁止重复参数、强绑定 `user.id`（及 Guard Bot `chat_join_request_query_id` / `start_param`）、服务端 `/siteverify` 校验 `hostname` 与 `action`、原子状态流转防重放并发绕过，并设置严格 CSP 与 `Referrer-Policy: no-referrer`。
 
 详见 [docs/architecture.md](docs/architecture.md)。

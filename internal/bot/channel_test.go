@@ -411,11 +411,16 @@ func TestDMConnection_ChannelAndGroupWorkflow(t *testing.T) {
 		t.Fatalf("expected custom rules saved on channel, got %q", chCfg.CustomRules)
 	}
 
-	// 9. /forcecaptcha updates connected channel
+	// 9. /forcecaptcha and /setttl update connected channel
 	dispatch(dmMsg(adminID, "/forcecaptcha on"))
 	chCfg, _, _ = st.Groups.Get(ctx, channelID)
 	if !chCfg.ForceCaptcha {
 		t.Fatal("expected force_captcha enabled on channel")
+	}
+	dispatch(dmMsg(adminID, "/setttl 2min"))
+	chCfg, _, _ = st.Groups.Get(ctx, channelID)
+	if chCfg.ChallengeTTLSec != 120 {
+		t.Fatalf("expected connected channel challenge_ttl_sec=120, got %d", chCfg.ChallengeTTLSec)
 	}
 
 	// 10. /setlang updates connected channel while connected

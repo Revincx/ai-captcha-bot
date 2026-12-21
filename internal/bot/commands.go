@@ -48,6 +48,7 @@ func (s *Service) handleHelpCommand(ctx *th.Context, msg telego.Message) error {
 	text := i18n.T(loc, i18n.KeyCmdHelp)
 	if s.isWebCaptchaEnabled() {
 		text += i18n.T(loc, i18n.KeyCmdHelpForceCaptcha)
+		text += i18n.T(loc, i18n.KeyCmdHelpSetTTL)
 	}
 	s.replyHTML(ctx, msg, text)
 	return nil
@@ -325,6 +326,77 @@ func parseOnOff(raw string) (bool, bool) {
 	}
 }
 
+func (s *Service) handleSetTTLCommand(ctx *th.Context, msg telego.Message) error {
+	target, ok := s.resolveAdminTarget(ctx, msg)
+	if !ok {
+		return nil
+	}
+	cfg, err := s.getChatConfig(ctx, target.ChatID, target.ChatType)
+	if err != nil {
+		loc := i18n.DetectLocale(userLangCode(msg.From))
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCommonReadErr))
+		return nil
+	}
+	loc := s.resolveLocale(cfg, msg.From)
+	prefix := ""
+	if target.InPrivate {
+		prefix = formatDMTargetPrefix(loc, target)
+	}
+	if !s.isWebCaptchaEnabled() {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetTTLUnavailable))
+		return nil
+	}
+
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) == 0 {
+		isGroup := msg.Chat.Type != telego.ChatTypePrivate
+		text, kb := s.renderMenuPage(ctx, cfg, "sttl", isGroup, loc)
+		if target.InPrivate {
+			text = prefix + text
+		}
+		_, _ = s.bot.SendMessage(ctx, tu.Message(tu.ID(msg.Chat.ID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb))
+		return nil
+	}
+
+	raw := strings.TrimSpace(strings.Join(args, " "))
+	sec, isReset, status := domain.ParseChallengeTTL(raw)
+	switch status {
+	case domain.TTLParseInvalid:
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetTTLInvalid))
+		return nil
+	case domain.TTLParseOutOfRange:
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetTTLRange,
+			formatTTL(loc, domain.MinChallengeTTLSec),
+			formatTTL(loc, domain.MaxChallengeTTLSec),
+		))
+		return nil
+	}
+
+	if isReset {
+		cfg.ChallengeTTLSec = 0
+	} else {
+		cfg.ChallengeTTLSec = sec
+	}
+	if err := s.store.Groups.Save(ctx, cfg); err != nil {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCommonSaveErr))
+		return nil
+	}
+	effectiveSec := s.effectiveChallengeTTLSec(cfg)
+	s.logger.InfoContext(ctx, "chat challenge_ttl updated via command",
+		"chat_id", target.ChatID,
+		"chat_type", cfg.ChatType,
+		"actor_id", msgActorID(msg),
+		"challenge_ttl_sec", cfg.ChallengeTTLSec,
+		"effective_ttl_sec", effectiveSec,
+	)
+	if isReset {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetTTLReset, formatTTL(loc, effectiveSec)))
+	} else {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetTTLUpdated, formatTTL(loc, effectiveSec)))
+	}
+	return nil
+}
+
 func (s *Service) handleStatusCommand(ctx *th.Context, msg telego.Message) error {
 	target, ok := s.resolveAdminTarget(ctx, msg)
 	if !ok {
@@ -345,8 +417,10 @@ func (s *Service) handleStatusCommand(ctx *th.Context, msg telego.Message) error
 	stats, _ := s.store.Audit.StatsSince(ctx, target.ChatID, time.Now().UTC().Add(-24*time.Hour))
 	warnings := s.checkBotPermissionsForChat(ctx, target.ChatID, cfg.IsChannel(), cfg.Mode, loc)
 
+	statusCfg := cfg
+	statusCfg.ChallengeTTLSec = s.effectiveChallengeTTLSec(cfg)
 	s.logger.InfoContext(ctx, "admin checked chat status", "chat_id", target.ChatID, "chat_type", cfg.ChatType, "actor_id", msgActorID(msg))
-	s.replyHTML(ctx, msg, FormatStatusReportWithTitleAndFallback(loc, cfg, target.ChatTitle, cacheCount, pendingCount, stats, warnings, s.isWebCaptchaEnabled()))
+	s.replyHTML(ctx, msg, FormatStatusReportWithTitleAndFallback(loc, statusCfg, target.ChatTitle, cacheCount, pendingCount, stats, warnings, s.isWebCaptchaEnabled()))
 	return nil
 }
 

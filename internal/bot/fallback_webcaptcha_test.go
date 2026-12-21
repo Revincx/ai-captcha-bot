@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mymmrac/telego"
+	th "github.com/mymmrac/telego/telegohandler"
 
 	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
@@ -1079,5 +1080,274 @@ func TestReconcilePendingFromChatMember(t *testing.T) {
 	})
 	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec5"); !ok || p.Status != store.PendingStatusClosed {
 		t.Fatalf("expected post_join leave -> closed, got ok=%v p=%+v", ok, p)
+	}
+}
+
+func TestChallengeTTL_PerGroupOverride_MenuAndCommand(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	mockTG := newMockTelegramAPI(t)
+	adminID := int64(42)
+	nonAdminID := int64(99)
+	groupID := int64(-1009)
+	mockTG.setHandler(func(method string, body map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			uid := int64(0)
+			if v, ok := body["user_id"].(float64); ok {
+				uid = int64(v)
+			}
+			if uid == adminID {
+				return http.StatusOK, `{"ok":true,"result":{"status":"administrator","user":{"id":42,"first_name":"Admin"}}}`, true
+			}
+			return http.StatusOK, `{"ok":true,"result":{"status":"member","user":{"id":99,"first_name":"Member"}}}`, true
+		}
+		return 0, "", false
+	})
+
+	tgBot := mockTG.newBot(t)
+
+	// 1. When web_captcha is disabled: home hides TTL button, ttl ops rejected, /setttl returns unavailable.
+	svcOff := NewService(tgBot, &config.Config{WebCaptcha: config.WebCaptchaConfig{Enabled: false}}, st, nil, nil, nil, nil, slog.Default())
+	groupCfg := domain.DefaultGroupConfig(groupID, domain.GroupDefaults{Mode: domain.ModeJoinRequest, BotLanguage: "zh-hans"})
+	_ = st.Groups.Save(ctx, groupCfg)
+
+	homeOff, kbOff := svcOff.renderMenuPage(ctx, groupCfg, "home", true, i18n.LocaleZhHans)
+	if strings.Contains(homeOff, "验证超时") {
+		t.Fatalf("home menu must hide challenge_ttl when web_captcha disabled:\n%s", homeOff)
+	}
+	for _, row := range kbOff.InlineKeyboard {
+		for _, btn := range row {
+			if strings.HasSuffix(btn.CallbackData, ":nav:ttl") {
+				t.Fatalf("home menu must not render ttl button when web_captcha disabled")
+			}
+		}
+	}
+	if _, changed := svcOff.applyMenuOp(ctx, &groupCfg, "ttl", "120", i18n.LocaleZhHans, "zh-CN"); changed || groupCfg.ChallengeTTLSec != 0 {
+		t.Fatalf("ttl callback must be rejected when web_captcha disabled")
+	}
+
+	// 2. When web_captcha is enabled: home shows TTL button & line, menu ops update & reset ChallengeTTLSec.
+	aiOff := false
+	cfgOn := &config.Config{
+		AI: config.AIConfig{Enabled: &aiOff},
+		WebCaptcha: config.WebCaptchaConfig{
+			Enabled:          true,
+			PublicURL:        "https://cap.example.com",
+			MiniAppShortName: "guard_app",
+			GuardBotMode:     true,
+			ChallengeTTL:     5 * time.Minute,
+			OnTimeout:        config.WebCaptchaOnTimeoutReject,
+		},
+	}
+	svcOn := NewService(tgBot, cfgOn, st, nil, nil, nil, nil, slog.Default())
+	svcOn.botUsername = "ttl_test_bot"
+	svcOn.SetFallbackHandler(NewWebCaptchaFallbackHandler(tgBot, st.Pending, cfgOn.WebCaptcha, svcOn.BotUsername, slog.Default()))
+
+	homeOn, kbOn := svcOn.renderMenuPage(ctx, groupCfg, "home", true, i18n.LocaleZhHans)
+	if !strings.Contains(homeOn, "验证超时: <b>5分钟</b>") {
+		t.Fatalf("expected default 5分钟 timeout on home menu:\n%s", homeOn)
+	}
+	foundTTLBtn := false
+	for _, row := range kbOn.InlineKeyboard {
+		for _, btn := range row {
+			if strings.HasSuffix(btn.CallbackData, ":nav:ttl") && strings.Contains(btn.Text, "5分钟") {
+				foundTTLBtn = true
+			}
+		}
+	}
+	if !foundTTLBtn {
+		t.Fatalf("expected nav:ttl button on home menu when web_captcha enabled")
+	}
+
+	// Menu op: select 120s (2m), then reset to default.
+	toast, changed := svcOn.applyMenuOp(ctx, &groupCfg, "ttl", "120", i18n.LocaleZhHans, "zh-CN")
+	if !changed || groupCfg.ChallengeTTLSec != 120 || !strings.Contains(toast, "2分钟") {
+		t.Fatalf("unexpected ttl menu op: changed=%v sec=%d toast=%q", changed, groupCfg.ChallengeTTLSec, toast)
+	}
+	ttlText, ttlKB := svcOn.renderMenuPage(ctx, groupCfg, "ttl", true, i18n.LocaleZhHans)
+	if !strings.Contains(ttlText, "<b>2分钟</b>") || len(ttlKB.InlineKeyboard) != 4 {
+		t.Fatalf("unexpected ttl submenu: text=%q rows=%d", ttlText, len(ttlKB.InlineKeyboard))
+	}
+	// Verify 2分钟 button is selected with radio bullet.
+	foundSelected := false
+	for _, row := range ttlKB.InlineKeyboard {
+		for _, btn := range row {
+			if strings.HasSuffix(btn.CallbackData, ":ttl:120") && strings.HasPrefix(btn.Text, "🔘 ") {
+				foundSelected = true
+			}
+		}
+	}
+	if !foundSelected {
+		t.Fatalf("expected 2分钟 preset button highlighted with radio bullet")
+	}
+
+	toast, changed = svcOn.applyMenuOp(ctx, &groupCfg, "ttl", "def", i18n.LocaleZhHans, "zh-CN")
+	if !changed || groupCfg.ChallengeTTLSec != 0 || !strings.Contains(toast, "5分钟") {
+		t.Fatalf("unexpected ttl reset menu op: changed=%v sec=%d toast=%q", changed, groupCfg.ChallengeTTLSec, toast)
+	}
+
+	// 3. /setttl command dispatch tests.
+	dispatchMsg := func(svc *Service, fromID int64, text string) {
+		t.Helper()
+		done := make(chan struct{})
+		msg := telego.Message{
+			MessageID: 1,
+			Chat:      telego.Chat{ID: groupID, Type: telego.ChatTypeSupergroup, Title: "TTL Group"},
+			From:      &telego.User{ID: fromID, FirstName: "U", LanguageCode: "zh-hans"},
+			Text:      text,
+		}
+		ch := make(chan telego.Update, 1)
+		ch <- telego.Update{UpdateID: 1, Message: &msg}
+		close(ch)
+		h, err := th.NewBotHandler(svc.bot, ch)
+		if err != nil {
+			t.Fatalf("NewBotHandler: %v", err)
+		}
+		h.Use(func(c *th.Context, u telego.Update) error {
+			defer close(done)
+			return c.Next(u)
+		})
+		svc.registerHandlers(h)
+		if err := h.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timeout waiting for command %q", text)
+		}
+	}
+
+	// Disabled bot rejects /setttl.
+	mockTG.resetCalls()
+	dispatchMsg(svcOff, adminID, "/setttl 2min")
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "未启用") {
+		t.Fatalf("expected unavailable reply when web_captcha disabled, got %+v", sends)
+	}
+
+	// Non-admin rejected.
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, nonAdminID, "/setttl 30s")
+	if got, _, _ := st.Groups.Get(ctx, groupID); got.ChallengeTTLSec != 0 {
+		t.Fatalf("non-admin must not modify ChallengeTTLSec, got %d", got.ChallengeTTLSec)
+	}
+
+	// No args opens sttl inline picker keyboard.
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, adminID, "/setttl")
+	sends := mockTG.findCalls("sendMessage")
+	if len(sends) != 1 || sends[0].body["reply_markup"] == nil || !strings.Contains(sends[0].body["text"].(string), "验证超时时间") {
+		t.Fatalf("expected /setttl with no args to render inline picker, got %+v", sends)
+	}
+
+	// /setttl 30s persists 30s.
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, adminID, "/setttl 30s")
+	gotCfg, _, _ := st.Groups.Get(ctx, groupID)
+	if gotCfg.ChallengeTTLSec != 30 {
+		t.Fatalf("expected ChallengeTTLSec=30 after /setttl 30s, got %d", gotCfg.ChallengeTTLSec)
+	}
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "30秒") {
+		t.Fatalf("expected 30秒 confirmation, got %+v", sends)
+	}
+
+	// /setttl 2min persists 120s.
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, adminID, "/setttl 2min")
+	gotCfg, _, _ = st.Groups.Get(ctx, groupID)
+	if gotCfg.ChallengeTTLSec != 120 {
+		t.Fatalf("expected ChallengeTTLSec=120 after /setttl 2min, got %d", gotCfg.ChallengeTTLSec)
+	}
+
+	// Out of range rejected without overwriting.
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, adminID, "/setttl 10s")
+	gotCfg, _, _ = st.Groups.Get(ctx, groupID)
+	if gotCfg.ChallengeTTLSec != 120 {
+		t.Fatalf("out-of-range /setttl 10s must not change saved value, got %d", gotCfg.ChallengeTTLSec)
+	}
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "30秒") {
+		t.Fatalf("expected range error message, got %+v", sends)
+	}
+
+	// Invalid format rejected.
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, adminID, "/setttl 120")
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "格式不对") {
+		t.Fatalf("expected invalid format message, got %+v", sends)
+	}
+
+	// /status reflects customized 2分钟 timeout.
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, adminID, "/status")
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "验证超时时间: <b>2分钟</b>") {
+		t.Fatalf("expected /status to display 2分钟 timeout, got %+v", sends)
+	}
+
+	// 4. Runtime verification flows respect per-group ChallengeTTLSec (30s) in both ExpiresAt and prompt text!
+	gotCfg.ChallengeTTLSec = 30
+	_ = st.Groups.Save(ctx, gotCfg)
+
+	// 4a. WebCaptchaFallbackHandler DM join_request + post_join prompt and ExpiresAt
+	h := NewWebCaptchaFallbackHandler(tgBot, st.Pending, cfgOn.WebCaptcha, svcOn.BotUsername, slog.Default())
+	mockTG.resetCalls()
+	before := time.Now().UTC()
+	outJR, err := h.Handle(ctx, FallbackRequest{
+		PendingID:   "-1009:71:join_request",
+		ChatID:      groupID,
+		UserID:      71,
+		UserChatID:  7100,
+		Mode:        domain.ModeJoinRequest,
+		Reason:      FallbackReasonDirectCaptcha,
+		GroupConfig: gotCfg,
+		Profile:     domain.UserProfile{UserID: 71, FirstName: "FastUser", ChatTitle: "TTL Group"},
+	})
+	if err != nil || !outJR.Handled {
+		t.Fatalf("fallback Handle join_request failed: out=%+v err=%v", outJR, err)
+	}
+	ttlDelta := outJR.ExpiresAt.Sub(before)
+	if ttlDelta < 25*time.Second || ttlDelta > 40*time.Second {
+		t.Fatalf("expected ~30s ExpiresAt from group ChallengeTTLSec, got %v", ttlDelta)
+	}
+	sends = mockTG.findCalls("sendMessage")
+	if len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "<b>30秒</b>") {
+		t.Fatalf("expected DM prompt to show 30秒, got %+v", sends)
+	}
+
+	// 4b. Guard Bot join_request uses per-group ChallengeTTLSec (90s -> ~1m30s)
+	gotCfg.ChallengeTTLSec = 90
+	_ = st.Groups.Save(ctx, gotCfg)
+	beforeGuard := time.Now().UTC()
+	if err := svcOn.handleGuardBotJoinRequest(ctx, gotCfg, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: groupID, Title: "TTL Group"},
+		From:       telego.User{ID: 72, FirstName: "GuardTTLUser"},
+		UserChatID: 7200,
+		QueryID:    "jrq_ttl_72",
+	}); err != nil {
+		t.Fatalf("handleGuardBotJoinRequest: %v", err)
+	}
+	pGuard, ok, err := st.Pending.GetActive(ctx, groupID, 72)
+	if err != nil || !ok {
+		t.Fatalf("expected active guard pending record, got ok=%v err=%v", ok, err)
+	}
+	guardDelta := pGuard.ExpiresAt.Sub(beforeGuard)
+	if guardDelta < 85*time.Second || guardDelta > 100*time.Second {
+		t.Fatalf("expected ~90s ExpiresAt from group ChallengeTTLSec in Guard Bot, got %v", guardDelta)
+	}
+
+	// 5. /setttl default resets to 0 (inherits 5m global default).
+	mockTG.resetCalls()
+	dispatchMsg(svcOn, adminID, "/setttl default")
+	gotCfg, _, _ = st.Groups.Get(ctx, groupID)
+	if gotCfg.ChallengeTTLSec != 0 {
+		t.Fatalf("expected ChallengeTTLSec=0 after /setttl default, got %d", gotCfg.ChallengeTTLSec)
+	}
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "5分钟") {
+		t.Fatalf("expected default 5分钟 reset confirmation, got %+v", sends)
 	}
 }

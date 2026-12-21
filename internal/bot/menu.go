@@ -6,6 +6,7 @@ import (
 	"html"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
@@ -137,6 +138,12 @@ func (s *Service) handleMenuCallback(ctx *th.Context, query telego.CallbackQuery
 	nextPage := page
 	if page == "nav" {
 		nextPage = op
+	}
+	if (nextPage == "ttl" || nextPage == "sttl") && !s.isWebCaptchaEnabled() {
+		nextPage = "home"
+		if toast == "" {
+			toast = i18n.T(loc, i18n.KeyCmdSetTTLUnavailable)
+		}
 	}
 	text, kb := s.renderMenuPage(ctx, cfg, nextPage, isGroup, loc)
 
@@ -318,6 +325,20 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 			}
 			return i18n.T(loc, i18n.KeyToastCacheDisabled), false
 		}
+	case "ttl", "sttl":
+		if !s.isWebCaptchaEnabled() {
+			return i18n.T(loc, i18n.KeyCmdSetTTLUnavailable), false
+		}
+		if op == "def" {
+			cfg.ChallengeTTLSec = 0
+			return i18n.T(loc, i18n.KeyToastChallengeTTLReset, formatTTL(loc, s.effectiveChallengeTTLSec(*cfg))), true
+		}
+		sec, err := strconv.Atoi(op)
+		if err != nil || sec < domain.MinChallengeTTLSec || sec > domain.MaxChallengeTTLSec {
+			return i18n.T(loc, i18n.KeyCommonInvalidOp), false
+		}
+		cfg.ChallengeTTLSec = sec
+		return i18n.T(loc, i18n.KeyToastChallengeTTL, formatTTL(loc, sec)), true
 	case "blang", "slang":
 		if setting, ok := i18n.ParseBotLanguageSetting(op); ok {
 			cfg.BotLanguage = setting
@@ -516,6 +537,39 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		)
 		return text, kb
 
+	case "ttl", "sttl":
+		curSec := s.effectiveChallengeTTLSec(cfg)
+		defSec := int(s.defaultChallengeTTL() / time.Second)
+		text := i18n.T(loc, i18n.KeyMenuTTLText,
+			formatTTL(loc, curSec),
+			formatTTL(loc, domain.MinChallengeTTLSec),
+			formatTTL(loc, domain.MaxChallengeTTLSec),
+		)
+		presetRows := [][]int{
+			{30, 60, 120, 180},
+			{300, 600, 900, 1800},
+		}
+		rows := make([][]telego.InlineKeyboardButton, 0, 5)
+		for _, grp := range presetRows {
+			row := make([]telego.InlineKeyboardButton, 0, len(grp))
+			for _, sec := range grp {
+				row = append(row, tu.InlineKeyboardButton(radio(curSec == sec, formatTTL(loc, sec))).WithCallbackData(encodeMenuCB(id, page, strconv.Itoa(sec))))
+			}
+			rows = append(rows, row)
+		}
+		rows = append(rows, tu.InlineKeyboardRow(
+			tu.InlineKeyboardButton(radio(curSec == 3600, formatTTL(loc, 3600))).WithCallbackData(encodeMenuCB(id, page, "3600")),
+			tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnTTLReset, formatTTL(loc, defSec))).WithCallbackData(encodeMenuCB(id, page, "def")),
+		))
+		if page == "sttl" {
+			rows = append(rows, tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyCommonClose)).WithCallbackData(encodeMenuCB(id, "close", "x")),
+			))
+		} else {
+			rows = append(rows, backRow)
+		}
+		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
+
 	case "blang", "slang":
 		cur := cfg.BotLanguage
 		if cur == "" {
@@ -568,6 +622,7 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		}
 		if webCap {
 			text += i18n.T(loc, i18n.KeyMenuHomeForceCaptchaLine, formatBool(loc, cfg.ForceCaptcha))
+			text += i18n.T(loc, i18n.KeyMenuHomeChallengeTTLLine, formatTTL(loc, s.effectiveChallengeTTLSec(cfg)))
 		}
 		if !isGroup {
 			text += i18n.T(loc, i18n.KeyMenuHomeDMHint)
@@ -596,8 +651,13 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnLang)).WithCallbackData(encodeMenuCB(id, "nav", "lang")),
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCache)).WithCallbackData(encodeMenuCB(id, "nav", "cache")),
 			),
-			lastRow,
 		}
+		if webCap {
+			rows = append(rows, tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnChallengeTTL, formatTTL(loc, s.effectiveChallengeTTLSec(cfg)))).WithCallbackData(encodeMenuCB(id, "nav", "ttl")),
+			))
+		}
+		rows = append(rows, lastRow)
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 	}
 }

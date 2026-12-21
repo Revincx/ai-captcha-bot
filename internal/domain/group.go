@@ -91,6 +91,10 @@ const (
 	ErrorPolicyFailClosed ErrorPolicy = "fail_closed"
 
 	DefaultCustomRulesRejectThreshold = 0.70
+
+	MinChallengeTTLSec     = 30
+	MaxChallengeTTLSec     = 86400
+	DefaultChallengeTTLSec = 300
 )
 
 func (p ErrorPolicy) Valid() bool {
@@ -107,9 +111,10 @@ func (p ErrorPolicy) Valid() bool {
 type GroupConfig struct {
 	ChatID       int64            `json:"chat_id"`
 	ChatType     string           `json:"chat_type,omitempty"`
-	Mode         VerificationMode `json:"mode"`
-	ForceCaptcha bool             `json:"force_captcha,omitempty"`
-	ProviderName string           `json:"provider_name,omitempty"`
+	Mode            VerificationMode `json:"mode"`
+	ForceCaptcha    bool             `json:"force_captcha,omitempty"`
+	ChallengeTTLSec int              `json:"challenge_ttl_sec,omitempty"`
+	ProviderName    string           `json:"provider_name,omitempty"`
 
 	EnableSpam         bool `json:"enable_spam"`
 	EnableCrawlingBot  bool `json:"enable_crawling_bot"`
@@ -165,6 +170,7 @@ func (g GroupConfig) SupportsMode(m VerificationMode) bool {
 type GroupDefaults struct {
 	Mode                       VerificationMode
 	ForceCaptcha               bool
+	ChallengeTTLSec            int
 	EnableSpam                 bool
 	EnableCrawlingBot          bool
 	EnableLanguage             bool
@@ -200,6 +206,7 @@ func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
 		ChatID:                     chatID,
 		Mode:                       d.Mode,
 		ForceCaptcha:               d.ForceCaptcha,
+		ChallengeTTLSec:            d.ChallengeTTLSec,
 		EnableSpam:                 d.EnableSpam,
 		EnableCrawlingBot:          d.EnableCrawlingBot,
 		EnableLanguage:             d.EnableLanguage,

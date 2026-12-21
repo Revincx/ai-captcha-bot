@@ -90,6 +90,7 @@ web_captcha:
   # launches Mini App immediately via sendChatJoinRequestWebApp and shows live AI review status;
   # Turnstile is shown only when AI returns borderline/error/timeout (policy=pending).
   guard_bot_mode: false
+  # Global default verification timeout (minimum 30s; can be overridden per group via /settings or /setttl)
   challenge_ttl: 5m
   init_data_max_age: 5m
   # reject (default: declines join_request or kicks post_join member, never permanently bans) | keep_pending

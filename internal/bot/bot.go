@@ -137,6 +137,24 @@ func (s *Service) isWebCaptchaEnabled() bool {
 	return s.cfg != nil && s.cfg.WebCaptcha.Enabled
 }
 
+func (s *Service) defaultChallengeTTL() time.Duration {
+	if s.cfg != nil && s.cfg.WebCaptcha.ChallengeTTL >= time.Duration(domain.MinChallengeTTLSec)*time.Second {
+		return s.cfg.WebCaptcha.ChallengeTTL
+	}
+	return config.DefaultWebCaptchaChallengeTTL
+}
+
+func (s *Service) effectiveChallengeTTL(cfg domain.GroupConfig) time.Duration {
+	if cfg.ChallengeTTLSec >= domain.MinChallengeTTLSec {
+		return time.Duration(cfg.ChallengeTTLSec) * time.Second
+	}
+	return s.defaultChallengeTTL()
+}
+
+func (s *Service) effectiveChallengeTTLSec(cfg domain.GroupConfig) int {
+	return int(s.effectiveChallengeTTL(cfg) / time.Second)
+}
+
 // shouldUseAI reports whether a group's incoming join should be evaluated by AI.
 // Returns false when AI is disabled globally or when the group enables ForceCaptcha
 // while Web Captcha is configured on the server.
@@ -303,6 +321,7 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleMessage(s.handleSettingsCommand, th.Or(th.CommandEqual("settings"), th.CommandEqual("config")))
 	bh.HandleMessage(s.handleModeCommand, th.CommandEqual("mode"))
 	bh.HandleMessage(s.handleForceCaptchaCommand, th.CommandEqual("forcecaptcha"))
+	bh.HandleMessage(s.handleSetTTLCommand, th.CommandEqual("setttl"))
 	bh.HandleMessage(s.handleStatusCommand, th.CommandEqual("status"))
 	bh.HandleMessage(s.handleCheckCommand, th.CommandEqual("check"))
 	bh.HandleMessage(s.handleCacheCommand, th.CommandEqual("cache"))
@@ -318,7 +337,10 @@ func (s *Service) registerCommands(ctx context.Context) {
 		{Command: "mode", Description: "Switch mode (off/join_request/post_join; channels: off/join_request)"},
 	}
 	if s.isWebCaptchaEnabled() {
-		enCmds = append(enCmds, telego.BotCommand{Command: "forcecaptcha", Description: "Force Web Captcha for all joins (on/off)"})
+		enCmds = append(enCmds,
+			telego.BotCommand{Command: "forcecaptcha", Description: "Force Web Captcha for all joins (on/off)"},
+			telego.BotCommand{Command: "setttl", Description: "Set verification timeout (e.g. 30s, 2min, 5m)"},
+		)
 	}
 	enCmds = append(enCmds,
 		telego.BotCommand{Command: "status", Description: "View chat settings and stats"},
@@ -339,7 +361,10 @@ func (s *Service) registerCommands(ctx context.Context) {
 		{Command: "mode", Description: "切换验证方式"},
 	}
 	if s.isWebCaptchaEnabled() {
-		zhCmds = append(zhCmds, telego.BotCommand{Command: "forcecaptcha", Description: "开关强制网页人机验证"})
+		zhCmds = append(zhCmds,
+			telego.BotCommand{Command: "forcecaptcha", Description: "开关强制网页人机验证"},
+			telego.BotCommand{Command: "setttl", Description: "设置验证超时时间（如 30s、2min）"},
+		)
 	}
 	zhCmds = append(zhCmds,
 		telego.BotCommand{Command: "status", Description: "查看当前设置和统计"},
@@ -788,7 +813,7 @@ func (s *Service) classifyTelegramResolveError(
 
 // StartPendingExpirySweeper periodically enforces Web Captcha challenge timeouts until ctx is cancelled.
 func (s *Service) StartPendingExpirySweeper(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
+	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
 	for {

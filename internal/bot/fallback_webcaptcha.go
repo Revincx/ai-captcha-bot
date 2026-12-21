@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
-	"math"
 	"time"
 
 	"github.com/mymmrac/telego"
@@ -53,12 +52,23 @@ func NewWebCaptchaFallbackHandler(
 	}
 }
 
+func (h *WebCaptchaFallbackHandler) effectiveChallengeTTL(groupCfg domain.GroupConfig) time.Duration {
+	if groupCfg.ChallengeTTLSec >= domain.MinChallengeTTLSec {
+		return time.Duration(groupCfg.ChallengeTTLSec) * time.Second
+	}
+	if h.cfg.ChallengeTTL >= time.Duration(domain.MinChallengeTTLSec)*time.Second {
+		return h.cfg.ChallengeTTL
+	}
+	return config.DefaultWebCaptchaChallengeTTL
+}
+
 func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequest) (FallbackOutcome, error) {
 	rawToken, externalRef, err := webcaptcha.GenerateToken()
 	if err != nil {
 		return FallbackOutcome{}, err
 	}
-	expiresAt := time.Now().UTC().Add(h.cfg.ChallengeTTL)
+	challengeTTL := h.effectiveChallengeTTL(req.GroupConfig)
+	expiresAt := time.Now().UTC().Add(challengeTTL)
 
 	// Persist BEFORE sending the Telegram message so a fast click never races ahead of SQLite.
 	if h.pending != nil {
@@ -81,10 +91,7 @@ func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequ
 	}
 
 	loc := i18n.ResolveLocale(req.GroupConfig.BotLanguage, req.Profile.LanguageCode)
-	ttlMin := int(math.Ceil(h.cfg.ChallengeTTL.Minutes()))
-	if ttlMin < 1 {
-		ttlMin = 1
-	}
+	ttlText := formatTTL(loc, int(challengeTTL/time.Second))
 
 	switch req.Mode {
 	case domain.ModeJoinRequest:
@@ -104,7 +111,7 @@ func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequ
 		if req.GroupConfig.IsChannel() {
 			promptKey = i18n.KeyFallbackDMJoinPromptChannel
 		}
-		text := i18n.T(loc, promptKey, html.EscapeString(groupTitle), ttlMin)
+		text := i18n.T(loc, promptKey, html.EscapeString(groupTitle), ttlText)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyFallbackBtnVerify)).WithWebApp(&telego.WebAppInfo{URL: verifyURL}),
@@ -135,7 +142,7 @@ func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequ
 		}
 		startAppURL := webcaptcha.BuildStartAppURL(username, h.cfg.MiniAppShortName, rawToken)
 		mention := formatUserMention(req.UserID, req.Profile.DisplayName())
-		text := i18n.T(loc, i18n.KeyFallbackGroupPostJoinPrompt, mention, ttlMin)
+		text := i18n.T(loc, i18n.KeyFallbackGroupPostJoinPrompt, mention, ttlText)
 		kb := tu.InlineKeyboard(
 			tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyFallbackBtnVerify)).WithURL(startAppURL),

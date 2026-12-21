@@ -355,7 +355,7 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		initialReason = string(FallbackReasonDirectCaptcha)
 	}
 
-	expiresAt := time.Now().UTC().Add(s.cfg.WebCaptcha.ChallengeTTL)
+	expiresAt := time.Now().UTC().Add(s.effectiveChallengeTTL(groupCfg))
 	if err := s.store.Pending.Upsert(ctx, store.PendingVerification{
 		ID:          pendingID,
 		ChatID:      chatID,
@@ -477,7 +477,7 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 	defer mu.Unlock()
 
 	if needsWebCap {
-		challengeExp := time.Now().UTC().Add(s.cfg.WebCaptcha.ChallengeTTL)
+		challengeExp := time.Now().UTC().Add(s.effectiveChallengeTTL(groupCfg))
 		if err := s.store.Pending.Upsert(ctx, store.PendingVerification{
 			ID:          pendingID,
 			ChatID:      chatID,

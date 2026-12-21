@@ -36,6 +36,12 @@ func TestMenuCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
 		{"cache", "ct"},
 		{"cache", "ttl"},
 		{"cache", "clr"},
+		{"nav", "ttl"},
+		{"ttl", "30"},
+		{"ttl", "3600"},
+		{"ttl", "def"},
+		{"sttl", "300"},
+		{"sttl", "def"},
 		{"blang", "auto"},
 		{"blang", "zh-hans"},
 		{"blang", "zh-hant"},
@@ -322,5 +328,33 @@ func TestMenu_NoProviderAndBotLanguageSwitch(t *testing.T) {
 		!strings.HasSuffix(row4DM[1].CallbackData, ":conn:disc") ||
 		!strings.HasSuffix(row4DM[2].CallbackData, ":close:x") {
 		t.Fatalf("expected DM row 4 to be [blang, conn:disc, close], got %+v", row4DM)
+	}
+}
+
+func TestFormatTTL_ExactAndCompound(t *testing.T) {
+	cases := []struct {
+		sec    int
+		zhHans string
+		zhHant string
+		en     string
+	}{
+		{30, "30秒", "30秒", "30s"},
+		{90, "1分钟30秒", "1分鐘30秒", "1m30s"},
+		{120, "2分钟", "2分鐘", "2m"},
+		{300, "5分钟", "5分鐘", "5m"},
+		{3600, "1小时", "1小時", "1h"},
+		{5400, "1小时30分钟", "1小時30分鐘", "1h30m"},
+		{86400, "1天", "1天", "1d"},
+	}
+	for _, tc := range cases {
+		if got := formatTTL(i18n.LocaleZhHans, tc.sec); got != tc.zhHans {
+			t.Errorf("formatTTL(zh-hans, %d) = %q, want %q", tc.sec, got, tc.zhHans)
+		}
+		if got := formatTTL(i18n.LocaleZhHant, tc.sec); got != tc.zhHant {
+			t.Errorf("formatTTL(zh-hant, %d) = %q, want %q", tc.sec, got, tc.zhHant)
+		}
+		if got := formatTTL(i18n.LocaleEN, tc.sec); got != tc.en {
+			t.Errorf("formatTTL(en, %d) = %q, want %q", tc.sec, got, tc.en)
+		}
 	}
 }

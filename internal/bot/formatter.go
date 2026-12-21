@@ -77,16 +77,26 @@ func formatBotLangSetting(loc i18n.Locale, setting string, effective i18n.Locale
 }
 
 func formatTTL(loc i18n.Locale, sec int) string {
-	switch {
-	case sec >= 86400 && sec%86400 == 0:
-		return i18n.T(loc, i18n.KeyDurationDays, sec/86400)
-	case sec >= 3600 && sec%3600 == 0:
-		return i18n.T(loc, i18n.KeyDurationHours, sec/3600)
-	case sec >= 60 && sec%60 == 0:
-		return i18n.T(loc, i18n.KeyDurationMinutes, sec/60)
-	default:
-		return i18n.T(loc, i18n.KeyDurationSeconds, sec)
+	if sec <= 0 {
+		return i18n.T(loc, i18n.KeyDurationSeconds, 0)
 	}
+	var parts []string
+	if days := sec / 86400; days > 0 {
+		parts = append(parts, i18n.T(loc, i18n.KeyDurationDays, days))
+		sec %= 86400
+	}
+	if hours := sec / 3600; hours > 0 {
+		parts = append(parts, i18n.T(loc, i18n.KeyDurationHours, hours))
+		sec %= 3600
+	}
+	if mins := sec / 60; mins > 0 {
+		parts = append(parts, i18n.T(loc, i18n.KeyDurationMinutes, mins))
+		sec %= 60
+	}
+	if sec > 0 || len(parts) == 0 {
+		parts = append(parts, i18n.T(loc, i18n.KeyDurationSeconds, sec))
+	}
+	return strings.Join(parts, "")
 }
 
 func formatOverallRisk(loc i18n.Locale, choice string) string {
@@ -276,6 +286,11 @@ func FormatStatusReportWithTitleAndFallback(loc i18n.Locale, cfg domain.GroupCon
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusMode), formatModeShort(loc, cfg.Mode))
 	if webCaptcha {
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusForceCaptcha), formatBool(loc, cfg.ForceCaptcha))
+		ttlSec := cfg.ChallengeTTLSec
+		if ttlSec < domain.MinChallengeTTLSec {
+			ttlSec = domain.DefaultChallengeTTLSec
+		}
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusChallengeTTL), formatTTL(loc, ttlSec))
 	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusBotLn), formatBotLangSetting(loc, cfg.BotLanguage, loc))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusUsrLn), formatLangs(loc, cfg.AllowedLanguages))
