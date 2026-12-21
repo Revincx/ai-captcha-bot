@@ -129,6 +129,54 @@ func TestBuildDecisionRequest_ExtendedProfileSignalsAndInjectionSafety(t *testin
 	if _, exists := parsed["rating"]; exists {
 		t.Fatalf("rating should not be included in prompt payload:\n%s", rawJSON)
 	}
+	for _, banned := range []string{
+		"is_bot",
+		"has_username",
+		"has_bio",
+		"has_personal_chat",
+		"has_business_intro",
+		"has_avatar_image",
+		"avatar_mime_type",
+		"added_to_attachment_menu",
+		"accent_color_id",
+		"profile_accent_color_id",
+		"invite_link",
+		"join_source",
+	} {
+		if _, exists := parsed[banned]; exists {
+			t.Fatalf("redundant/unused field %q must not be included in prompt payload:\n%s", banned, rawJSON)
+		}
+	}
+
+	// Sparse user payload should omit zero/false optional fields.
+	sparseReq := BuildDecisionRequest(cfg, domain.UserProfile{
+		UserID:          112233,
+		FirstName:       "Minimal",
+		Username:        "minimal_user",
+		ActiveUsernames: []string{"minimal_user"},
+		JoinSource:      "manual_check",
+	}, "gemini-decision-2")
+	sparseText := sparseReq.Input[0].Text
+	sStart := strings.Index(sparseText, "<untrusted_telegram_user_profile>\n") + len("<untrusted_telegram_user_profile>\n")
+	sEnd := strings.LastIndex(sparseText, "\n</untrusted_telegram_user_profile>")
+	var sparseParsed map[string]any
+	if err := json.Unmarshal([]byte(sparseText[sStart:sEnd]), &sparseParsed); err != nil {
+		t.Fatalf("sparse JSON payload failed to parse: %v", err)
+	}
+	for _, omitted := range []string{
+		"is_premium",
+		"active_usernames",
+		"has_emoji_status",
+		"has_private_forwards",
+		"has_restricted_voice_and_video",
+		"profile_audio_count",
+		"profile_gift_count",
+		"join_source",
+	} {
+		if _, exists := sparseParsed[omitted]; exists {
+			t.Fatalf("sparse payload should omit %q:\n%s", omitted, sparseText[sStart:sEnd])
+		}
+	}
 }
 
 func TestApplyPolicy_Verdicts(t *testing.T) {

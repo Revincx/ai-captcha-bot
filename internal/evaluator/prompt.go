@@ -23,35 +23,23 @@ const (
 type untrustedProfilePayload struct {
 	UserID                     int64                     `json:"user_id"`
 	AccountIDDigits            int                       `json:"account_id_digits"`
-	IsBot                      bool                      `json:"is_bot"`
 	FirstName                  string                    `json:"first_name"`
 	LastName                   string                    `json:"last_name,omitempty"`
 	Username                   string                    `json:"username,omitempty"`
-	HasUsername                bool                      `json:"has_username"`
 	LanguageCode               string                    `json:"language_code,omitempty"`
-	IsPremium                  bool                      `json:"is_premium"`
-	AddedToAttachmentMenu      bool                      `json:"added_to_attachment_menu"`
+	IsPremium                  bool                      `json:"is_premium,omitempty"`
 	Bio                        string                    `json:"bio,omitempty"`
-	HasBio                     bool                      `json:"has_bio"`
 	ActiveUsernames            []string                  `json:"active_usernames,omitempty"`
 	Birthdate                  string                    `json:"birthdate,omitempty"`
 	PersonalChat               *domain.LinkedChatInfo    `json:"personal_chat,omitempty"`
-	HasPersonalChat            bool                      `json:"has_personal_chat"`
 	BusinessIntro              *domain.BusinessIntroInfo `json:"business_intro,omitempty"`
-	HasBusinessIntro           bool                      `json:"has_business_intro"`
-	HasEmojiStatus             bool                      `json:"has_emoji_status"`
-	AccentColorID              *int                      `json:"accent_color_id,omitempty"`
-	ProfileAccentColorID       *int                      `json:"profile_accent_color_id,omitempty"`
-	HasPrivateForwards         bool                      `json:"has_private_forwards"`
-	HasRestrictedVoiceAndVideo bool                      `json:"has_restricted_voice_and_video"`
-	InviteLink                 *domain.InviteLinkInfo    `json:"invite_link,omitempty"`
+	HasEmojiStatus             bool                      `json:"has_emoji_status,omitempty"`
+	HasPrivateForwards         bool                      `json:"has_private_forwards,omitempty"`
+	HasRestrictedVoiceAndVideo bool                      `json:"has_restricted_voice_and_video,omitempty"`
 	ProfilePhotoCount          int                       `json:"profile_photo_count"`
-	HasAvatarImage             bool                      `json:"has_avatar_image"`
-	AvatarMIMEType             string                    `json:"avatar_mime_type,omitempty"`
-	ProfileAudioCount          int                       `json:"profile_audio_count"`
+	ProfileAudioCount          int                       `json:"profile_audio_count,omitempty"`
 	FirstProfileAudioTitle     string                    `json:"first_profile_audio_title,omitempty"`
-	ProfileGiftCount           int                       `json:"profile_gift_count"`
-	JoinSource                 string                    `json:"join_source"`
+	ProfileGiftCount           int                       `json:"profile_gift_count,omitempty"`
 }
 
 type groupContextPayload struct {
@@ -93,38 +81,31 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 		profileAudioCount = 1
 	}
 
+	activeUsernames := profile.ActiveUsernames
+	if len(activeUsernames) == 1 && strings.EqualFold(activeUsernames[0], profile.Username) {
+		activeUsernames = nil
+	}
+
 	uPayload := untrustedProfilePayload{
 		UserID:                     profile.UserID,
 		AccountIDDigits:            len(strconv.FormatInt(profile.UserID, 10)),
-		IsBot:                      profile.IsBot,
 		FirstName:                  profile.FirstName,
 		LastName:                   profile.LastName,
 		Username:                   profile.Username,
-		HasUsername:                strings.TrimSpace(profile.Username) != "",
 		LanguageCode:               profile.LanguageCode,
 		IsPremium:                  profile.IsPremium,
-		AddedToAttachmentMenu:      profile.AddedToAttachmentMenu,
 		Bio:                        profile.Bio,
-		HasBio:                     strings.TrimSpace(profile.Bio) != "",
-		ActiveUsernames:            profile.ActiveUsernames,
+		ActiveUsernames:            activeUsernames,
 		Birthdate:                  profile.Birthdate,
 		PersonalChat:               profile.PersonalChat,
-		HasPersonalChat:            profile.PersonalChat != nil,
 		BusinessIntro:              profile.BusinessIntro,
-		HasBusinessIntro:           profile.BusinessIntro != nil,
 		HasEmojiStatus:             profile.HasEmojiStatus,
-		AccentColorID:              profile.AccentColorID,
-		ProfileAccentColorID:       profile.ProfileAccentColorID,
 		HasPrivateForwards:         profile.HasPrivateForwards,
 		HasRestrictedVoiceAndVideo: profile.HasRestrictedVoiceAndVideo,
-		InviteLink:                 profile.InviteLink,
 		ProfilePhotoCount:          profile.ProfilePhotoCount,
-		HasAvatarImage:             hasAvatar,
-		AvatarMIMEType:             avatarMIME,
 		ProfileAudioCount:          profileAudioCount,
 		FirstProfileAudioTitle:     profile.FirstProfileAudioTitle,
 		ProfileGiftCount:           profile.ProfileGiftCount,
-		JoinSource:                 profile.JoinSource,
 	}
 	uJSON, _ := json.MarshalIndent(uPayload, "", "  ")
 

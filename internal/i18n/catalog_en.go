@@ -88,6 +88,8 @@ var catalogEN = map[Key]string{
 	KeyCmdForceCaptchaInvalid:     "Invalid argument. Use: <code>on</code> or <code>off</code>.",
 	KeyCmdForceCaptchaUpdated:     "✅ Force Web Captcha set to: <b>%s</b>",
 	KeyCmdCheckUsage:      "Usage: reply to a user's message with /check, or send <code>/check &lt;user_id&gt;</code>.",
+	KeyCmdCheckNotFound:   "⚠️ User not found. The bot may not have seen this user yet, or the user ID does not exist.",
+	KeyCmdCheckNotUser:    "⚠️ Only regular Telegram users can be checked (bots, channels, and groups are not supported).",
 	KeyCmdCheckFailed:     "⚠️ Evaluation failed. Please try again later.",
 	KeyCmdCheckAIDisabled: "ℹ️ Automated AI evaluation is disabled; all verifications go directly to Web Captcha.",
 	KeyCmdCacheStats: "<b>🗄️ Cache Status</b>\nEnabled: %s | TTL: %s | Key Mode: <code>%s</code>\nActive entries in this group: <b>%d</b>\n\n" +

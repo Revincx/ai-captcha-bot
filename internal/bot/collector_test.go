@@ -23,6 +23,7 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
 	"github.com/revincx/ai-captcha-bot/internal/evaluator"
+	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/provider"
 )
 
@@ -612,6 +613,150 @@ func TestProfileHash_ReflectsAudiosGiftsAndPersonalChat(t *testing.T) {
 	if base.ProfileHash() == giftChanged.ProfileHash() {
 		t.Fatal("expected ProfileHash to change when ProfileGiftCount changes")
 	}
+}
+
+func TestResolveCheckTarget(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(raw, &payload)
+		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+		method := parts[len(parts)-1]
+		w.Header().Set("Content-Type", "application/json")
+
+		switch method {
+		case "getChatMember":
+			uid := int64(payload["user_id"].(float64))
+			switch uid {
+			case 101:
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"status":"member","user":{"id":101,"is_bot":false,"first_name":"Alice","username":"alice"}}}`))
+			case 102:
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"status":"member","user":{"id":102,"is_bot":true,"first_name":"HelperBot","username":"helper_bot"}}}`))
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: user not found"}`))
+			}
+		case "getChat":
+			cid := int64(payload["chat_id"].(float64))
+			switch cid {
+			case 103:
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"id":103,"type":"private","first_name":"Bob","username":"bob"}}`))
+			case 104:
+				_, _ = w.Write([]byte(`{"ok":true,"result":{"id":104,"type":"channel","title":"News Channel"}}`))
+			default:
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"Bad Request: chat not found"}`))
+			}
+		default:
+			_, _ = w.Write([]byte(`{"ok":true,"result":true}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	tgBot, err := telego.NewBot(testBotToken, telego.WithAPIServer(srv.URL))
+	if err != nil {
+		t.Fatalf("telego.NewBot: %v", err)
+	}
+	svc := &Service{bot: tgBot, logger: slog.Default()}
+	ctx := context.Background()
+
+	t.Run("id resolved via getChatMember normal user", func(t *testing.T) {
+		u, key := svc.resolveCheckTarget(ctx, -1001, telego.Message{}, []string{"101"})
+		if key != "" || u.ID != 101 || u.FirstName != "Alice" {
+			t.Fatalf("got user=%+v key=%q", u, key)
+		}
+	})
+
+	t.Run("id resolved via getChatMember bot rejected", func(t *testing.T) {
+		_, key := svc.resolveCheckTarget(ctx, -1001, telego.Message{}, []string{"102"})
+		if key != i18n.KeyCmdCheckNotUser {
+			t.Fatalf("expected KeyCmdCheckNotUser, got %q", key)
+		}
+	})
+
+	t.Run("id resolved via getChat private user", func(t *testing.T) {
+		u, key := svc.resolveCheckTarget(ctx, -1001, telego.Message{}, []string{"103"})
+		if key != "" || u.ID != 103 || u.FirstName != "Bob" {
+			t.Fatalf("got user=%+v key=%q", u, key)
+		}
+	})
+
+	t.Run("id resolved via getChat non-private channel rejected", func(t *testing.T) {
+		_, key := svc.resolveCheckTarget(ctx, -1001, telego.Message{}, []string{"104"})
+		if key != i18n.KeyCmdCheckNotUser {
+			t.Fatalf("expected KeyCmdCheckNotUser, got %q", key)
+		}
+	})
+
+	t.Run("unseen user id returns not_found instead of unknown evaluation", func(t *testing.T) {
+		_, key := svc.resolveCheckTarget(ctx, -1001, telego.Message{}, []string{"999999999"})
+		if key != i18n.KeyCmdCheckNotFound {
+			t.Fatalf("expected KeyCmdCheckNotFound, got %q", key)
+		}
+	})
+
+	t.Run("negative channel or group id rejected", func(t *testing.T) {
+		_, key := svc.resolveCheckTarget(ctx, -1001, telego.Message{}, []string{"-100123456789"})
+		if key != i18n.KeyCmdCheckNotUser {
+			t.Fatalf("expected KeyCmdCheckNotUser, got %q", key)
+		}
+	})
+
+	t.Run("reply to normal user succeeds", func(t *testing.T) {
+		msg := telego.Message{
+			ReplyToMessage: &telego.Message{
+				From: &telego.User{ID: 201, FirstName: "Carol"},
+			},
+		}
+		u, key := svc.resolveCheckTarget(ctx, -1001, msg, nil)
+		if key != "" || u.ID != 201 || u.FirstName != "Carol" {
+			t.Fatalf("got user=%+v key=%q", u, key)
+		}
+	})
+
+	t.Run("reply to bot rejected", func(t *testing.T) {
+		msg := telego.Message{
+			ReplyToMessage: &telego.Message{
+				From: &telego.User{ID: 202, IsBot: true, FirstName: "SomeBot"},
+			},
+		}
+		_, key := svc.resolveCheckTarget(ctx, -1001, msg, nil)
+		if key != i18n.KeyCmdCheckNotUser {
+			t.Fatalf("expected KeyCmdCheckNotUser, got %q", key)
+		}
+	})
+
+	t.Run("reply to channel or anonymous admin sender_chat rejected", func(t *testing.T) {
+		msg := telego.Message{
+			ReplyToMessage: &telego.Message{
+				From:       &telego.User{ID: 777000, FirstName: "Telegram"},
+				SenderChat: &telego.Chat{ID: -100555, Type: "channel", Title: "Linked Channel"},
+			},
+		}
+		_, key := svc.resolveCheckTarget(ctx, -1001, msg, nil)
+		if key != i18n.KeyCmdCheckNotUser {
+			t.Fatalf("expected KeyCmdCheckNotUser, got %q", key)
+		}
+	})
+
+	t.Run("reply with nil From rejected as not_user", func(t *testing.T) {
+		msg := telego.Message{
+			ReplyToMessage: &telego.Message{
+				SenderChat: &telego.Chat{ID: -100555, Type: "supergroup", Title: "Anon Group"},
+			},
+		}
+		_, key := svc.resolveCheckTarget(ctx, -1001, msg, nil)
+		if key != i18n.KeyCmdCheckNotUser {
+			t.Fatalf("expected KeyCmdCheckNotUser, got %q", key)
+		}
+	})
+
+	t.Run("no reply and no args returns usage", func(t *testing.T) {
+		_, key := svc.resolveCheckTarget(ctx, -1001, telego.Message{}, nil)
+		if key != i18n.KeyCmdCheckUsage {
+			t.Fatalf("expected KeyCmdCheckUsage, got %q", key)
+		}
+	})
 }
 
 func makeAnimatedGIF(t *testing.T, w, h int) []byte {

@@ -35,31 +35,21 @@ func (s *Service) collectUserProfile(
 ) domain.UserProfile {
 	start := time.Now()
 	profile := domain.UserProfile{
-		UserID:                user.ID,
-		IsBot:                 user.IsBot,
-		FirstName:             user.FirstName,
-		LastName:              user.LastName,
-		Username:              user.Username,
-		LanguageCode:          user.LanguageCode,
-		IsPremium:             user.IsPremium,
-		AddedToAttachmentMenu: user.AddedToAttachmentMenu,
-		ChatID:                chatID,
-		JoinSource:            joinSource,
-		ObservedAt:            time.Now().UTC(),
+		UserID:       user.ID,
+		FirstName:    user.FirstName,
+		LastName:     user.LastName,
+		Username:     user.Username,
+		LanguageCode: user.LanguageCode,
+		IsPremium:    user.IsPremium,
+		ChatID:       chatID,
+		JoinSource:   joinSource,
+		ObservedAt:   time.Now().UTC(),
 	}
 
 	if joinReq != nil {
 		profile.ChatTitle = joinReq.Chat.Title
 		if joinReq.Bio != "" {
 			profile.Bio = joinReq.Bio
-		}
-		if joinReq.InviteLink != nil {
-			profile.InviteLink = &domain.InviteLinkInfo{
-				Name:               joinReq.InviteLink.Name,
-				CreatorID:          joinReq.InviteLink.Creator.ID,
-				IsPrimary:          joinReq.InviteLink.IsPrimary,
-				CreatesJoinRequest: joinReq.InviteLink.CreatesJoinRequest,
-			}
 		}
 	}
 
@@ -124,7 +114,7 @@ func (s *Service) collectUserProfile(
 		if fullInfo.Bio != "" {
 			profile.Bio = fullInfo.Bio
 		}
-		if len(fullInfo.ActiveUsernames) > 0 {
+		if len(fullInfo.ActiveUsernames) > 0 && !(len(fullInfo.ActiveUsernames) == 1 && strings.EqualFold(fullInfo.ActiveUsernames[0], profile.Username)) {
 			profile.ActiveUsernames = append([]string(nil), fullInfo.ActiveUsernames...)
 		}
 		if fullInfo.Birthdate != nil {
@@ -149,14 +139,6 @@ func (s *Service) collectUserProfile(
 			}
 		}
 		profile.HasEmojiStatus = fullInfo.EmojiStatusCustomEmojiID != ""
-		if fullInfo.AccentColorID != 0 {
-			v := fullInfo.AccentColorID
-			profile.AccentColorID = &v
-		}
-		if fullInfo.ProfileAccentColorID != 0 {
-			v := fullInfo.ProfileAccentColorID
-			profile.ProfileAccentColorID = &v
-		}
 		profile.HasPrivateForwards = fullInfo.HasPrivateForwards
 		profile.HasRestrictedVoiceAndVideo = fullInfo.HasRestrictedVoiceAndVideoMessages
 		if fullInfo.Photo != nil && (fullInfo.Photo.BigFileID != "" || fullInfo.Photo.SmallFileID != "") {

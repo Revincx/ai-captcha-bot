@@ -256,7 +256,6 @@ func (s *Service) handleJoinRequestDirectCaptcha(ctx context.Context, groupCfg d
 	userID := req.From.ID
 	profile := domain.UserProfile{
 		UserID:       req.From.ID,
-		IsBot:        req.From.IsBot,
 		FirstName:    req.From.FirstName,
 		LastName:     req.From.LastName,
 		Username:     req.From.Username,

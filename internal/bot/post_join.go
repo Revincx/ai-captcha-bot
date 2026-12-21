@@ -270,7 +270,6 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 	if !s.shouldUseAI(groupCfg) {
 		profile := domain.UserProfile{
 			UserID:       user.ID,
-			IsBot:        user.IsBot,
 			FirstName:    user.FirstName,
 			LastName:     user.LastName,
 			Username:     user.Username,

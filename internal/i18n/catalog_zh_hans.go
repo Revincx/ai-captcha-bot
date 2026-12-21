@@ -88,6 +88,8 @@ var catalogZhHans = map[Key]string{
 	KeyCmdForceCaptchaInvalid:     "参数不对，请填写: <code>on</code> 或 <code>off</code>。",
 	KeyCmdForceCaptchaUpdated:     "✅ 已将本群强制人机验证设为: <b>%s</b>",
 	KeyCmdCheckUsage:      "用法: 回复某人的消息发送 /check，或发送 <code>/check &lt;用户ID&gt;</code>。",
+	KeyCmdCheckNotFound:   "⚠️ 找不到这个用户，可能机器人还没见过他，或者用户 ID 不存在。",
+	KeyCmdCheckNotUser:    "⚠️ 只能检查普通用户，不支持检查机器人、频道或群组。",
 	KeyCmdCheckFailed:     "⚠️ 检查失败，请稍后再试。",
 	KeyCmdCheckAIDisabled: "ℹ️ 当前未开启智能评分，所有验证均直接使用人机验证，无法试测评分结果。",
 	KeyCmdCacheStats: "<b>🗄️ 缓存状态</b>\n开关: %s | 缓存时长: %s | 匹配方式: %s\n本群当前缓存: <b>%d</b> 条\n\n" +

@@ -63,7 +63,7 @@
         "Clearly human: natural consistent identity signals typical of a real person.",
         "Likely human: mostly normal profile with minimal missing fields.",
         "Uncertain: sparse or mildly generic profile that could be either a private human or an inactive account.",
-        "Likely bot/burner: strong automated naming, mass-account patterns, suspicious metadata combinations, or is_bot=true.",
+        "Likely bot/burner: strong automated naming, mass-account patterns, or suspicious metadata combinations.",
         "Definite bot/scraper: unmistakable automated script/crawler/mass-registered fake account."
       ]
     },

@@ -104,15 +104,28 @@ def test_build_request_parity_and_prompt_injection() -> None:
     end = text.rindex("\n</untrusted_telegram_user_profile>")
     parsed = json.loads(text[start:end])
     assert parsed["account_id_digits"] == 9
-    assert parsed["has_username"] is False
-    assert parsed["has_bio"] is True
-    assert parsed["has_personal_chat"] is True
-    assert parsed["has_business_intro"] is False
-    assert parsed["has_avatar_image"] is False
-    assert parsed["profile_audio_count"] == 0
-    assert parsed["profile_gift_count"] == 0
-    assert "first_profile_audio_title" not in parsed
-    assert "username" not in parsed  # omitempty parity
+    assert parsed["profile_photo_count"] == 0
+    for removed in (
+        "is_bot",
+        "has_username",
+        "has_bio",
+        "has_personal_chat",
+        "has_business_intro",
+        "has_avatar_image",
+        "avatar_mime_type",
+        "added_to_attachment_menu",
+        "accent_color_id",
+        "profile_accent_color_id",
+        "invite_link",
+        "join_source",
+        "is_premium",
+        "has_emoji_status",
+        "profile_audio_count",
+        "profile_gift_count",
+        "first_profile_audio_title",
+        "username",
+    ):
+        assert removed not in parsed, f"unexpected key {removed!r} in sparse payload"
 
     rich_profile = {
         "user_id": 987654321,
@@ -543,7 +556,8 @@ def test_optional_avatar_formats_and_redaction(tmp_path: Path) -> None:
         req = eb.build_decision_request(prompt_cfg, group_cfg, prof, "gemini-decision-2", base_dir=tmp_path)
         assert len(req.input_parts) == 1
         assert "avatar_risk" not in req.questions
-        assert '"has_avatar_image": false' in req.input_parts[0].text
+        assert "has_avatar_image" not in req.input_parts[0].text
+        assert prompt_cfg.input_template.avatar_attached_note not in req.input_parts[0].text
 
     # Supported positive avatar shapes (also verifies profile_photo_count defaults to 1)
     for prof in (
@@ -562,7 +576,8 @@ def test_optional_avatar_formats_and_redaction(tmp_path: Path) -> None:
         assert req.input_parts[1].mime_type == "image/png"
         assert req.input_parts[1].data == TINY_PNG
         assert "avatar_risk" in req.questions
-        assert '"has_avatar_image": true' in req.input_parts[0].text
+        assert "has_avatar_image" not in req.input_parts[0].text
+        assert prompt_cfg.input_template.avatar_attached_note in req.input_parts[0].text
         assert '"profile_photo_count": 1' in req.input_parts[0].text
 
     # Explicit profile_photo_count preserved

@@ -220,30 +220,10 @@ func (s *Service) handleCheckCommand(ctx *th.Context, msg telego.Message) error 
 		return nil
 	}
 
-	var targetUser telego.User
 	_, _, args := tu.ParseCommand(msg.Text)
-	switch {
-	case msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil:
-		targetUser = *msg.ReplyToMessage.From
-	case len(args) > 0:
-		uid, parseErr := strconv.ParseInt(args[0], 10, 64)
-		if parseErr != nil {
-			s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdCheckUsage))
-			return nil
-		}
-		targetUser.ID = uid
-		if member, err := s.bot.GetChatMember(ctx, &telego.GetChatMemberParams{
-			ChatID: telego.ChatID{ID: msg.Chat.ID},
-			UserID: uid,
-		}); err == nil && member != nil {
-			targetUser = member.MemberUser()
-		} else if fullInfo, err := s.bot.GetChat(ctx, &telego.GetChatParams{ChatID: telego.ChatID{ID: uid}}); err == nil && fullInfo != nil {
-			targetUser.FirstName = fullInfo.FirstName
-			targetUser.LastName = fullInfo.LastName
-			targetUser.Username = fullInfo.Username
-		}
-	default:
-		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCmdCheckUsage))
+	targetUser, errKey := s.resolveCheckTarget(ctx, msg.Chat.ID, msg, args)
+	if errKey != "" {
+		s.replyHTML(ctx, msg, i18n.T(loc, errKey))
 		return nil
 	}
 
@@ -269,6 +249,80 @@ func (s *Service) handleCheckCommand(ctx *th.Context, msg telego.Message) error 
 	)
 	s.replyHTML(ctx, msg, FormatEvaluationReportWithFallback(loc, profile, res, s.isWebCaptchaEnabled()))
 	return nil
+}
+
+// isTelegramSystemUser reports synthetic Telegram placeholder accounts used for channel posts
+// and anonymous group admins (Telegram=777000, GroupAnonymousBot=1087968824, Channel_Bot=136817688).
+func isTelegramSystemUser(userID int64) bool {
+	switch userID {
+	case 777000, 1087968824, 136817688:
+		return true
+	default:
+		return false
+	}
+}
+
+func hasResolvableUserIdentity(firstName, username string) bool {
+	return strings.TrimSpace(firstName) != "" || strings.TrimSpace(username) != ""
+}
+
+// resolveCheckTarget validates and resolves the target Telegram user for /check.
+// It rejects bots, channels/groups (including anonymous/linked-channel messages and negative chat IDs),
+// and numeric IDs that the bot cannot resolve (e.g., unseen or non-existent users).
+func (s *Service) resolveCheckTarget(ctx context.Context, chatID int64, msg telego.Message, args []string) (telego.User, i18n.Key) {
+	if len(args) > 0 {
+		uid, parseErr := strconv.ParseInt(args[0], 10, 64)
+		if parseErr != nil {
+			return telego.User{}, i18n.KeyCmdCheckUsage
+		}
+		if uid <= 0 || isTelegramSystemUser(uid) {
+			return telego.User{}, i18n.KeyCmdCheckNotUser
+		}
+		if member, err := s.bot.GetChatMember(ctx, &telego.GetChatMemberParams{
+			ChatID: telego.ChatID{ID: chatID},
+			UserID: uid,
+		}); err == nil && member != nil {
+			u := member.MemberUser()
+			if u.IsBot || isTelegramSystemUser(u.ID) {
+				return telego.User{}, i18n.KeyCmdCheckNotUser
+			}
+			if u.ID > 0 && hasResolvableUserIdentity(u.FirstName, u.Username) {
+				return u, ""
+			}
+		}
+		if fullInfo, err := s.bot.GetChat(ctx, &telego.GetChatParams{
+			ChatID: telego.ChatID{ID: uid},
+		}); err == nil && fullInfo != nil {
+			if fullInfo.Type != telego.ChatTypePrivate {
+				return telego.User{}, i18n.KeyCmdCheckNotUser
+			}
+			if hasResolvableUserIdentity(fullInfo.FirstName, fullInfo.Username) {
+				return telego.User{
+					ID:        uid,
+					FirstName: fullInfo.FirstName,
+					LastName:  fullInfo.LastName,
+					Username:  fullInfo.Username,
+				}, ""
+			}
+		}
+		return telego.User{}, i18n.KeyCmdCheckNotFound
+	}
+
+	if msg.ReplyToMessage != nil {
+		reply := msg.ReplyToMessage
+		if reply.SenderChat != nil || reply.From == nil {
+			return telego.User{}, i18n.KeyCmdCheckNotUser
+		}
+		if reply.From.IsBot || isTelegramSystemUser(reply.From.ID) {
+			return telego.User{}, i18n.KeyCmdCheckNotUser
+		}
+		if reply.From.ID <= 0 || !hasResolvableUserIdentity(reply.From.FirstName, reply.From.Username) {
+			return telego.User{}, i18n.KeyCmdCheckNotFound
+		}
+		return *reply.From, ""
+	}
+
+	return telego.User{}, i18n.KeyCmdCheckUsage
 }
 
 func (s *Service) handleCacheCommand(ctx *th.Context, msg telego.Message) error {

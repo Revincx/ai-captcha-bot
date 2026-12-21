@@ -97,6 +97,8 @@ const (
 	KeyCmdForceCaptchaInvalid     Key = "cmd.force_captcha.invalid"
 	KeyCmdForceCaptchaUpdated     Key = "cmd.force_captcha.updated"
 	KeyCmdCheckUsage      Key = "cmd.check.usage"
+	KeyCmdCheckNotFound   Key = "cmd.check.not_found"
+	KeyCmdCheckNotUser    Key = "cmd.check.not_user"
 	KeyCmdCheckFailed     Key = "cmd.check.failed"
 	KeyCmdCheckAIDisabled Key = "cmd.check.ai_disabled"
 	KeyCmdCacheStats      Key = "cmd.cache.stats"

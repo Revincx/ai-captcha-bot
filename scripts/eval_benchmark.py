@@ -1041,19 +1041,22 @@ def _build_untrusted_profile_payload(
     has_avatar: bool,
     avatar_mime: str,
 ) -> Dict[str, Any]:
+    _ = avatar_mime
     user_id = int(profile.get("user_id", 0) or 0)
     first_name = str(profile.get("first_name", "") or "")
     last_name = str(profile.get("last_name", "") or "")
     username = str(profile.get("username", "") or "")
     language_code = str(profile.get("language_code", "") or "")
     bio = str(profile.get("bio", "") or "")
-    active_usernames = profile.get("active_usernames") or []
+    raw_active = [str(u) for u in (profile.get("active_usernames") or []) if str(u)]
+    active_usernames = (
+        []
+        if len(raw_active) == 1 and raw_active[0].lower() == username.lower()
+        else raw_active
+    )
     birthdate = str(profile.get("birthdate", "") or "")
     personal_chat = profile.get("personal_chat")
     business_intro = profile.get("business_intro")
-    accent_color_id = profile.get("accent_color_id")
-    profile_accent_color_id = profile.get("profile_accent_color_id")
-    invite_link = profile.get("invite_link")
     raw_ppc = profile.get("profile_photo_count")
     if raw_ppc is None:
         profile_photo_count = 1 if has_avatar else 0
@@ -1064,55 +1067,44 @@ def _build_untrusted_profile_payload(
     if profile_audio_count == 0 and first_profile_audio_title.strip():
         profile_audio_count = 1
     profile_gift_count = int(profile.get("profile_gift_count", 0) or 0)
-    join_source = str(profile.get("join_source", "") or "benchmark")
 
     # Preserve Go struct JSON field order & omitempty semantics.
     u: Dict[str, Any] = {
         "user_id": user_id,
         "account_id_digits": len(str(user_id)),
-        "is_bot": bool(profile.get("is_bot", False)),
         "first_name": first_name,
     }
     if last_name:
         u["last_name"] = last_name
     if username:
         u["username"] = username
-    u["has_username"] = bool(username.strip())
     if language_code:
         u["language_code"] = language_code
-    u["is_premium"] = bool(profile.get("is_premium", False))
-    u["added_to_attachment_menu"] = bool(profile.get("added_to_attachment_menu", False))
+    if bool(profile.get("is_premium", False)):
+        u["is_premium"] = True
     if bio:
         u["bio"] = bio
-    u["has_bio"] = bool(bio.strip())
     if active_usernames:
-        u["active_usernames"] = list(active_usernames)
+        u["active_usernames"] = active_usernames
     if birthdate:
         u["birthdate"] = birthdate
     if personal_chat is not None:
         u["personal_chat"] = personal_chat
-    u["has_personal_chat"] = personal_chat is not None
     if business_intro is not None:
         u["business_intro"] = business_intro
-    u["has_business_intro"] = business_intro is not None
-    u["has_emoji_status"] = bool(profile.get("has_emoji_status", False))
-    if accent_color_id is not None:
-        u["accent_color_id"] = int(accent_color_id)
-    if profile_accent_color_id is not None:
-        u["profile_accent_color_id"] = int(profile_accent_color_id)
-    u["has_private_forwards"] = bool(profile.get("has_private_forwards", False))
-    u["has_restricted_voice_and_video"] = bool(profile.get("has_restricted_voice_and_video", False))
-    if invite_link is not None:
-        u["invite_link"] = invite_link
+    if bool(profile.get("has_emoji_status", False)):
+        u["has_emoji_status"] = True
+    if bool(profile.get("has_private_forwards", False)):
+        u["has_private_forwards"] = True
+    if bool(profile.get("has_restricted_voice_and_video", False)):
+        u["has_restricted_voice_and_video"] = True
     u["profile_photo_count"] = profile_photo_count
-    u["has_avatar_image"] = has_avatar
-    if has_avatar and avatar_mime:
-        u["avatar_mime_type"] = avatar_mime
-    u["profile_audio_count"] = profile_audio_count
+    if profile_audio_count > 0:
+        u["profile_audio_count"] = profile_audio_count
     if first_profile_audio_title:
         u["first_profile_audio_title"] = first_profile_audio_title
-    u["profile_gift_count"] = profile_gift_count
-    u["join_source"] = join_source
+    if profile_gift_count > 0:
+        u["profile_gift_count"] = profile_gift_count
     return u
 
 
