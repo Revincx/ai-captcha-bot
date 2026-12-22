@@ -270,7 +270,7 @@ func TestExpirePending_PostJoinKicksNeverBans_AndJoinRequestDeclines(t *testing.
 	}
 }
 
-func TestGuardBotJoinRequest_ApproveAndBorderline(t *testing.T) {
+func TestGuardBotJoinRequest_ApproveRejectBorderlineAndFallbacks(t *testing.T) {
 	ctx := context.Background()
 	mockTG := newMockTelegramAPI(t)
 	tgBot := mockTG.newBot(t)
@@ -284,9 +284,13 @@ func TestGuardBotJoinRequest_ApproveAndBorderline(t *testing.T) {
 		aiMu.Unlock()
 		score := 0.05
 		overall := "safe"
-		if mode == "borderline" {
+		switch mode {
+		case "borderline":
 			score = 0.55
 			overall = "suspicious"
+		case "reject":
+			score = 0.95
+			overall = "high_risk"
 		}
 		resp := map[string]any{
 			"model": "gemini-decision-2",
@@ -352,6 +356,7 @@ func TestGuardBotJoinRequest_ApproveAndBorderline(t *testing.T) {
 	}
 	eval := evaluator.New(registry, nil, false, 5*time.Second, slog.Default())
 	svc := NewService(tgBot, cfg, st, nil, registry, eval, nil, slog.Default())
+	svc.SetFallbackHandler(NewWebCaptchaFallbackHandler(tgBot, st.Pending, cfg.WebCaptcha, svc.BotUsername, slog.Default()))
 
 	groupCfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
 		Mode:                       domain.ModeJoinRequest,
@@ -367,42 +372,79 @@ func TestGuardBotJoinRequest_ApproveAndBorderline(t *testing.T) {
 		BorderlineThreshold:        0.4,
 		BorderlineAction:           domain.BorderlinePending,
 		ErrorPolicy:                domain.ErrorPolicyPending,
+		BotLanguage:                "zh-hans",
 	})
 	_ = st.Groups.Save(ctx, groupCfg)
 
-	// Case 1: AI approves -> sendChatJoinRequestWebApp + answerChatJoinRequestQuery("approve"), status=approved
+	// Case 1: AI approves -> NO sendChatJoinRequestWebApp, NO DM, answerChatJoinRequestQuery("approve"), no pending row
 	aiMu.Lock()
 	aiMode = "approve"
 	aiMu.Unlock()
+	mockTG.resetCalls()
 	_ = svc.handleGuardBotJoinRequest(ctx, groupCfg, telego.ChatJoinRequest{
 		Chat:       telego.Chat{ID: -1001, Title: "Mock Group"},
 		From:       telego.User{ID: 501, FirstName: "GoodUser"},
 		UserChatID: 5010,
 		QueryID:    "jrq_good",
 	})
-	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 1 {
-		t.Fatalf("expected sendChatJoinRequestWebApp called")
+	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 0 {
+		t.Fatalf("direct AI approve must NOT launch Mini App, got %+v", mockTG.findCalls("sendChatJoinRequestWebApp"))
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 {
+		t.Fatalf("direct AI approve in Guard Mode must NOT send DM, got %+v", mockTG.findCalls("sendMessage"))
 	}
 	answers := mockTG.findCalls("answerChatJoinRequestQuery")
 	if len(answers) != 1 || answers[0].body["result"] != "approve" {
 		t.Fatalf("expected guard approve, got %+v", answers)
 	}
+	if _, ok, err := st.Pending.GetActiveOrEvaluating(ctx, -1001, 501); err != nil || ok {
+		t.Fatalf("expected no pending row on direct approve, ok=%v err=%v", ok, err)
+	}
 
-	// Case 2: AI borderline -> sendChatJoinRequestWebApp, status stays active pending (no answer yet)
+	// Case 2: AI rejects -> NO sendChatJoinRequestWebApp, NO DM, answerChatJoinRequestQuery("decline"), no pending row
+	aiMu.Lock()
+	aiMode = "reject"
+	aiMu.Unlock()
+	mockTG.resetCalls()
+	_ = svc.handleGuardBotJoinRequest(ctx, groupCfg, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: -1001, Title: "Mock Group"},
+		From:       telego.User{ID: 503, FirstName: "SpamUser"},
+		UserChatID: 5030,
+		QueryID:    "jrq_spam",
+	})
+	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 0 {
+		t.Fatalf("direct AI reject must NOT launch Mini App, got %+v", mockTG.findCalls("sendChatJoinRequestWebApp"))
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 {
+		t.Fatalf("direct AI reject in Guard Mode must NOT send DM, got %+v", mockTG.findCalls("sendMessage"))
+	}
+	answers = mockTG.findCalls("answerChatJoinRequestQuery")
+	if len(answers) != 1 || answers[0].body["result"] != "decline" {
+		t.Fatalf("expected guard decline, got %+v", answers)
+	}
+	if _, ok, err := st.Pending.GetActiveOrEvaluating(ctx, -1001, 503); err != nil || ok {
+		t.Fatalf("expected no pending row on direct reject, ok=%v err=%v", ok, err)
+	}
+
+	// Case 3: AI borderline -> launches Mini App via sendChatJoinRequestWebApp, status stays active pending (no answer yet)
 	aiMu.Lock()
 	aiMode = "borderline"
 	aiMu.Unlock()
+	mockTG.resetCalls()
 	_ = svc.handleGuardBotJoinRequest(ctx, groupCfg, telego.ChatJoinRequest{
 		Chat:       telego.Chat{ID: -1001, Title: "Mock Group"},
 		From:       telego.User{ID: 502, FirstName: "UncertainUser"},
 		UserChatID: 5020,
 		QueryID:    "jrq_border",
 	})
-	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 2 {
-		t.Fatalf("expected second sendChatJoinRequestWebApp call")
+	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 1 {
+		t.Fatalf("expected sendChatJoinRequestWebApp called once for borderline, got %d", len(mockTG.findCalls("sendChatJoinRequestWebApp")))
 	}
-	if len(mockTG.findCalls("answerChatJoinRequestQuery")) != 1 {
+	if len(mockTG.findCalls("answerChatJoinRequestQuery")) != 0 {
 		t.Fatalf("borderline guard request must wait for Turnstile, not answer immediately")
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 {
+		t.Fatalf("borderline guard request with valid query must NOT send DM, got %+v", mockTG.findCalls("sendMessage"))
 	}
 	p, ok, err := st.Pending.GetActive(ctx, -1001, 502)
 	if err != nil || !ok || p.QueryID != "jrq_border" || p.Reason != string(FallbackReasonBorderline) {
@@ -414,8 +456,329 @@ func TestGuardBotJoinRequest_ApproveAndBorderline(t *testing.T) {
 		t.Fatalf("ResolvePending guard: %v", err)
 	}
 	answers = mockTG.findCalls("answerChatJoinRequestQuery")
-	if len(answers) != 2 || answers[1].body["chat_join_request_query_id"] != "jrq_border" || answers[1].body["result"] != "approve" {
-		t.Fatalf("expected second guard approve after ResolvePending, got %+v", answers)
+	if len(answers) != 1 || answers[0].body["chat_join_request_query_id"] != "jrq_border" || answers[0].body["result"] != "approve" {
+		t.Fatalf("expected guard approve after ResolvePending, got %+v", answers)
+	}
+
+	// Case 4a: Guard query expired during AI approve -> fallback to approveChatJoinRequest, no DM
+	aiMu.Lock()
+	aiMode = "approve"
+	aiMu.Unlock()
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "answerChatJoinRequestQuery" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: QUERY_ID_INVALID"}`, true
+		}
+		return 0, "", false
+	})
+	_ = svc.handleGuardBotJoinRequest(ctx, groupCfg, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: -1001, Title: "Mock Group"},
+		From:       telego.User{ID: 504, FirstName: "SlowApproveUser"},
+		UserChatID: 5040,
+		QueryID:    "jrq_expired_approve",
+	})
+	if len(mockTG.findCalls("approveChatJoinRequest")) != 1 {
+		t.Fatalf("expected fallback approveChatJoinRequest on QUERY_ID_INVALID")
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 {
+		t.Fatalf("expected no DM on approve fallback, got %+v", mockTG.findCalls("sendMessage"))
+	}
+
+	// Case 4b: Guard query expired during AI reject -> fallback to declineChatJoinRequest, no DM
+	aiMu.Lock()
+	aiMode = "reject"
+	aiMu.Unlock()
+	mockTG.resetCalls()
+	_ = svc.handleGuardBotJoinRequest(ctx, groupCfg, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: -1001, Title: "Mock Group"},
+		From:       telego.User{ID: 505, FirstName: "SlowRejectUser"},
+		UserChatID: 5050,
+		QueryID:    "jrq_expired_reject",
+	})
+	if len(mockTG.findCalls("declineChatJoinRequest")) != 1 {
+		t.Fatalf("expected fallback declineChatJoinRequest on QUERY_ID_INVALID")
+	}
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 0 {
+		t.Fatalf("expected NO DM after decline fallback, got %+v", sends)
+	}
+
+	// Case 4c: Guard query expired during AI borderline -> fallback to DM Web Captcha with cleared QueryID
+	aiMu.Lock()
+	aiMode = "borderline"
+	aiMu.Unlock()
+	mockTG.resetCalls()
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "sendChatJoinRequestWebApp" {
+			return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"Bad Request: QUERY_ID_INVALID"}`, true
+		}
+		return 0, "", false
+	})
+	_ = svc.handleGuardBotJoinRequest(ctx, groupCfg, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: -1001, Title: "Mock Group"},
+		From:       telego.User{ID: 506, FirstName: "SlowBorderUser"},
+		UserChatID: 5060,
+		QueryID:    "jrq_expired_border",
+	})
+	sends := mockTG.findCalls("sendMessage")
+	if len(sends) != 1 {
+		t.Fatalf("expected DM web captcha fallback when sendChatJoinRequestWebApp returns QUERY_ID_INVALID, got %+v", sends)
+	}
+	rawKB, _ := json.Marshal(sends[0].body["reply_markup"])
+	if !strings.Contains(string(rawKB), `"web_app"`) {
+		t.Fatalf("expected web_app button in DM fallback, got %s", rawKB)
+	}
+	pFallback, ok, err := st.Pending.GetActive(ctx, -1001, 506)
+	if err != nil || !ok || pFallback.QueryID != "" || pFallback.MessageID != 777 {
+		t.Fatalf("expected active DM fallback pending record with empty QueryID, got ok=%v p=%+v err=%v", ok, pFallback, err)
+	}
+}
+
+func TestNonGuardGroupJoinRequest_DMOnlyOnCaptcha(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	mockTG := newMockTelegramAPI(t)
+	tgBot := mockTG.newBot(t)
+
+	var aiMu sync.Mutex
+	var aiMode string
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		aiMu.Lock()
+		mode := aiMode
+		aiMu.Unlock()
+		if mode == "error" {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"upstream failed"}`))
+			return
+		}
+		spam := 0.05
+		overall := "safe"
+		switch mode {
+		case "reject":
+			spam = 0.95
+			overall = "high_risk"
+		case "borderline":
+			spam = 0.55
+			overall = "suspicious"
+		}
+		resp := map[string]any{
+			"model": "gemini-decision-2",
+			"answers": map[string]any{
+				"spam_score": map[string]any{
+					"type":          "score",
+					"score":         spam * 4,
+					"confidence":    0.95,
+					"probabilities": map[string]float64{"0": 1 - spam, "4": spam},
+				},
+				"crawling_bot_score": map[string]any{
+					"type":          "score",
+					"score":         0.1,
+					"confidence":    0.95,
+					"probabilities": map[string]float64{"0": 0.95, "4": 0.05},
+				},
+				"profile_authenticity_score": map[string]any{
+					"type":          "score",
+					"score":         3.5,
+					"confidence":    0.9,
+					"probabilities": map[string]float64{"4": 0.9, "0": 0.1},
+				},
+				"overall_risk": map[string]any{
+					"type":          "choice",
+					"choice":        overall,
+					"confidence":    0.9,
+					"probabilities": map[string]float64{overall: 0.9},
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer aiSrv.Close()
+
+	aiOn := true
+	cfg := &config.Config{
+		Telegram: config.TelegramConfig{Token: "123456:mock_token", DownloadTimeout: 2 * time.Second},
+		AI: config.AIConfig{
+			Enabled:         &aiOn,
+			DefaultProvider: "gemini",
+			Timeout:         5 * time.Second,
+			Providers: map[string]config.ProviderConfig{
+				"gemini": {Type: config.ProviderGemini, Model: "gemini-decision-2", APIKey: "k", BaseURL: aiSrv.URL},
+			},
+		},
+		WebCaptcha: config.WebCaptchaConfig{
+			Enabled:      true,
+			PublicURL:    "https://cap.example.com",
+			GuardBotMode: false,
+			ChallengeTTL: 5 * time.Minute,
+			OnTimeout:    config.WebCaptchaOnTimeoutReject,
+		},
+	}
+
+	registry, err := provider.NewRegistry(ctx, cfg.AI, aiSrv.Client(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	eval := evaluator.New(registry, nil, false, 5*time.Second, slog.Default())
+	svc := NewService(tgBot, cfg, st, nil, registry, eval, nil, slog.Default())
+	svc.SetFallbackHandler(NewWebCaptchaFallbackHandler(tgBot, st.Pending, cfg.WebCaptcha, svc.BotUsername, slog.Default()))
+
+	groupID := int64(-100991)
+	groupCfg := domain.DefaultGroupConfig(groupID, domain.GroupDefaults{
+		Mode:                       domain.ModeJoinRequest,
+		EnableSpam:                 true,
+		EnableCrawlingBot:          true,
+		EnableAuthenticity:         true,
+		WeightSpam:                 0.5,
+		WeightCrawlingBot:          0.3,
+		WeightAuthenticity:         0.2,
+		SpamRejectThreshold:        0.8,
+		CrawlingBotRejectThreshold: 0.8,
+		CompositeRejectThreshold:   0.75,
+		BorderlineThreshold:        0.4,
+		BorderlineAction:           domain.BorderlinePending,
+		ErrorPolicy:                domain.ErrorPolicyPending,
+		BotLanguage:                "zh-hans",
+	})
+	_ = st.Groups.Save(ctx, groupCfg)
+
+	dispatchJR := func(s *Service, req telego.ChatJoinRequest) {
+		t.Helper()
+		done := make(chan struct{})
+		ch := make(chan telego.Update, 1)
+		ch <- telego.Update{UpdateID: 1, ChatJoinRequest: &req}
+		close(ch)
+		h, err := th.NewBotHandler(s.bot, ch)
+		if err != nil {
+			t.Fatalf("NewBotHandler: %v", err)
+		}
+		h.Use(func(c *th.Context, u telego.Update) error {
+			defer close(done)
+			return c.Next(u)
+		})
+		s.registerHandlers(h)
+		if err := h.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timeout waiting for join_request handler")
+		}
+	}
+
+	// 1. AI Approve -> approveChatJoinRequest, NO DM
+	aiMu.Lock()
+	aiMode = "approve"
+	aiMu.Unlock()
+	mockTG.resetCalls()
+	dispatchJR(svc, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: groupID, Type: telego.ChatTypeSupergroup, Title: "Test Group"},
+		From:       telego.User{ID: 9101, FirstName: "GoodUser"},
+		UserChatID: 91010,
+	})
+	if len(mockTG.findCalls("approveChatJoinRequest")) != 1 {
+		t.Fatalf("expected approveChatJoinRequest called once")
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 {
+		t.Fatalf("expected NO DM on direct AI approve, got %+v", mockTG.findCalls("sendMessage"))
+	}
+
+	// 2. AI Reject -> declineChatJoinRequest, NO DM
+	aiMu.Lock()
+	aiMode = "reject"
+	aiMu.Unlock()
+	mockTG.resetCalls()
+	dispatchJR(svc, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: groupID, Type: telego.ChatTypeSupergroup, Title: "Test Group"},
+		From:       telego.User{ID: 9102, FirstName: "SpamUser"},
+		UserChatID: 91020,
+	})
+	if len(mockTG.findCalls("declineChatJoinRequest")) != 1 {
+		t.Fatalf("expected declineChatJoinRequest called once")
+	}
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 0 {
+		t.Fatalf("expected NO DM on direct AI reject, got %+v", sends)
+	}
+
+	// 3. AI Borderline with BorderlineReject -> declineChatJoinRequest, NO DM
+	aiMu.Lock()
+	aiMode = "borderline"
+	aiMu.Unlock()
+	groupCfg.BorderlineAction = domain.BorderlineReject
+	_ = st.Groups.Save(ctx, groupCfg)
+	mockTG.resetCalls()
+	dispatchJR(svc, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: groupID, Type: telego.ChatTypeSupergroup, Title: "Test Group"},
+		From:       telego.User{ID: 9103, FirstName: "BorderRejectUser"},
+		UserChatID: 91030,
+	})
+	if len(mockTG.findCalls("declineChatJoinRequest")) != 1 {
+		t.Fatalf("expected declineChatJoinRequest on borderline reject")
+	}
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 0 {
+		t.Fatalf("expected NO DM on borderline reject, got %+v", sends)
+	}
+
+	// 4. AI Error with ErrorPolicyFailClosed -> declineChatJoinRequest, NO DM
+	aiMu.Lock()
+	aiMode = "error"
+	aiMu.Unlock()
+	groupCfg.BorderlineAction = domain.BorderlinePending
+	groupCfg.ErrorPolicy = domain.ErrorPolicyFailClosed
+	_ = st.Groups.Save(ctx, groupCfg)
+	mockTG.resetCalls()
+	dispatchJR(svc, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: groupID, Type: telego.ChatTypeSupergroup, Title: "Test Group"},
+		From:       telego.User{ID: 9104, FirstName: "FailClosedUser"},
+		UserChatID: 91040,
+	})
+	if len(mockTG.findCalls("declineChatJoinRequest")) != 1 {
+		t.Fatalf("expected declineChatJoinRequest on fail_closed")
+	}
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 0 {
+		t.Fatalf("expected NO DM on fail_closed, got %+v", sends)
+	}
+
+	// 5. AI Borderline with BorderlinePending + Web Captcha enabled -> sends Web Captcha DM
+	aiMu.Lock()
+	aiMode = "borderline"
+	aiMu.Unlock()
+	groupCfg.ErrorPolicy = domain.ErrorPolicyPending
+	_ = st.Groups.Save(ctx, groupCfg)
+	mockTG.resetCalls()
+	dispatchJR(svc, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: groupID, Type: telego.ChatTypeSupergroup, Title: "Test Group"},
+		From:       telego.User{ID: 9105, FirstName: "BorderCapUser"},
+		UserChatID: 91050,
+	})
+	sends := mockTG.findCalls("sendMessage")
+	if len(sends) != 1 {
+		t.Fatalf("expected Web Captcha DM on borderline pending, got %+v", sends)
+	}
+	rawKB, _ := json.Marshal(sends[0].body["reply_markup"])
+	if !strings.Contains(string(rawKB), `"web_app"`) {
+		t.Fatalf("expected web_app button in DM, got %s", rawKB)
+	}
+
+	// 6. AI Borderline with Web Captcha disabled -> keeps pending, sends NO DM
+	svcNoCap := NewService(tgBot, &config.Config{
+		Telegram:   cfg.Telegram,
+		AI:         cfg.AI,
+		WebCaptcha: config.WebCaptchaConfig{Enabled: false},
+	}, st, nil, registry, eval, NewKeepPendingFallbackHandler(), slog.Default())
+	mockTG.resetCalls()
+	dispatchJR(svcNoCap, telego.ChatJoinRequest{
+		Chat:       telego.Chat{ID: groupID, Type: telego.ChatTypeSupergroup, Title: "Test Group"},
+		From:       telego.User{ID: 9106, FirstName: "KeepPendingUser"},
+		UserChatID: 91060,
+	})
+	if len(mockTG.findCalls("sendMessage")) != 0 {
+		t.Fatalf("expected NO DM when web captcha is disabled on borderline, got %+v", mockTG.findCalls("sendMessage"))
 	}
 }
 

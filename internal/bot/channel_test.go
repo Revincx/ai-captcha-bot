@@ -469,7 +469,7 @@ func TestDMConnection_ChannelAndGroupWorkflow(t *testing.T) {
 	}
 }
 
-func TestChannelJoinRequest_NoGuardModeAndDMOnlyOnCaptchaOrReject(t *testing.T) {
+func TestChannelJoinRequest_NoGuardModeAndDMOnlyOnCaptcha(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.NewSQLite(":memory:")
 	if err != nil {
@@ -626,7 +626,7 @@ func TestChannelJoinRequest_NoGuardModeAndDMOnlyOnCaptchaOrReject(t *testing.T) 
 		t.Fatalf("expected NO DM on direct AI approval for channel, got %+v", mockTG.findCalls("sendMessage"))
 	}
 
-	// 2. AI Reject: declines via standard API + sends channel rejection DM!
+	// 2. AI Reject: declines via standard API, NO DM!
 	aiMu.Lock()
 	aiMode = "reject"
 	aiMu.Unlock()
@@ -640,9 +640,8 @@ func TestChannelJoinRequest_NoGuardModeAndDMOnlyOnCaptchaOrReject(t *testing.T) 
 	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 0 || len(mockTG.findCalls("declineChatJoinRequest")) != 1 {
 		t.Fatalf("expected standard decline for rejected channel request")
 	}
-	sends := mockTG.findCalls("sendMessage")
-	if len(sends) != 1 || int64(sends[0].body["chat_id"].(float64)) != 8020 || !strings.Contains(sends[0].body["text"].(string), "频道") {
-		t.Fatalf("expected single channel rejection DM, got %+v", sends)
+	if sends := mockTG.findCalls("sendMessage"); len(sends) != 0 {
+		t.Fatalf("expected NO DM on direct AI rejection for channel, got %+v", sends)
 	}
 
 	// 3. AI Borderline + Web Captcha enabled: sends channel Web Captcha DM (no initial evaluating DM), then resolves cleanly.
@@ -659,7 +658,7 @@ func TestChannelJoinRequest_NoGuardModeAndDMOnlyOnCaptchaOrReject(t *testing.T) 
 	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 0 {
 		t.Fatal("channel borderline must not use Guard Bot popup")
 	}
-	sends = mockTG.findCalls("sendMessage")
+	sends := mockTG.findCalls("sendMessage")
 	if len(sends) != 1 || !strings.Contains(sends[0].body["text"].(string), "频道人机验证") {
 		t.Fatalf("expected channel Web Captcha DM, got %+v", sends)
 	}

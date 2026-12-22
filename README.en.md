@@ -92,7 +92,7 @@ The panel covers: mode, threshold presets (lenient / standard / strict) and fine
 With `web_captcha.enabled`, the bot also listens on `web_captcha.listen_addr` (default `:8081`). It can terminate TLS itself or sit behind a reverse proxy (set `trust_proxy_headers: true`).
 
 - **Triggers**: with `ai.enabled: false`, every join uses Web Captcha. Otherwise it triggers only when the AI result is `borderline` / `api_error` / `timeout` and the group policy is `pending`. Without `web_captcha`, those users stay pending in `pending_verifications`.
-- **`join_request`**: by default a WebApp button is sent by private message; with `guard_bot_mode: true` the Mini App pops up immediately via `sendChatJoinRequestWebApp`.
+- **`join_request`**: opens verification only when a human check is needed — in non-Guard mode, a DM WebApp button is sent only when verification is required; with `guard_bot_mode: true`, the Mini App pops up via `sendChatJoinRequestWebApp` only when verification is required. Direct AI approvals and rejections neither pop up a Mini App nor send a DM.
 - **`post_join`**: the muted user receives a `startapp` deep link (configure the Mini App URL in @BotFather).
 - **Timeout and retries**: timeout comes from `web_captcha.challenge_ttl` and can be changed per group via `/setttl` or the panel; up to `max_attempts: 5` tries; `on_timeout: reject` declines the request or kicks the user (never a permanent ban).
 - **Security**: `initData` signature and age checks, `user.id` binding, server-side Turnstile verification, atomic state transitions against replay, and strict CSP.

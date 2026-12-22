@@ -3,17 +3,12 @@ package bot
 import (
 	"context"
 	"errors"
-	"fmt"
-	"html"
-	"strings"
 	"time"
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
-	tu "github.com/mymmrac/telego/telegoutil"
 
 	"github.com/revincx/ai-captcha-bot/internal/domain"
-	"github.com/revincx/ai-captcha-bot/internal/i18n"
 	"github.com/revincx/ai-captcha-bot/internal/store"
 	"github.com/revincx/ai-captcha-bot/internal/webcaptcha"
 )
@@ -102,14 +97,11 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			"reasons", evalRes.Reasons,
 		)
 	case domain.VerdictReject:
-		declineErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
-		})
-		if declineErr != nil {
-			s.logger.WarnContext(ctx, "declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", declineErr)
-		} else if isChannel {
-			s.sendChannelJoinRejectedDM(ctx, groupCfg, req)
+		}); err != nil {
+			s.logger.WarnContext(ctx, "declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 			ChatID:        chatID,
@@ -156,14 +148,11 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 		}
 		action = "approve"
 	case domain.BorderlineReject:
-		declineErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
-		})
-		if declineErr != nil {
-			s.logger.Warn("declineChatJoinRequest (borderline) failed", "chat_id", chatID, "user_id", userID, "err", declineErr)
-		} else if groupCfg.IsChannel() {
-			s.sendChannelJoinRejectedDM(ctx, groupCfg, req)
+		}); err != nil {
+			s.logger.Warn("declineChatJoinRequest (borderline) failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		action = "decline"
 	default:
@@ -227,14 +216,11 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		})
 		action = "fail_open_approve"
 	case domain.ErrorPolicyFailClosed:
-		declineErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
-		})
-		if declineErr != nil {
-			s.logger.WarnContext(ctx, "declineChatJoinRequest (fail_closed) failed", "chat_id", chatID, "user_id", userID, "err", declineErr)
-		} else if groupCfg.IsChannel() {
-			s.sendChannelJoinRejectedDM(ctx, groupCfg, req)
+		}); err != nil {
+			s.logger.WarnContext(ctx, "declineChatJoinRequest (fail_closed) failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		action = "fail_closed_decline"
 	default:
@@ -268,29 +254,6 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		"action", action,
 	)
 	return nil
-}
-
-func (s *Service) sendChannelJoinRejectedDM(ctx context.Context, groupCfg domain.GroupConfig, req telego.ChatJoinRequest) {
-	if s.bot == nil || req.UserChatID == 0 {
-		return
-	}
-	loc := s.resolveLocale(groupCfg, &req.From)
-	title := req.Chat.Title
-	if title == "" {
-		title = s.GetGroupTitle(ctx, req.Chat.ID)
-	}
-	if title == "" {
-		title = fmt.Sprintf("%d", req.Chat.ID)
-	}
-	text := i18n.T(loc, i18n.KeyFallbackDMRejectedChannel, html.EscapeString(title))
-	if _, err := s.bot.SendMessage(ctx, tu.Message(tu.ID(req.UserChatID), text).WithParseMode(telego.ModeHTML)); err != nil {
-		s.logger.DebugContext(ctx, "send channel rejection DM failed",
-			"chat_id", req.Chat.ID,
-			"user_id", req.From.ID,
-			"user_chat_id", req.UserChatID,
-			"err", err,
-		)
-	}
 }
 
 func (s *Service) handleJoinRequestDirectCaptcha(ctx context.Context, groupCfg domain.GroupConfig, req telego.ChatJoinRequest) error {
@@ -342,66 +305,26 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 	pendingID := makePendingID(chatID, userID, domain.ModeJoinRequest)
 	aiEnabled := s.shouldUseAI(groupCfg)
 
-	rawToken, externalRef, err := webcaptcha.GenerateToken()
-	if err != nil {
-		s.logger.ErrorContext(ctx, "guard bot generate token failed", "chat_id", chatID, "user_id", userID, "err", err)
-		return nil
-	}
-
-	initialStatus := store.PendingStatusEvaluating
-	initialReason := "evaluating"
 	if !aiEnabled {
-		initialStatus = store.PendingStatusActive
-		initialReason = string(FallbackReasonDirectCaptcha)
-	}
-
-	expiresAt := time.Now().UTC().Add(s.effectiveChallengeTTL(groupCfg))
-	if err := s.store.Pending.Upsert(ctx, store.PendingVerification{
-		ID:          pendingID,
-		ChatID:      chatID,
-		UserID:      userID,
-		UserChatID:  req.UserChatID,
-		QueryID:     req.QueryID,
-		Mode:        domain.ModeJoinRequest,
-		Reason:      initialReason,
-		Status:      initialStatus,
-		ExternalRef: externalRef,
-		ExpiresAt:   expiresAt,
-	}); err != nil {
-		s.logger.ErrorContext(ctx, "guard bot upsert pending failed", "chat_id", chatID, "user_id", userID, "err", err)
-		return nil
-	}
-
-	// Must invoke sendChatJoinRequestWebApp quickly (Telegram deadline is 10 seconds).
-	verifyURL := webcaptcha.BuildVerifyURL(s.cfg.WebCaptcha.PublicURL, rawToken)
-	if err := s.bot.SendChatJoinRequestWebApp(ctx, &telego.SendChatJoinRequestWebAppParams{
-		ChatJoinRequestQueryID: req.QueryID,
-		WebAppURL:              verifyURL,
-	}); err != nil {
-		s.logger.WarnContext(ctx, "sendChatJoinRequestWebApp failed",
-			"chat_id", chatID,
-			"user_id", userID,
-			"external_ref", externalRef,
-			"ai_enabled", aiEnabled,
-			"err", err,
-		)
-	} else {
-		s.logger.InfoContext(ctx, "guard bot miniapp launched",
-			"chat_id", chatID,
-			"user_id", userID,
-			"external_ref", externalRef,
-			"ai_enabled", aiEnabled,
-		)
-	}
-
-	if !aiEnabled {
+		profile := domain.UserProfile{
+			UserID:       req.From.ID,
+			FirstName:    req.From.FirstName,
+			LastName:     req.From.LastName,
+			Username:     req.From.Username,
+			LanguageCode: req.From.LanguageCode,
+			ChatID:       chatID,
+			ChatTitle:    req.Chat.Title,
+			JoinSource:   "join_request",
+			ObservedAt:   time.Now().UTC(),
+		}
+		action, _ := s.launchGuardWebCaptcha(ctx, groupCfg, req, profile, pendingID, FallbackReasonDirectCaptcha, nil, false)
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
 			ChatID:    chatID,
 			UserID:    userID,
 			Username:  req.From.Username,
 			Mode:      domain.ModeJoinRequest,
 			Verdict:   string(FallbackReasonDirectCaptcha),
-			Action:    "guard_web_captcha",
+			Action:    action,
 			CreatedAt: time.Now().UTC(),
 		})
 		return nil
@@ -413,12 +336,13 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 	var (
 		verdict     string
 		action      string
-		targetStat  string
+		approve     bool
 		needsWebCap bool
 		reason      FallbackReason
 		riskScore   float64
 		fromCache   bool
 		provName    string
+		externalRef string
 	)
 
 	if evalErr != nil {
@@ -435,10 +359,10 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		)
 		switch groupCfg.ErrorPolicy {
 		case domain.ErrorPolicyFailOpen:
-			targetStat = store.PendingStatusApproved
+			approve = true
 			action = "guard_fail_open_approve"
 		case domain.ErrorPolicyFailClosed:
-			targetStat = store.PendingStatusRejected
+			approve = false
 			action = "guard_fail_closed_decline"
 		default:
 			needsWebCap = true
@@ -451,19 +375,19 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		provName = evalRes.ProviderName
 		switch evalRes.Verdict {
 		case domain.VerdictApprove:
-			targetStat = store.PendingStatusApproved
+			approve = true
 			action = "guard_approve"
 		case domain.VerdictReject:
-			targetStat = store.PendingStatusRejected
+			approve = false
 			action = "guard_decline"
 		case domain.VerdictBorderline:
 			reason = FallbackReasonBorderline
 			switch groupCfg.BorderlineAction {
 			case domain.BorderlineApprove:
-				targetStat = store.PendingStatusApproved
+				approve = true
 				action = "guard_approve"
 			case domain.BorderlineReject:
-				targetStat = store.PendingStatusRejected
+				approve = false
 				action = "guard_decline"
 			default:
 				needsWebCap = true
@@ -472,30 +396,11 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		}
 	}
 
-	mu := s.lockPending(pendingID)
-	mu.Lock()
-	defer mu.Unlock()
-
 	if needsWebCap {
-		challengeExp := time.Now().UTC().Add(s.effectiveChallengeTTL(groupCfg))
-		if err := s.store.Pending.Upsert(ctx, store.PendingVerification{
-			ID:          pendingID,
-			ChatID:      chatID,
-			UserID:      userID,
-			UserChatID:  req.UserChatID,
-			QueryID:     req.QueryID,
-			Mode:        domain.ModeJoinRequest,
-			Reason:      string(reason),
-			Status:      store.PendingStatusActive,
-			ExternalRef: externalRef,
-			Result:      evalRes,
-			ExpiresAt:   challengeExp,
-		}); err != nil {
-			s.logger.ErrorContext(ctx, "guard bot activate captcha challenge failed", "chat_id", chatID, "user_id", userID, "err", err)
-		}
+		action, externalRef = s.launchGuardWebCaptcha(ctx, groupCfg, req, profile, pendingID, reason, evalRes, true)
 	} else {
 		answer := "decline"
-		if targetStat == store.PendingStatusApproved {
+		if approve {
 			answer = "approve"
 		}
 		if err := s.bot.AnswerChatJoinRequestQuery(ctx, &telego.AnswerChatJoinRequestQueryParams{
@@ -508,25 +413,32 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 				"result", answer,
 				"err", err,
 			)
-			_, upperDesc, _ := telegramErrInfo(err)
-			switch {
-			case strings.Contains(upperDesc, "USER_ALREADY_PARTICIPANT"):
-				targetStat = store.PendingStatusApproved
-			case strings.Contains(upperDesc, "HIDE_REQUESTER_MISSING"), strings.Contains(upperDesc, "QUERY_ID_INVALID"):
-				if member, ok := s.getChatMemberBestEffort(ctx, chatID, userID); ok {
-					if isActiveChatMember(member) {
-						targetStat = store.PendingStatusApproved
-					} else if member.MemberStatus() == telego.MemberStatusBanned {
-						targetStat = store.PendingStatusRejected
-					} else {
-						targetStat = store.PendingStatusClosed
+			if isQueryIDInvalidError(err) {
+				if approve {
+					if fbErr := s.bot.ApproveChatJoinRequest(ctx, &telego.ApproveChatJoinRequestParams{
+						ChatID: telego.ChatID{ID: chatID},
+						UserID: userID,
+					}); fbErr != nil {
+						s.logger.WarnContext(ctx, "approveChatJoinRequest fallback after guard query invalid failed",
+							"chat_id", chatID,
+							"user_id", userID,
+							"err", fbErr,
+						)
 					}
 				} else {
-					targetStat = store.PendingStatusClosed
+					if fbErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+						ChatID: telego.ChatID{ID: chatID},
+						UserID: userID,
+					}); fbErr != nil {
+						s.logger.WarnContext(ctx, "declineChatJoinRequest fallback after guard query invalid failed",
+							"chat_id", chatID,
+							"user_id", userID,
+							"err", fbErr,
+						)
+					}
 				}
 			}
 		}
-		_, _ = s.store.Pending.TransitionStatus(ctx, pendingID, store.PendingStatusEvaluating, targetStat, externalRef)
 	}
 
 	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
@@ -553,4 +465,90 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		"from_cache", fromCache,
 	)
 	return nil
+}
+
+func (s *Service) launchGuardWebCaptcha(
+	ctx context.Context,
+	groupCfg domain.GroupConfig,
+	req telego.ChatJoinRequest,
+	profile domain.UserProfile,
+	pendingID string,
+	reason FallbackReason,
+	evalRes *domain.EvaluationResult,
+	aiEnabled bool,
+) (string, string) {
+	chatID := req.Chat.ID
+	userID := req.From.ID
+
+	rawToken, externalRef, err := webcaptcha.GenerateToken()
+	if err != nil {
+		s.logger.ErrorContext(ctx, "guard bot generate token failed", "chat_id", chatID, "user_id", userID, "err", err)
+		return "guard_web_captcha", ""
+	}
+
+	mu := s.lockPending(pendingID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	challengeExp := time.Now().UTC().Add(s.effectiveChallengeTTL(groupCfg))
+	if err := s.store.Pending.Upsert(ctx, store.PendingVerification{
+		ID:          pendingID,
+		ChatID:      chatID,
+		UserID:      userID,
+		UserChatID:  req.UserChatID,
+		QueryID:     req.QueryID,
+		Mode:        domain.ModeJoinRequest,
+		Reason:      string(reason),
+		Status:      store.PendingStatusActive,
+		ExternalRef: externalRef,
+		Result:      evalRes,
+		ExpiresAt:   challengeExp,
+	}); err != nil {
+		s.logger.ErrorContext(ctx, "guard bot activate captcha challenge failed", "chat_id", chatID, "user_id", userID, "err", err)
+		return "guard_web_captcha", externalRef
+	}
+
+	verifyURL := webcaptcha.BuildVerifyURL(s.cfg.WebCaptcha.PublicURL, rawToken)
+	if err := s.bot.SendChatJoinRequestWebApp(ctx, &telego.SendChatJoinRequestWebAppParams{
+		ChatJoinRequestQueryID: req.QueryID,
+		WebAppURL:              verifyURL,
+	}); err != nil {
+		s.logger.WarnContext(ctx, "sendChatJoinRequestWebApp failed",
+			"chat_id", chatID,
+			"user_id", userID,
+			"external_ref", externalRef,
+			"ai_enabled", aiEnabled,
+			"err", err,
+		)
+		if isQueryIDInvalidError(err) {
+			if fbErr := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
+				PendingID:   pendingID,
+				ChatID:      chatID,
+				UserID:      userID,
+				UserChatID:  req.UserChatID,
+				Mode:        domain.ModeJoinRequest,
+				Reason:      reason,
+				GroupConfig: groupCfg,
+				Profile:     profile,
+				Evaluation:  evalRes,
+			}); fbErr != nil {
+				s.logger.WarnContext(ctx, "fallback to DM web captcha after guard query invalid failed",
+					"chat_id", chatID,
+					"user_id", userID,
+					"err", fbErr,
+				)
+			}
+			return "guard_fallback_dm_captcha", externalRef
+		}
+		return "guard_web_captcha", externalRef
+	}
+
+	s.logger.InfoContext(ctx, "guard bot miniapp launched",
+		"chat_id", chatID,
+		"user_id", userID,
+		"external_ref", externalRef,
+		"ai_enabled", aiEnabled,
+		"reason", string(reason),
+	)
+	return "guard_web_captcha", externalRef
 }

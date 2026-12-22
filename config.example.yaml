@@ -87,8 +87,9 @@ web_captcha:
   #   when empty: https://t.me/<bot>?startapp=<token> (Main Mini App configured in BotFather)
   miniapp_short_name: ""
   # Optional Telegram Guard Bot mode for join_request groups:
-  # launches Mini App immediately via sendChatJoinRequestWebApp and shows live AI review status;
-  # Turnstile is shown only when AI returns borderline/error/timeout (policy=pending).
+  # launches the Mini App via sendChatJoinRequestWebApp only when human verification is required
+  # (borderline/error/timeout with policy=pending, ai.enabled=false, or force_captcha);
+  # direct AI approve/reject answers the join request query without popping up a Mini App.
   guard_bot_mode: false
   # Global default verification timeout (minimum 30s; can be overridden per group via /settings or /setttl)
   challenge_ttl: 5m

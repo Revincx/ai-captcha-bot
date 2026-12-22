@@ -92,7 +92,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 开启 `web_captcha.enabled` 后，Bot 会独立监听 `web_captcha.listen_addr`（默认 `:8081`），可直接终止 TLS，或置于反向代理之后（需设置 `trust_proxy_headers: true`）。
 
 - **触发条件**：`ai.enabled: false` 时所有入群均走 Web Captcha；否则仅在 AI 判定为 `borderline` / `api_error` / `timeout` 且群策略为 `pending` 时触发。未开启 `web_captcha` 时，这类用户保持待审并持久化到 `pending_verifications`。
-- **`join_request`**：默认向用户私聊发送 WebApp 按钮；`guard_bot_mode: true` 时通过 `sendChatJoinRequestWebApp` 即时弹出 Mini App。
+- **`join_request`**：仅在需要人机验证时触发验证界面——非 Guard Mode 仅在需人机验证时私聊发送 WebApp 按钮，`guard_bot_mode: true` 时仅在需人机验证时通过 `sendChatJoinRequestWebApp` 弹出 Mini App；AI 直接放行或直接拒绝时均不弹窗也不发私聊。
 - **`post_join`**：用户被禁言后收到 `startapp` 直链（需在 @BotFather 配置 Mini App URL）。
 - **超时与重试**：超时时间取自 `web_captcha.challenge_ttl`，可按群通过 `/setttl` 或面板修改；默认最多 `max_attempts: 5` 次；`on_timeout: reject` 会拒绝申请或踢出用户，不会永久封禁。
 - **安全**：校验 `initData` 签名与时效、绑定 `user.id`、服务端校验 Turnstile、原子状态流转防重放，并设置严格 CSP。

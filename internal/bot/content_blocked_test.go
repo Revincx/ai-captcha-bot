@@ -68,6 +68,9 @@ func TestContentBlocked_JoinRequestBypassesErrorPolicy(t *testing.T) {
 			if len(mockTG.findCalls("declineChatJoinRequest")) != 1 {
 				t.Fatalf("expected declineChatJoinRequest to be called once, calls=%v", mockTG.calls)
 			}
+			if len(mockTG.findCalls("sendMessage")) != 0 {
+				t.Fatalf("expected NO DM on direct rejection, calls=%v", mockTG.calls)
+			}
 			if len(mockTG.findCalls("approveChatJoinRequest")) != 0 {
 				t.Fatalf("expected approveChatJoinRequest NOT to be called, calls=%v", mockTG.calls)
 			}
@@ -102,6 +105,12 @@ func TestContentBlocked_GuardBotJoinRequestDirectlyDeclines(t *testing.T) {
 	}
 	dispatchJoinRequest(t, svc, req)
 
+	if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 0 {
+		t.Fatalf("expected direct content-blocked guard decline NOT to launch Mini App")
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 {
+		t.Fatalf("expected direct guard decline NOT to send DM")
+	}
 	answers := mockTG.findCalls("answerChatJoinRequestQuery")
 	if len(answers) != 1 || answers[0].body["result"] != "decline" {
 		t.Fatalf("expected answerChatJoinRequestQuery(result=decline), got %v", answers)
@@ -190,6 +199,9 @@ func TestNonSafetyErrors_StillFollowErrorPolicy(t *testing.T) {
 			}
 			dispatchJoinRequest(t, svc, req)
 
+			if len(mockTG.findCalls("sendChatJoinRequestWebApp")) != 1 {
+				t.Fatalf("expected non-safety error to launch Mini App for web captcha")
+			}
 			if len(mockTG.findCalls("answerChatJoinRequestQuery")) != 0 {
 				t.Fatalf("expected non-safety error to fall back to web captcha instead of declining")
 			}
