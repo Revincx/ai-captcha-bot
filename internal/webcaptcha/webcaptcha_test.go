@@ -810,12 +810,13 @@ func TestServer_ClosedStatusAndClassifiedResolveErrors(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rawTok, ref, _ := GenerateToken()
+			const pendingID = "-1001:100:join_request"
 			_ = st.Pending.Upsert(context.Background(), store.PendingVerification{
-				ID: "-1001:100:join_request", ChatID: -1001, UserID: 100,
+				ID: pendingID, ChatID: -1001, UserID: 100,
 				Mode: domain.ModeJoinRequest, Status: store.PendingStatusActive,
 				ExternalRef: ref, ExpiresAt: now.Add(5 * time.Minute),
 			})
-			srv.attempts.increment(ref, time.Minute, now)
+			srv.attempts.increment(pendingID, time.Minute, now)
 			res.nextErr = tc.resolveErr
 
 			gotStatus, gotBody, _ := postAPI(t, srv.Handler(), "/api/verify", verifyRequest{
@@ -832,7 +833,7 @@ func TestServer_ClosedStatusAndClassifiedResolveErrors(t *testing.T) {
 					t.Fatalf("unexpected terminal=%v want=%v body=%v", gotBody["terminal"], tc.wantTerminal, gotBody)
 				}
 			}
-			cnt := srv.attempts.count(ref, now)
+			cnt := srv.attempts.count(pendingID, now)
 			if tc.wantCleared && cnt != 0 {
 				t.Fatalf("expected attempts cleared on terminal result, got %d", cnt)
 			}
@@ -1007,5 +1008,113 @@ func TestExternalAuthHandoff_SessionAndVerifyFlow(t *testing.T) {
 		if !strings.Contains(page, needle) {
 			t.Fatalf("verify.html missing expected external-browser hook %q", needle)
 		}
+	}
+}
+
+type exhaustionObserverResolver struct {
+	*fakeResolver
+	mu       sync.Mutex
+	observed []struct{ chatID, userID int64 }
+}
+
+func (r *exhaustionObserverResolver) RecordCaptchaExhausted(chatID, userID int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.observed = append(r.observed, struct{ chatID, userID int64 }{chatID: chatID, userID: userID})
+}
+
+func TestServer_AttemptsPersistAcrossRegeneratedExternalRef(t *testing.T) {
+	const botToken = "123456:TEST_TOKEN_EXHAUST"
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	cfSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":false,"error-codes":["invalid-input-response"]}`))
+	}))
+	defer cfSrv.Close()
+
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer st.Close()
+
+	res := &exhaustionObserverResolver{fakeResolver: &fakeResolver{pendingRepo: st.Pending, groupTitle: "Retry Group", groupLang: "en"}}
+	cfg := config.WebCaptchaConfig{
+		Enabled:        true,
+		ListenAddr:     "127.0.0.1:0",
+		PublicURL:      "https://cap.example.com",
+		ChallengeTTL:   5 * time.Minute,
+		InitDataMaxAge: 5 * time.Minute,
+		OnTimeout:      config.WebCaptchaOnTimeoutReject,
+		MaxAttempts:    2,
+		Turnstile: config.TurnstileConfig{
+			SiteKey:          "site_test",
+			SecretKey:        "secret_test",
+			VerifyURL:        cfSrv.URL,
+			Timeout:          5 * time.Second,
+			ExpectedHostname: "cap.example.com",
+		},
+	}
+
+	srv, err := NewServer(cfg, botToken, st.Pending, res, slog.Default())
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	srv.nowFn = func() time.Time { return now }
+	srv.limiter = newIPRateLimiter(1000, time.Minute)
+
+	userInit := signInitData(botToken, map[string]string{
+		"auth_date": strconv.FormatInt(now.Unix(), 10),
+		"user":      makeUserJSON(303, false, "en"),
+	})
+
+	// Token 1 fails once -> 1 attempt left.
+	rawTok1, ref1, _ := GenerateToken()
+	_ = st.Pending.Upsert(context.Background(), store.PendingVerification{
+		ID:          "-1001:303:join_request",
+		ChatID:      -1001,
+		UserID:      303,
+		Mode:        domain.ModeJoinRequest,
+		Reason:      "borderline",
+		Status:      store.PendingStatusActive,
+		ExternalRef: ref1,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	})
+	code, body, _ := postAPI(t, srv.Handler(), "/api/verify", verifyRequest{
+		Token: rawTok1, InitData: userInit, CFTurnstileResponse: "bad1",
+	})
+	if code != http.StatusBadRequest || body["attempts_left"] != float64(1) {
+		t.Fatalf("expected 400 with 1 attempt left on token 1, got code=%d body=%v", code, body)
+	}
+
+	// Re-apply replaces external_ref on same pending ID; remaining attempt count MUST carry over!
+	rawTok2, ref2, _ := GenerateToken()
+	_ = st.Pending.Upsert(context.Background(), store.PendingVerification{
+		ID:          "-1001:303:join_request",
+		ChatID:      -1001,
+		UserID:      303,
+		Mode:        domain.ModeJoinRequest,
+		Reason:      "borderline",
+		Status:      store.PendingStatusActive,
+		ExternalRef: ref2,
+		ExpiresAt:   now.Add(5 * time.Minute),
+	})
+	code, body, _ = postAPI(t, srv.Handler(), "/api/session", sessionRequest{Token: rawTok2, InitData: userInit})
+	if code != http.StatusOK || body["attempts_left"] != float64(1) {
+		t.Fatalf("expected attempts_left=1 carried over to regenerated token, got code=%d body=%v", code, body)
+	}
+
+	// Second failure exhausts attempts and notifies CaptchaExhaustionObserver.
+	code, body, _ = postAPI(t, srv.Handler(), "/api/verify", verifyRequest{
+		Token: rawTok2, InitData: userInit, CFTurnstileResponse: "bad2",
+	})
+	if code != http.StatusTooManyRequests || body["attempts_left"] != float64(0) {
+		t.Fatalf("expected 429 exhausted on token 2, got code=%d body=%v", code, body)
+	}
+	res.mu.Lock()
+	defer res.mu.Unlock()
+	if len(res.observed) != 1 || res.observed[0].chatID != -1001 || res.observed[0].userID != 303 {
+		t.Fatalf("expected exhaustion observer notified for (-1001, 303), got %+v", res.observed)
 	}
 }

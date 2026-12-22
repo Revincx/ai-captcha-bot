@@ -1235,3 +1235,81 @@ func TestEvaluator_ContentBlockedProducesRejectAndSanitizesReasons(t *testing.T)
 		t.Fatalf("expected regular 502 error to propagate from Evaluate")
 	}
 }
+
+func TestEvaluator_LookupCachedModesAndLiveThresholds(t *testing.T) {
+	ctx := context.Background()
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gemini-decision-2",
+			"answers": map[string]any{
+				"spam_score": map[string]any{"type": "score", "score": 2.4, "confidence": 0.9},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	reg, err := provider.NewRegistry(ctx, config.AIConfig{
+		DefaultProvider: "p",
+		Timeout:         5 * time.Second,
+		Providers: map[string]config.ProviderConfig{
+			"p": {Type: config.ProviderGemini, Model: "gemini-decision-2", APIKey: "k", BaseURL: srv.URL},
+		},
+	}, srv.Client(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+
+	gCfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode:                     domain.ModeJoinRequest,
+		EnableSpam:               true,
+		WeightSpam:               1.0,
+		SpamRejectThreshold:      0.75,
+		CompositeRejectThreshold: 0.75,
+		BorderlineThreshold:      0.45,
+		CacheEnabled:             true,
+		CacheTTLSec:              3600,
+	})
+	profile := domain.UserProfile{UserID: 77, FirstName: "Alice"}
+
+	dc := cache.NewDecisionCache(nil, config.CacheKeyUserGroup, 10, slog.Default())
+	ev := New(reg, dc, false, 5*time.Second, slog.Default())
+
+	// Miss before populate.
+	if _, ok := ev.LookupCached(ctx, gCfg, profile); ok {
+		t.Fatal("expected cache miss before Evaluate")
+	}
+
+	// Populate cache (spam=0.6 -> borderline under 0.75).
+	res, err := ev.Evaluate(ctx, gCfg, profile, false)
+	if err != nil || calls != 1 || res.Verdict != domain.VerdictBorderline {
+		t.Fatalf("unexpected initial Evaluate: res=%+v calls=%d err=%v", res, calls, err)
+	}
+
+	// Tightened threshold re-applied live via LookupCached without upstream call.
+	tightCfg := gCfg
+	tightCfg.SpamRejectThreshold = 0.55
+	cached, ok := ev.LookupCached(ctx, tightCfg, domain.UserProfile{UserID: 77, FirstName: "ChangedName"})
+	if !ok || !cached.FromCache || cached.Verdict != domain.VerdictReject || calls != 1 {
+		t.Fatalf("expected cached reject with calls=1, got ok=%v cached=%+v calls=%d", ok, cached, calls)
+	}
+
+	// CacheEnabled=false returns false.
+	noCacheCfg := gCfg
+	noCacheCfg.CacheEnabled = false
+	if _, ok := ev.LookupCached(ctx, noCacheCfg, profile); ok {
+		t.Fatal("expected LookupCached=false when CacheEnabled=false")
+	}
+
+	// profile_aware cache returns false (must collect full profile first).
+	paCache := cache.NewDecisionCache(nil, config.CacheKeyProfileAware, 10, slog.Default())
+	paEv := New(reg, paCache, false, 5*time.Second, slog.Default())
+	if _, err := paEv.Evaluate(ctx, gCfg, profile, false); err != nil {
+		t.Fatalf("profile_aware Evaluate: %v", err)
+	}
+	if _, ok := paEv.LookupCached(ctx, gCfg, profile); ok {
+		t.Fatal("expected LookupCached=false in profile_aware mode")
+	}
+}

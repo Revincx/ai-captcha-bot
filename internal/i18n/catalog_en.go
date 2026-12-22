@@ -166,6 +166,7 @@ var catalogEN = map[Key]string{
 	KeyReportStatusMode:         "Mode: <b>%s</b>\n",
 	KeyReportStatusForceCaptcha: "Force Web Captcha: <b>%s</b>\n",
 	KeyReportStatusChallengeTTL: "Verification timeout: <b>%s</b>\n",
+	KeyReportStatusRateLimit:    "Rate limit: <b>%s</b>\n",
 	KeyReportStatusBotLn:        "Bot language: <b>%s</b>\n",
 	KeyReportStatusUsrLn:  "Allowed user languages: %s\n",
 	KeyReportStatusCache:          "Cache: %s (TTL %s, %d active)\n",
@@ -197,6 +198,7 @@ var catalogEN = map[Key]string{
 	KeyMenuHomeDMHint:           "\n<i>Connected in DM: subsequent commands apply to this chat.</i>",
 	KeyMenuHomeForceCaptchaLine: "\n• Force Web Captcha: <b>%s</b>",
 	KeyMenuHomeChallengeTTLLine: "\n• Verification timeout: <b>%s</b>",
+	KeyMenuHomeRateLimitLine:    "\n• Rate limit: <b>%s</b>",
 	KeyMenuBtnMode:              "🔀 Mode",
 	KeyMenuBtnThresh:            "🎯 Thresholds",
 	KeyMenuBtnDims:              "🧩 Dimensions",
@@ -204,6 +206,7 @@ var catalogEN = map[Key]string{
 	KeyMenuBtnLang:              "🌐 User Languages",
 	KeyMenuBtnCache:             "🗄️ Cache",
 	KeyMenuBtnChallengeTTL:      "⏱️ Timeout: %s",
+	KeyMenuBtnRateLimit:         "🛡️ Rate Limit: %s",
 	KeyMenuBtnBotLang:           "🗣️ Language",
 	KeyMenuBtnDM:                "📩 DM Setup",
 	KeyMenuBtnDisconnect:        "🔌 Disconnect",
@@ -276,6 +279,12 @@ var catalogEN = map[Key]string{
 		"Tap a preset below or run a custom command (%s – %s):\n" +
 		"<code>/setttl 30s</code> | <code>/setttl 2min</code> | <code>/setttl default</code>",
 	KeyMenuBtnTTLReset: "↩️ Default (%s)",
+	KeyMenuRLText: "<b>🛡️ Rate Limit Protection</b>\n" +
+		"• Status: <b>%s</b>%s\n\n" +
+		"Limits repeated join requests or leave/rejoin bursts from the same user and temporarily bans repeat offenders.",
+	KeyMenuRLGlobalOffHint: "\n<i>⚠️ Global rate limiting is disabled in server config; enable it there to take effect.</i>",
+	KeyMenuRLBtnOn:         "Enable",
+	KeyMenuRLBtnOff:        "Disable",
 	KeyMenuBLangText: "<b>🗣️ Bot Display Language</b>\n" +
 		"Current setting: <b>%s</b>\n\n" +
 		"When set to \"Auto (follow Telegram)\", the bot follows the interacting user's Telegram language (简体中文 / 繁體中文 / English).",
@@ -317,6 +326,8 @@ var catalogEN = map[Key]string{
 	KeyToastCacheDisabled:     "Cache is disabled",
 	KeyToastChallengeTTL:      "Timeout: %s",
 	KeyToastChallengeTTLReset: "Reset to default: %s",
+	KeyToastRateLimitOn:       "Rate limit enabled",
+	KeyToastRateLimitOff:      "Rate limit disabled",
 	KeyToastBotLangSet:        "Bot language: %s",
 
 	KeyPostJoinVerifying:           "⏳ Welcome, %s! Verifying your account, please wait a moment. Messaging is temporarily restricted until verification completes.",

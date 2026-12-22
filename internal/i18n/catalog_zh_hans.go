@@ -166,6 +166,7 @@ var catalogZhHans = map[Key]string{
 	KeyReportStatusMode:         "验证方式: <b>%s</b>\n",
 	KeyReportStatusForceCaptcha: "强制人机验证: <b>%s</b>\n",
 	KeyReportStatusChallengeTTL: "验证超时时间: <b>%s</b>\n",
+	KeyReportStatusRateLimit:    "限流保护: <b>%s</b>\n",
 	KeyReportStatusBotLn:        "机器人界面语言: <b>%s</b>\n",
 	KeyReportStatusUsrLn:  "允许的用户语言: %s\n",
 	KeyReportStatusCache:          "缓存: %s（时长 %s，当前 %d 条）\n",
@@ -197,6 +198,7 @@ var catalogZhHans = map[Key]string{
 	KeyMenuHomeDMHint:           "\n<i>已连接到私聊管理：后续命令将直接作用于此聊天。</i>",
 	KeyMenuHomeForceCaptchaLine: "\n• 强制人机验证: <b>%s</b>",
 	KeyMenuHomeChallengeTTLLine: "\n• 验证超时: <b>%s</b>",
+	KeyMenuHomeRateLimitLine:    "\n• 限流保护: <b>%s</b>",
 	KeyMenuBtnMode:              "🔀 验证方式",
 	KeyMenuBtnThresh:            "🎯 严格程度",
 	KeyMenuBtnDims:              "🧩 检查项目",
@@ -204,6 +206,7 @@ var catalogZhHans = map[Key]string{
 	KeyMenuBtnLang:              "🌐 允许的语言",
 	KeyMenuBtnCache:             "🗄️ 缓存设置",
 	KeyMenuBtnChallengeTTL:      "⏱️ 验证超时: %s",
+	KeyMenuBtnRateLimit:         "🛡️ 限流保护: %s",
 	KeyMenuBtnBotLang:           "🗣️ 界面语言",
 	KeyMenuBtnDM:                "📩 私聊设置",
 	KeyMenuBtnDisconnect:        "🔌 断开连接",
@@ -276,6 +279,12 @@ var catalogZhHans = map[Key]string{
 		"点击下方按钮快捷选择，或发送命令自定义任意时长（范围 %s ～ %s）：\n" +
 		"<code>/setttl 30s</code> | <code>/setttl 2min</code> | <code>/setttl default</code>",
 	KeyMenuBtnTTLReset: "↩️ 恢复默认（%s）",
+	KeyMenuRLText: "<b>🛡️ 限流保护</b>\n" +
+		"• 当前状态: <b>%s</b>%s\n\n" +
+		"开启后将限制同一用户短时间内反复申请或进出，超限自动临时封禁一段时间。",
+	KeyMenuRLGlobalOffHint: "\n<i>⚠️ 全局配置已关闭限流保护，开启后才会生效。</i>",
+	KeyMenuRLBtnOn:         "开启",
+	KeyMenuRLBtnOff:        "关闭",
 	KeyMenuBLangText: "<b>🗣️ 选择机器人界面语言</b>\n" +
 		"当前设置: <b>%s</b>\n\n" +
 		"选「自动跟随 Telegram」时，会按操作者自己的 Telegram 客户端语言显示（简体中文 / 繁體中文 / English）。",
@@ -317,6 +326,8 @@ var catalogZhHans = map[Key]string{
 	KeyToastCacheDisabled:     "缓存未开启",
 	KeyToastChallengeTTL:      "验证超时: %s",
 	KeyToastChallengeTTLReset: "已恢复默认超时: %s",
+	KeyToastRateLimitOn:       "已开启限流保护",
+	KeyToastRateLimitOff:      "已关闭限流保护",
 	KeyToastBotLangSet:        "界面语言: %s",
 
 	KeyPostJoinVerifying:           "⏳ %s，欢迎入群！正在验证你的账号信息，验证期间暂时无法发言，请稍候…",

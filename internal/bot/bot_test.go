@@ -42,6 +42,9 @@ func TestMenuCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
 		{"ttl", "def"},
 		{"sttl", "300"},
 		{"sttl", "def"},
+		{"nav", "rl"},
+		{"rl", "on"},
+		{"rl", "off"},
 		{"blang", "auto"},
 		{"blang", "zh-hans"},
 		{"blang", "zh-hant"},
@@ -342,34 +345,88 @@ func TestMenu_NoProviderAndBotLanguageSwitch(t *testing.T) {
 		t.Fatalf("unexpected cache menu: text=%q rows=%d", cacheText, len(cacheKB.InlineKeyboard))
 	}
 
-	// Verify home menu keyboard layout with split Language/Cache and side-by-side bottom row.
-	svcWithName := &Service{cfg: &config.Config{}, logger: slog.Default(), botUsername: "test_captcha_bot"}
+	// Verify home menu keyboard layout with split Language/Cache, rate limit row, and bottom row.
+	svcWithName := &Service{cfg: &config.Config{}, logger: slog.Default(), botUsername: "test_captcha_bot", rateLimiter: newUserRateLimiter(config.RateLimitConfig{})}
 	_, groupKB := svcWithName.renderMenuPage(context.Background(), cfg, "home", true, i18n.LocaleZhHans)
-	if len(groupKB.InlineKeyboard) != 4 {
-		t.Fatalf("expected 4 rows in group home menu, got %d", len(groupKB.InlineKeyboard))
+	if len(groupKB.InlineKeyboard) != 5 {
+		t.Fatalf("expected 5 rows in group home menu, got %d", len(groupKB.InlineKeyboard))
 	}
 	row3 := groupKB.InlineKeyboard[2]
 	if len(row3) != 2 || !strings.HasSuffix(row3[0].CallbackData, ":nav:lang") || !strings.HasSuffix(row3[1].CallbackData, ":nav:cache") {
 		t.Fatalf("expected row 3 to be [lang, cache], got %+v", row3)
 	}
-	row4Group := groupKB.InlineKeyboard[3]
-	if len(row4Group) != 3 ||
-		!strings.HasSuffix(row4Group[0].CallbackData, ":nav:blang") ||
-		row4Group[1].URL == "" ||
-		!strings.HasSuffix(row4Group[2].CallbackData, ":close:x") {
-		t.Fatalf("expected group row 4 to be [blang, dm_url, close], got %+v", row4Group)
+	row4Extra := groupKB.InlineKeyboard[3]
+	if len(row4Extra) != 1 || !strings.HasSuffix(row4Extra[0].CallbackData, ":nav:rl") {
+		t.Fatalf("expected row 4 to be [rl] when web_captcha disabled, got %+v", row4Extra)
+	}
+	row5Group := groupKB.InlineKeyboard[4]
+	if len(row5Group) != 3 ||
+		!strings.HasSuffix(row5Group[0].CallbackData, ":nav:blang") ||
+		row5Group[1].URL == "" ||
+		!strings.HasSuffix(row5Group[2].CallbackData, ":close:x") {
+		t.Fatalf("expected group row 5 to be [blang, dm_url, close], got %+v", row5Group)
 	}
 
 	_, dmKB := svcWithName.renderMenuPage(context.Background(), cfg, "home", false, i18n.LocaleZhHans)
-	if len(dmKB.InlineKeyboard) != 4 {
-		t.Fatalf("expected 4 rows in DM home menu, got %d", len(dmKB.InlineKeyboard))
+	if len(dmKB.InlineKeyboard) != 5 {
+		t.Fatalf("expected 5 rows in DM home menu, got %d", len(dmKB.InlineKeyboard))
 	}
-	row4DM := dmKB.InlineKeyboard[3]
-	if len(row4DM) != 3 ||
-		!strings.HasSuffix(row4DM[0].CallbackData, ":nav:blang") ||
-		!strings.HasSuffix(row4DM[1].CallbackData, ":conn:disc") ||
-		!strings.HasSuffix(row4DM[2].CallbackData, ":close:x") {
-		t.Fatalf("expected DM row 4 to be [blang, conn:disc, close], got %+v", row4DM)
+	row5DM := dmKB.InlineKeyboard[4]
+	if len(row5DM) != 3 ||
+		!strings.HasSuffix(row5DM[0].CallbackData, ":nav:blang") ||
+		!strings.HasSuffix(row5DM[1].CallbackData, ":conn:disc") ||
+		!strings.HasSuffix(row5DM[2].CallbackData, ":close:x") {
+		t.Fatalf("expected DM row 5 to be [blang, conn:disc, close], got %+v", row5DM)
+	}
+
+	// Verify Rate Limit button appears immediately to the right of Timeout when web_captcha is enabled.
+	svcWebCap := &Service{
+		cfg:         &config.Config{WebCaptcha: config.WebCaptchaConfig{Enabled: true, ChallengeTTL: 5 * 60e9}},
+		logger:      slog.Default(),
+		botUsername: "test_captcha_bot",
+		rateLimiter: newUserRateLimiter(config.RateLimitConfig{}),
+	}
+	homeCapText, homeCapKB := svcWebCap.renderMenuPage(context.Background(), cfg, "home", true, i18n.LocaleZhHans)
+	if !strings.Contains(homeCapText, "限流保护: <b>开启</b>") {
+		t.Fatalf("expected rate limit default ON in home menu:\n%s", homeCapText)
+	}
+	rowExtraCap := homeCapKB.InlineKeyboard[3]
+	if len(rowExtraCap) != 2 || !strings.HasSuffix(rowExtraCap[0].CallbackData, ":nav:ttl") || !strings.HasSuffix(rowExtraCap[1].CallbackData, ":nav:rl") {
+		t.Fatalf("expected row 4 to be [ttl, rl] when web_captcha enabled, got %+v", rowExtraCap)
+	}
+
+	// Verify rl submenu toggles group rate limit off/on and resets chat state when disabled.
+	svcWebCap.rateLimiter.RecordRejection(cfg.ChatID, 999)
+	toast, changed = svcWebCap.applyMenuOp(context.Background(), &cfg, "rl", "off", i18n.LocaleZhHans, "zh-CN")
+	if !changed || cfg.IsRateLimitEnabled() || !strings.Contains(toast, "已关闭限流保护") {
+		t.Fatalf("unexpected rl off op: changed=%v enabled=%v toast=%q", changed, cfg.IsRateLimitEnabled(), toast)
+	}
+	if d := svcWebCap.rateLimiter.CheckAndRecordAttempt(cfg.ChatID, 999); d.Action != rateLimitAllow {
+		t.Fatalf("expected chat rate limit state cleared when rl toggled off, got %+v", d)
+	}
+	rlTextOff, rlKBOff := svcWebCap.renderMenuPage(context.Background(), cfg, "rl", true, i18n.LocaleZhHans)
+	if !strings.Contains(rlTextOff, "<b>关闭</b>") || len(rlKBOff.InlineKeyboard) != 2 ||
+		!strings.HasSuffix(rlKBOff.InlineKeyboard[0][0].CallbackData, ":rl:on") ||
+		!strings.HasSuffix(rlKBOff.InlineKeyboard[0][1].CallbackData, ":rl:off") ||
+		!strings.HasPrefix(rlKBOff.InlineKeyboard[0][1].Text, "🔘") {
+		t.Fatalf("unexpected rl off submenu: text=%q kb=%+v", rlTextOff, rlKBOff.InlineKeyboard)
+	}
+
+	// Global off hint displayed when global rate_limit.enabled=false.
+	rlGlobalOff := false
+	svcGlobalOff := &Service{
+		cfg:         &config.Config{},
+		logger:      slog.Default(),
+		rateLimiter: newUserRateLimiter(config.RateLimitConfig{Enabled: &rlGlobalOff}),
+	}
+	rlHintText, _ := svcGlobalOff.renderMenuPage(context.Background(), cfg, "rl", true, i18n.LocaleZhHans)
+	if !strings.Contains(rlHintText, "全局配置已关闭限流保护") {
+		t.Fatalf("expected global off hint in rl submenu:\n%s", rlHintText)
+	}
+
+	toast, changed = svcWebCap.applyMenuOp(context.Background(), &cfg, "rl", "on", i18n.LocaleZhHans, "zh-CN")
+	if !changed || !cfg.IsRateLimitEnabled() || !strings.Contains(toast, "已开启限流保护") {
+		t.Fatalf("unexpected rl on op: changed=%v enabled=%v toast=%q", changed, cfg.IsRateLimitEnabled(), toast)
 	}
 }
 

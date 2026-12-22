@@ -339,6 +339,17 @@ func (s *Service) applyMenuOp(ctx context.Context, cfg *domain.GroupConfig, page
 		}
 		cfg.ChallengeTTLSec = sec
 		return i18n.T(loc, i18n.KeyToastChallengeTTL, formatTTL(loc, sec)), true
+	case "rl":
+		switch op {
+		case "on":
+			cfg.SetRateLimitEnabled(true)
+			return i18n.T(loc, i18n.KeyToastRateLimitOn), true
+		case "off":
+			cfg.SetRateLimitEnabled(false)
+			s.rateLimiter.ResetChat(cfg.ChatID)
+			return i18n.T(loc, i18n.KeyToastRateLimitOff), true
+		}
+		return i18n.T(loc, i18n.KeyCommonInvalidOp), false
 	case "blang", "slang":
 		if setting, ok := i18n.ParseBotLanguageSetting(op); ok {
 			cfg.BotLanguage = setting
@@ -570,6 +581,22 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 		}
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 
+	case "rl":
+		rlOn := cfg.IsRateLimitEnabled()
+		globalHint := ""
+		if !s.isRateLimitGloballyEnabled() {
+			globalHint = i18n.T(loc, i18n.KeyMenuRLGlobalOffHint)
+		}
+		text := i18n.T(loc, i18n.KeyMenuRLText, formatBool(loc, rlOn), globalHint)
+		kb := tu.InlineKeyboard(
+			tu.InlineKeyboardRow(
+				tu.InlineKeyboardButton(radio(rlOn, i18n.T(loc, i18n.KeyMenuRLBtnOn))).WithCallbackData(encodeMenuCB(id, "rl", "on")),
+				tu.InlineKeyboardButton(radio(!rlOn, i18n.T(loc, i18n.KeyMenuRLBtnOff))).WithCallbackData(encodeMenuCB(id, "rl", "off")),
+			),
+			backRow,
+		)
+		return text, kb
+
 	case "blang", "slang":
 		cur := cfg.BotLanguage
 		if cur == "" {
@@ -624,6 +651,7 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 			text += i18n.T(loc, i18n.KeyMenuHomeForceCaptchaLine, formatBool(loc, cfg.ForceCaptcha))
 			text += i18n.T(loc, i18n.KeyMenuHomeChallengeTTLLine, formatTTL(loc, s.effectiveChallengeTTLSec(cfg)))
 		}
+		text += i18n.T(loc, i18n.KeyMenuHomeRateLimitLine, formatBool(loc, cfg.IsRateLimitEnabled()))
 		if !isGroup {
 			text += i18n.T(loc, i18n.KeyMenuHomeDMHint)
 		}
@@ -652,11 +680,12 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnCache)).WithCallbackData(encodeMenuCB(id, "nav", "cache")),
 			),
 		}
+		extraRow := make([]telego.InlineKeyboardButton, 0, 2)
 		if webCap {
-			rows = append(rows, tu.InlineKeyboardRow(
-				tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnChallengeTTL, formatTTL(loc, s.effectiveChallengeTTLSec(cfg)))).WithCallbackData(encodeMenuCB(id, "nav", "ttl")),
-			))
+			extraRow = append(extraRow, tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnChallengeTTL, formatTTL(loc, s.effectiveChallengeTTLSec(cfg)))).WithCallbackData(encodeMenuCB(id, "nav", "ttl")))
 		}
+		extraRow = append(extraRow, tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyMenuBtnRateLimit, formatBool(loc, cfg.IsRateLimitEnabled()))).WithCallbackData(encodeMenuCB(id, "nav", "rl")))
+		rows = append(rows, extraRow)
 		rows = append(rows, lastRow)
 		return text, &telego.InlineKeyboardMarkup{InlineKeyboard: rows}
 	}

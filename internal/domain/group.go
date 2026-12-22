@@ -140,10 +140,25 @@ type GroupConfig struct {
 	GroupDescription string   `json:"group_description,omitempty"`
 	CustomRules      string   `json:"custom_rules,omitempty"`
 
-	CacheEnabled bool `json:"cache_enabled"`
-	CacheTTLSec  int  `json:"cache_ttl_sec"`
+	CacheEnabled     bool  `json:"cache_enabled"`
+	CacheTTLSec      int   `json:"cache_ttl_sec"`
+	RateLimitEnabled *bool `json:"rate_limit_enabled,omitempty"`
 
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// IsRateLimitEnabled reports whether per-user rate limiting is enabled for this chat.
+// Legacy persisted records without the field default to true.
+func (g GroupConfig) IsRateLimitEnabled() bool {
+	if g.RateLimitEnabled == nil {
+		return true
+	}
+	return *g.RateLimitEnabled
+}
+
+// SetRateLimitEnabled sets the per-group rate limiting toggle.
+func (g *GroupConfig) SetRateLimitEnabled(v bool) {
+	g.RateLimitEnabled = &v
 }
 
 // IsChannel reports whether this configuration belongs to a Telegram channel.
@@ -189,11 +204,16 @@ type GroupDefaults struct {
 	BotLanguage                string
 	CacheEnabled               bool
 	CacheTTLSec                int
+	RateLimitEnabled           *bool
 }
 
 // DefaultGroupConfig constructs a GroupConfig initialized from GroupDefaults.
 func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
 	langs := NormalizeLanguages(d.AllowedLanguages)
+	rlEnabled := true
+	if d.RateLimitEnabled != nil {
+		rlEnabled = *d.RateLimitEnabled
+	}
 	return GroupConfig{
 		ChatID:                     chatID,
 		Mode:                       d.Mode,
@@ -220,6 +240,7 @@ func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
 		BotLanguage:                d.BotLanguage,
 		CacheEnabled:               d.CacheEnabled,
 		CacheTTLSec:                d.CacheTTLSec,
+		RateLimitEnabled:           &rlEnabled,
 		UpdatedAt:                  time.Now().UTC(),
 	}
 }

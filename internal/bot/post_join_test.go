@@ -9,12 +9,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/mymmrac/telego"
 	th "github.com/mymmrac/telego/telegohandler"
 
+	"github.com/revincx/ai-captcha-bot/internal/cache"
 	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
 	"github.com/revincx/ai-captcha-bot/internal/evaluator"
@@ -833,5 +835,309 @@ func TestPostJoinAdminCallback_PermissionsApproveRejectAndInFlightRace(t *testin
 	}
 	if len(mockTG.findCalls("restrictChatMember")) != 2 {
 		t.Fatalf("expected 2 restrictChatMember calls (pre-restrict + admin restore), got %d", len(mockTG.findCalls("restrictChatMember")))
+	}
+}
+
+func setupPostJoinRateLimitService(
+	t *testing.T,
+	mockTG *mockTelegramAPI,
+	keyMode string,
+	rlCfg config.RateLimitConfig,
+	webCapEnabled bool,
+	aiModeFn func() string,
+	aiCalls *atomic.Int32,
+) (*Service, *store.SQLiteStore, domain.GroupConfig) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if aiCalls != nil {
+			aiCalls.Add(1)
+		}
+		mode := "approve"
+		if aiModeFn != nil {
+			mode = aiModeFn()
+		}
+		spam := 0.05
+		overall := "safe"
+		switch mode {
+		case "borderline":
+			spam = 0.55
+			overall = "suspicious"
+		case "reject":
+			spam = 0.95
+			overall = "high_risk"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gemini-decision-2",
+			"answers": map[string]any{
+				"spam_score":   map[string]any{"type": "score", "score": spam * 4, "confidence": 0.95},
+				"overall_risk": map[string]any{"type": "choice", "choice": overall, "confidence": 0.95},
+			},
+		})
+	}))
+	t.Cleanup(aiSrv.Close)
+
+	aiEnabled := true
+	cfg := &config.Config{
+		Telegram: config.TelegramConfig{
+			Token:           "123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi",
+			DownloadTimeout: 2 * time.Second,
+			MaxAvatarBytes:  1024,
+		},
+		AI: config.AIConfig{
+			Enabled:         &aiEnabled,
+			DefaultProvider: "gemini",
+			Timeout:         5 * time.Second,
+			Providers: map[string]config.ProviderConfig{
+				"gemini": {Type: config.ProviderGemini, Model: "gemini-decision-2", APIKey: "k", BaseURL: aiSrv.URL},
+			},
+		},
+		Cache: config.CacheConfig{
+			DefaultTTL:       time.Hour,
+			MemoryMaxEntries: 100,
+			KeyMode:          keyMode,
+		},
+		RateLimit: rlCfg,
+		WebCaptcha: config.WebCaptchaConfig{
+			Enabled:          webCapEnabled,
+			PublicURL:        "https://cap.example.com",
+			MiniAppShortName: "guard_app",
+			ChallengeTTL:     5 * time.Minute,
+			OnTimeout:        config.WebCaptchaOnTimeoutReject,
+		},
+	}
+
+	dc := cache.NewDecisionCache(st.Cache, keyMode, 100, slog.Default())
+	reg, err := provider.NewRegistry(ctx, cfg.AI, aiSrv.Client(), slog.Default())
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	ev := evaluator.New(reg, dc, false, 5*time.Second, slog.Default())
+	tgBot := mockTG.newBot(t)
+	svc := NewService(tgBot, cfg, st, dc, reg, ev, nil, slog.Default())
+	svc.botID = 999999
+	svc.botUsername = "my_captcha_bot"
+	svc.joinServiceMsgWait = 80 * time.Millisecond
+	if webCapEnabled {
+		svc.SetFallbackHandler(NewWebCaptchaFallbackHandler(tgBot, st.Pending, cfg.WebCaptcha, svc.BotUsername, slog.Default()))
+	}
+
+	gCfg := domain.DefaultGroupConfig(-1001, domain.GroupDefaults{
+		Mode:                     domain.ModePostJoin,
+		EnableSpam:               true,
+		EnableAvatarImage:        true,
+		WeightSpam:               1.0,
+		SpamRejectThreshold:      0.75,
+		CompositeRejectThreshold: 0.70,
+		BorderlineThreshold:      0.45,
+		FailAction:               domain.FailActionKick,
+		BorderlineAction:         domain.BorderlinePending,
+		ErrorPolicy:              domain.ErrorPolicyPending,
+		CacheEnabled:             true,
+		CacheTTLSec:              3600,
+	})
+	gCfg.ChatType = domain.ChatTypeSupergroup
+	if err := st.Groups.Save(ctx, gCfg); err != nil {
+		t.Fatalf("save group config: %v", err)
+	}
+	return svc, st, gCfg
+}
+
+func TestPostJoin_CacheApproveCooldownTempBanAndDedup(t *testing.T) {
+	ctx := context.Background()
+	mockTG := newMockTelegramAPI(t)
+	var aiCalls atomic.Int32
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	svc, st, _ := setupPostJoinRateLimitService(
+		t, mockTG, config.CacheKeyUserGroup,
+		testRateLimitCfg(true, 10*time.Minute, 20*time.Second, 5*time.Minute, time.Hour, 3, 2),
+		false, func() string { return "approve" }, &aiCalls,
+	)
+	svc.rateLimiter.nowFn = func() time.Time { return now }
+
+	user := telego.User{ID: 8001, FirstName: "RejoinUser"}
+	// 1. First join: evaluates normally and approves.
+	if err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user)); err != nil {
+		t.Fatalf("join 1: %v", err)
+	}
+	if aiCalls.Load() != 1 {
+		t.Fatalf("expected 1 AI call on first join, got %d", aiCalls.Load())
+	}
+
+	// 2. Rapid rejoin within cooldown (5s): fast-kicks, deletes join service message, no verifying prompt, no AI.
+	mockTG.resetCalls()
+	now = now.Add(5 * time.Second)
+	svc.joinMsgTracker.RecordJoin(-1001, user.ID, 600)
+	if err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user)); err != nil {
+		t.Fatalf("join 2: %v", err)
+	}
+	if len(mockTG.findCalls("banChatMember")) != 1 || len(mockTG.findCalls("unbanChatMember")) != 1 {
+		t.Fatalf("expected fast kick (ban+unban) during cooldown, got ban=%d unban=%d",
+			len(mockTG.findCalls("banChatMember")), len(mockTG.findCalls("unbanChatMember")))
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 || len(mockTG.findCalls("getUserProfilePhotos")) != 0 || aiCalls.Load() != 1 {
+		t.Fatalf("cooldown fast-kick must not prompt/fetch/eval: send=%d photos=%d ai=%d",
+			len(mockTG.findCalls("sendMessage")), len(mockTG.findCalls("getUserProfilePhotos")), aiCalls.Load())
+	}
+	if !containsInt(deletedMessageIDs(mockTG.findCalls("deleteMessage")), 600) {
+		t.Fatal("expected join service message 600 deleted on cooldown fast-kick")
+	}
+
+	// 3. Rejoin after cooldown (30s): user_group cache hit approve skips restrict/send/profile completely!
+	mockTG.resetCalls()
+	now = now.Add(30 * time.Second)
+	if err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user)); err != nil {
+		t.Fatalf("join 3: %v", err)
+	}
+	if len(mockTG.findCalls("restrictChatMember")) != 0 || len(mockTG.findCalls("sendMessage")) != 0 ||
+		len(mockTG.findCalls("getUserProfilePhotos")) != 0 || aiCalls.Load() != 1 {
+		t.Fatalf("cached approve must be silent (0 restrict/send/photos/AI), got restrict=%d send=%d photos=%d ai=%d",
+			len(mockTG.findCalls("restrictChatMember")), len(mockTG.findCalls("sendMessage")),
+			len(mockTG.findCalls("getUserProfilePhotos")), aiCalls.Load())
+	}
+
+	// 4. Fourth join exceeds max_attempts (3): temp ban with until_date + delete service msg + 1 rate_limited audit row.
+	mockTG.resetCalls()
+	now = now.Add(30 * time.Second)
+	svc.joinMsgTracker.RecordJoin(-1001, user.ID, 601)
+	if err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user)); err != nil {
+		t.Fatalf("join 4: %v", err)
+	}
+	bans := mockTG.findCalls("banChatMember")
+	if len(bans) != 1 || len(mockTG.findCalls("unbanChatMember")) != 0 {
+		t.Fatalf("expected temp-ban without unban, got ban=%d unban=%d", len(bans), len(mockTG.findCalls("unbanChatMember")))
+	}
+	if _, hasUntil := bans[0].body["until_date"]; !hasUntil {
+		t.Fatal("expected until_date set on temp-ban")
+	}
+	if !containsInt(deletedMessageIDs(mockTG.findCalls("deleteMessage")), 601) {
+		t.Fatal("expected join service message 601 deleted on temp-ban")
+	}
+
+	// 5. Duplicate join while unexpired active post_join pending exists deduplicates prompt.
+	user2 := telego.User{ID: 8002, FirstName: "PendingDup"}
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID:        makePendingID(-1001, user2.ID, domain.ModePostJoin),
+		ChatID:    -1001,
+		UserID:    user2.ID,
+		Mode:      domain.ModePostJoin,
+		Reason:    "borderline",
+		Status:    store.PendingStatusActive,
+		MessageID: 801,
+		ExpiresAt: time.Now().UTC().Add(5 * time.Minute),
+	})
+	mockTG.resetCalls()
+	if err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user2)); err != nil {
+		t.Fatalf("dedup join: %v", err)
+	}
+	if len(mockTG.findCalls("sendMessage")) != 0 || len(mockTG.findCalls("restrictChatMember")) != 1 {
+		t.Fatalf("expected re-restrict only without duplicate prompt, got send=%d restrict=%d",
+			len(mockTG.findCalls("sendMessage")), len(mockTG.findCalls("restrictChatMember")))
+	}
+}
+
+func TestPostJoin_ProfileAwareAICapAndAdminApproveReset(t *testing.T) {
+	ctx := context.Background()
+	mockTG := newMockTelegramAPI(t)
+	var aiCalls atomic.Int32
+	svc, st, _ := setupPostJoinRateLimitService(
+		t, mockTG, config.CacheKeyProfileAware,
+		testRateLimitCfg(true, 10*time.Minute, 0, 0, time.Hour, 10, 2),
+		true, func() string { return "approve" }, &aiCalls,
+	)
+
+	for i, name := range []string{"N1", "N2", "N3"} {
+		mockTG.resetCalls()
+		err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, telego.User{ID: 8101, FirstName: name}))
+		if err != nil {
+			t.Fatalf("join %d: %v", i, err)
+		}
+		if i == 2 {
+			if _, ok, _ := st.Pending.GetActive(ctx, -1001, 8101); !ok {
+				t.Fatal("expected 3rd profile_aware retry routed to Web Captcha pending")
+			}
+		}
+	}
+	if aiCalls.Load() != 2 {
+		t.Fatalf("expected AI cap of 2 enforced in post_join, got %d", aiCalls.Load())
+	}
+
+	// Admin manual approve resets rate limiter state.
+	adminID := int64(555)
+	mockTG.setHandler(func(method string, body map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			uid := int64(body["user_id"].(float64))
+			if uid == adminID {
+				return 0, `{"ok":true,"result":{"status":"administrator","user":{"id":555,"first_name":"Admin"}}}`, true
+			}
+			return 0, `{"ok":true,"result":{"status":"restricted","is_member":true,"can_send_messages":false,"user":{"id":8101,"first_name":"N3"}}}`, true
+		}
+		return 0, "", false
+	})
+	svc.rateLimiter.RecordRejection(-1001, 8101)
+
+	ch := make(chan telego.Update, 1)
+	ch <- telego.Update{
+		UpdateID: 1,
+		CallbackQuery: &telego.CallbackQuery{
+			ID:   "cb_reset",
+			From: telego.User{ID: adminID, FirstName: "Admin"},
+			Data: encodePostJoinAdminCB(true, -1001, 8101),
+			Message: &telego.Message{
+				MessageID: 777,
+				Chat:      telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+			},
+		},
+	}
+	close(ch)
+	h, _ := th.NewBotHandler(svc.bot, ch)
+	done := make(chan struct{})
+	h.Use(func(c *th.Context, u telego.Update) error {
+		defer close(done)
+		return c.Next(u)
+	})
+	svc.registerHandlers(h)
+	_ = h.Start()
+	<-done
+
+	if d := svc.rateLimiter.CheckAndRecordAttempt(-1001, 8101); d.Action != rateLimitAllow || d.Attempts != 1 {
+		t.Fatalf("expected rate limiter reset after admin approve, got %+v", d)
+	}
+}
+
+func TestPostJoin_PerGroupRateLimitDisabled(t *testing.T) {
+	ctx := context.Background()
+	mockTG := newMockTelegramAPI(t)
+	var aiCalls atomic.Int32
+	svc, st, gCfg := setupPostJoinRateLimitService(
+		t, mockTG, config.CacheKeyUserGroup,
+		testRateLimitCfg(true, 10*time.Minute, 20*time.Second, 5*time.Minute, time.Hour, 1, 1),
+		false, func() string { return "approve" }, &aiCalls,
+	)
+	gCfg.SetRateLimitEnabled(false)
+	if err := st.Groups.Save(ctx, gCfg); err != nil {
+		t.Fatalf("save group config: %v", err)
+	}
+
+	user := telego.User{ID: 8201, FirstName: "NoRLPostJoin"}
+	for i := 0; i < 4; i++ {
+		mockTG.resetCalls()
+		if err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user)); err != nil {
+			t.Fatalf("join %d: %v", i, err)
+		}
+		if len(mockTG.findCalls("banChatMember")) != 0 {
+			t.Fatalf("join %d must not kick or temp-ban when per-group rate limit is off", i+1)
+		}
+	}
+	if aiCalls.Load() != 1 {
+		t.Fatalf("expected cache pre-check to keep AI calls at 1, got %d", aiCalls.Load())
 	}
 }

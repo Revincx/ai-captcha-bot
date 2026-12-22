@@ -48,7 +48,9 @@ type Service struct {
 
 	chatCacheMu        sync.RWMutex
 	chatCache          map[int64]chatMetaEntry
-	pendingLocks       sync.Map
+	pendingLocks       keyedMutex[string]
+	joinGate           inFlightGate[chatUserKey]
+	rateLimiter        *userRateLimiter
 	joinMsgTracker     postJoinMsgTracker
 	joinServiceMsgWait time.Duration
 }
@@ -91,19 +93,24 @@ func NewService(
 	for _, id := range cfg.Telegram.BotOwnerIDs {
 		owners[id] = struct{}{}
 	}
+	var rlCfg config.RateLimitConfig
+	if cfg != nil {
+		rlCfg = cfg.RateLimit
+	}
 	return &Service{
-		bot:        bot,
-		cfg:        cfg,
-		store:      st,
-		cache:      decCache,
-		registry:   registry,
-		evaluator:  eval,
-		fallback:   fallback,
-		httpClient: &http.Client{Timeout: cfg.Telegram.DownloadTimeout},
-		logger:     logger,
-		owners:     owners,
-		adminCache: make(map[adminCacheKey]adminCacheEntry),
-		chatCache:  make(map[int64]chatMetaEntry),
+		bot:         bot,
+		cfg:         cfg,
+		store:       st,
+		cache:       decCache,
+		registry:    registry,
+		evaluator:   eval,
+		fallback:    fallback,
+		httpClient:  &http.Client{Timeout: cfg.Telegram.DownloadTimeout},
+		logger:      logger,
+		owners:      owners,
+		adminCache:  make(map[adminCacheKey]adminCacheEntry),
+		chatCache:   make(map[int64]chatMetaEntry),
+		rateLimiter: newUserRateLimiter(rlCfg),
 	}
 }
 
@@ -205,9 +212,30 @@ func (s *Service) GetGroupBotLanguage(ctx context.Context, chatID int64) string 
 	return i18n.BotLangAuto
 }
 
-func (s *Service) lockPending(id string) *sync.Mutex {
-	v, _ := s.pendingLocks.LoadOrStore(id, &sync.Mutex{})
-	return v.(*sync.Mutex)
+func (s *Service) lockPending(id string) func() {
+	return s.pendingLocks.Lock(id)
+}
+
+func (s *Service) isRateLimitGloballyEnabled() bool {
+	return s.rateLimiter != nil && s.rateLimiter.Enabled()
+}
+
+func (s *Service) isRateLimitEnabled(groupCfg domain.GroupConfig) bool {
+	return s.isRateLimitGloballyEnabled() && groupCfg.IsRateLimitEnabled()
+}
+
+// RecordCaptchaExhausted implements webcaptcha.CaptchaExhaustionObserver so repeated
+// Turnstile failures extend the user's rejection cooldown across retries.
+func (s *Service) RecordCaptchaExhausted(chatID, userID int64) {
+	if !s.isRateLimitGloballyEnabled() {
+		return
+	}
+	if s.store != nil && s.store.Groups != nil {
+		if groupCfg, err := s.getGroupConfig(context.Background(), chatID); err == nil && !groupCfg.IsRateLimitEnabled() {
+			return
+		}
+	}
+	s.rateLimiter.RecordRejection(chatID, userID)
 }
 
 // Run starts receiving Telegram updates (long polling or webhook) and blocks until ctx is cancelled.
@@ -512,9 +540,8 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		return fmt.Errorf("no active pending verification for chat %d user %d", chatID, userID)
 	}
 
-	mu := s.lockPending(pending.ID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockPending(pending.ID)
+	defer unlock()
 
 	// Re-check inside lock to avoid races with expiry sweeper or duplicate submissions.
 	pending, found, err = s.store.Pending.GetActive(ctx, chatID, userID)
@@ -840,9 +867,8 @@ func (s *Service) StartPendingExpirySweeper(ctx context.Context) {
 // When on_timeout is "reject" (default), join requests are declined and post_join members are kicked
 // (never permanently banned).
 func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification) error {
-	mu := s.lockPending(p.ID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockPending(p.ID)
+	defer unlock()
 
 	cur, found, err := s.store.Pending.GetByExternalRef(ctx, p.ExternalRef)
 	if err != nil {
@@ -884,6 +910,9 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 			}
 		}
 	default: // reject (never permanently ban)
+		if s.isRateLimitEnabled(groupCfg) {
+			s.rateLimiter.RecordRejection(cur.ChatID, cur.UserID)
+		}
 		switch cur.Mode {
 		case domain.ModeJoinRequest:
 			if cur.QueryID != "" {
@@ -1026,6 +1055,19 @@ func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerif
 }
 
 func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req FallbackRequest) error {
+	unlock := s.lockPending(req.PendingID)
+	defer unlock()
+	return s.recordPendingAndInvokeFallbackLocked(ctx, req)
+}
+
+// recordPendingAndInvokeFallbackLocked requires the caller to hold s.lockPending(req.PendingID).
+func (s *Service) recordPendingAndInvokeFallbackLocked(ctx context.Context, req FallbackRequest) error {
+	if req.Mode == domain.ModeJoinRequest && s.store != nil && s.store.Pending != nil {
+		if existing, found, err := s.store.Pending.GetActive(ctx, req.ChatID, req.UserID); err == nil && found &&
+			existing.Mode == domain.ModeJoinRequest && existing.MessageID > 0 && existing.UserChatID != 0 {
+			s.cleanupPromptMessage(ctx, *existing, req.GroupConfig, store.PendingStatusClosed, false)
+		}
+	}
 	pending := store.PendingVerification{
 		ID:               req.PendingID,
 		ChatID:           req.ChatID,
@@ -1115,6 +1157,140 @@ func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req Fallba
 		)
 	}
 	return err
+}
+
+func clampTempBanUntil(now, until time.Time) time.Time {
+	minUntil := now.Add(config.MinRateLimitBanDuration)
+	maxUntil := now.Add(config.MaxRateLimitBanDuration)
+	if until.Before(minUntil) {
+		return minUntil
+	}
+	if until.After(maxUntil) {
+		return maxUntil
+	}
+	return until
+}
+
+func (s *Service) tempBanRateLimitedUser(
+	ctx context.Context,
+	groupCfg domain.GroupConfig,
+	chatID, userID int64,
+	username, chatType, queryID string,
+	mode domain.VerificationMode,
+	serviceMsgID int,
+	decision rateLimitDecision,
+) {
+	now := time.Now().UTC()
+	until := clampTempBanUntil(now, decision.Until)
+	effectiveChatType := strings.TrimSpace(chatType)
+	if effectiveChatType == "" {
+		effectiveChatType = strings.TrimSpace(groupCfg.ChatType)
+	}
+	// Never call BanChatMember with UntilDate on basic groups (Telegram ignores until_date and permanently bans).
+	canTempBan := s.bot != nil && s.rateLimiter != nil && s.rateLimiter.BanDuration() > 0 &&
+		!strings.EqualFold(effectiveChatType, domain.ChatTypeGroup)
+
+	var action string
+	switch mode {
+	case domain.ModeJoinRequest:
+		s.declineJoinRequestFast(ctx, chatID, userID, queryID)
+		if canTempBan {
+			if err := s.bot.BanChatMember(ctx, &telego.BanChatMemberParams{
+				ChatID:    telego.ChatID{ID: chatID},
+				UserID:    userID,
+				UntilDate: until.Unix(),
+			}); err != nil {
+				s.logger.WarnContext(ctx, "rate limit temp ban failed for join_request; falling back to local block window",
+					"chat_id", chatID,
+					"user_id", userID,
+					"chat_type", effectiveChatType,
+					"until", until.Format(time.RFC3339),
+					"err", err,
+				)
+				action = "rate_limit_decline"
+			} else {
+				action = "temp_ban"
+			}
+		} else {
+			action = "rate_limit_decline"
+		}
+	case domain.ModePostJoin:
+		s.joinMsgTracker.RecordRejection(chatID, userID)
+		if canTempBan {
+			if err := s.bot.BanChatMember(ctx, &telego.BanChatMemberParams{
+				ChatID:    telego.ChatID{ID: chatID},
+				UserID:    userID,
+				UntilDate: until.Unix(),
+			}); err != nil {
+				s.logger.WarnContext(ctx, "rate limit temp ban failed for post_join; falling back to kick",
+					"chat_id", chatID,
+					"user_id", userID,
+					"chat_type", effectiveChatType,
+					"until", until.Format(time.RFC3339),
+					"err", err,
+				)
+				if s.bot != nil {
+					_, _ = s.applyPostJoinFailAction(ctx, chatID, userID, domain.FailActionKick)
+				}
+				action = "rate_limit_kick"
+			} else {
+				action = "temp_ban"
+			}
+		} else {
+			if s.bot != nil {
+				_, _ = s.applyPostJoinFailAction(ctx, chatID, userID, domain.FailActionKick)
+			}
+			action = "rate_limit_kick"
+		}
+		s.cleanupPostJoinRejectionMessages(ctx, chatID, userID, 0, serviceMsgID)
+	default:
+		action = "rate_limit_block"
+	}
+
+	s.cancelPendingOnRateLimit(ctx, groupCfg, chatID, userID)
+
+	if s.store != nil && s.store.Audit != nil {
+		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+			ChatID:    chatID,
+			UserID:    userID,
+			Username:  username,
+			Mode:      mode,
+			Verdict:   "rate_limited",
+			Action:    action,
+			CreatedAt: now,
+		})
+	}
+	s.logger.InfoContext(ctx, "user rate limited",
+		"chat_id", chatID,
+		"user_id", userID,
+		"username", username,
+		"chat_type", effectiveChatType,
+		"mode", string(mode),
+		"action", action,
+		"reason", decision.Reason,
+		"attempts", decision.Attempts,
+		"until", until.Format(time.RFC3339),
+	)
+}
+
+func (s *Service) cancelPendingOnRateLimit(ctx context.Context, groupCfg domain.GroupConfig, chatID, userID int64) {
+	if s.store == nil || s.store.Pending == nil {
+		return
+	}
+	pending, found, err := s.store.Pending.GetActiveOrEvaluating(ctx, chatID, userID)
+	if err != nil || !found {
+		return
+	}
+	unlock := s.lockPending(pending.ID)
+	defer unlock()
+
+	cur, found, err := s.store.Pending.GetActiveOrEvaluating(ctx, chatID, userID)
+	if err != nil || !found {
+		return
+	}
+	if transitioned, err := s.store.Pending.TransitionStatus(ctx, cur.ID, cur.Status, store.PendingStatusRejected, cur.ExternalRef); err == nil && transitioned {
+		s.cleanupPromptMessage(ctx, *cur, groupCfg, store.PendingStatusRejected, true)
+	}
 }
 
 func makePendingID(chatID, userID int64, mode domain.VerificationMode) string {

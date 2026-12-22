@@ -9,7 +9,8 @@ A Telegram join-verification bot built with Go, [Telego](https://telego.pixelbox
 - **Three provider protocols**: `gemini`, `openai`, `jev`, with multiple named instances and a custom `base_url` (e.g. OpenRouter). Provider and model names are never shown in Telegram.
 - **Mutually exclusive modes**: `off` / `join_request` (approve or decline join requests) / `post_join` (mute on join, then unmute or `kick` / `ban` / `mute` after evaluation).
 - **Multi-dimension scoring**: spam, crawling bot, language match, profile authenticity, avatar risk, plus optional per-group custom rules, combined into an overall risk level.
-- **Two-level cache**: in-memory + SQLite (pure Go, no CGO), with `singleflight` to deduplicate concurrent requests.
+- **Two-level cache**: in-memory + SQLite (pure Go, no CGO), with `singleflight` to deduplicate concurrent requests; in `user_group` mode cache lookups run before profile and avatar API calls.
+- **Rate limiting & temporary ban**: per-`(chat_id, user_id)` protection across both `join_request` and `post_join` modes with cooldowns, post-rejection backoff, uncached AI evaluation caps, concurrency deduplication locks, and automatic temporary bans via Telegram `banChatMember(until_date)`.
 - **Web Captcha fallback**: when the AI is unsure, errors, or times out, users get a Telegram Mini App + Cloudflare Turnstile challenge. AI can also be disabled to run Web Captcha only.
 - **Admin panel**: slash commands + Inline Keyboard menus; every action checks admin permissions.
 - **UI i18n**: Simplified Chinese / Traditional Chinese / English, auto-selected from the user's `language_code`.
@@ -64,7 +65,7 @@ Define named instances under `ai.providers` and pick one with `ai.default_provid
 
 | Mode | Required | Recommended |
 | :--- | :--- | :--- |
-| `join_request` | Invite Users | Delete Messages |
+| `join_request` | Invite Users | Delete Messages, Restrict Members (optional, for automatic temp-bans on rate limit) |
 | `post_join` | Restrict Members | Delete Messages |
 
 The bot self-checks permissions when you switch modes and reports anything missing.
@@ -85,7 +86,7 @@ The bot self-checks permissions when you switch modes and reports anything missi
 | `/setlang [auto\|zh-hans\|zh-hant\|en]` | Set the bot UI language |
 | `/setrules <text\|clear>` | Set / clear custom moderation rules |
 
-The panel covers: mode, threshold presets (lenient / standard / strict) and fine-tuning, scoring dimension toggles, actions (reject action, pending policy, error policy), allowed user languages, cache, verification timeout, and UI language.
+The panel covers: mode, threshold presets (lenient / standard / strict) and fine-tuning, scoring dimension toggles, actions (reject action, pending policy, error policy), allowed user languages, cache, verification timeout, rate limit toggle, and UI language.
 
 ## Web Captcha
 
@@ -94,10 +95,18 @@ With `web_captcha.enabled`, the bot also listens on `web_captcha.listen_addr` (d
 - **Triggers**: with `ai.enabled: false`, every join uses Web Captcha. Otherwise it triggers only when the AI result is `borderline` / `api_error` / `timeout` and the group policy is `pending`. Without `web_captcha`, those users stay pending in `pending_verifications`.
 - **`join_request`**: opens verification only when a human check is needed — in non-Guard mode, a DM WebApp button is sent only when verification is required; with `guard_bot_mode: true`, the Mini App pops up via `sendChatJoinRequestWebApp` only when verification is required. Direct AI approvals and rejections neither pop up a Mini App nor send a DM.
 - **`post_join`**: new members are muted with an in-group prompt; when Web Captcha is enabled and awaiting user verification, only the user's `startapp` deep link button is shown (configure the Mini App URL in @BotFather); when Web Captcha is disabled (or falls back to manual review), side-by-side admin-only Approve / Reject buttons are displayed.
-- **Timeout and retries**: timeout comes from `web_captcha.challenge_ttl` and can be changed per group via `/setttl` or the panel; up to `max_attempts: 5` tries; `on_timeout: reject` declines the request or kicks the user (never a permanent ban).
+- **Timeout and retries**: timeout comes from `web_captcha.challenge_ttl` and can be changed per group via `/setttl` or the panel; up to `max_attempts: 5` tries (failed attempts persist across regenerated tokens for the same pending entry); `on_timeout: reject` declines the request or kicks the user (never a permanent ban).
 - **Security**: `initData` signature and age checks, `user.id` binding, server-side Turnstile verification, atomic state transitions against replay, and strict CSP.
 
 See [docs/architecture.md](docs/architecture.md).
+
+## Rate Limiting & Anti-Flood
+
+Global parameters are configured under `rate_limit` in `config.yaml` (enabled by default), and each group/channel can toggle protection on or off in `/settings` (button immediately to the right of Verification Timeout; enabled by default, adjustable for new chats via `defaults.rate_limit_enabled`), covering both `join_request` and `post_join` modes:
+
+- **Defaults**: at most `max_attempts: 5` attempts within `window: 10m` (the 6th attempt triggers a temporary ban); `cooldown: 20s` between consecutive attempts; `reject_cooldown: 5m` after rejection or captcha timeout; and `max_ai_evaluations: 2` uncached AI evaluations per window (preventing `profile_aware` profile-churn token draining).
+- **Cache pre-check & locks**: in `user_group` mode, cache hits skip Telegram profile and avatar collection APIs completely (in `post_join`, cached approvals pass silently without restrict/unrestrict noise). Concurrent duplicate updates are deduplicated per `(chat_id, user_id)` with a non-blocking gate, and pending state transitions use reference-counted keyed mutexes to prevent races and memory leaks.
+- **Temporary ban safety boundaries**: exceeding `max_attempts` calls `banChatMember` with `until_date` for `ban_duration: 1h`. Because Telegram treats `until_date <= 30s` or `> 366d` as a permanent ban, validation restricts it to `0s` (local block window only) or `1m`–`365d`. Basic groups (`chat_type=group`) never call `banChatMember` with `until_date`, and missing Restrict Members permission in `join_request` mode degrades gracefully to fast-decline plus a local block window.
 
 ## Prompts
 

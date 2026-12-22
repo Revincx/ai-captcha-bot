@@ -12,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/revincx/ai-captcha-bot/internal/config"
@@ -52,6 +51,12 @@ type ChatTypeProvider interface {
 	GetChatType(ctx context.Context, chatID int64) string
 }
 
+// CaptchaExhaustionObserver is an optional interface implemented by *bot.Service
+// to extend rejection cooldown when a user exhausts Web Captcha attempts.
+type CaptchaExhaustionObserver interface {
+	RecordCaptchaExhausted(chatID, userID int64)
+}
+
 // Server serves the Telegram Mini App verification page and Turnstile verification API.
 type Server struct {
 	cfg         config.WebCaptchaConfig
@@ -61,7 +66,7 @@ type Server struct {
 	turnstile   *TurnstileVerifier
 	limiter     *ipRateLimiter
 	attempts    *attemptTracker
-	verifyLocks sync.Map
+	verifyLocks verifyKeyedMutex
 	nowFn       func() time.Time
 	logger      *slog.Logger
 	handler     http.Handler
@@ -320,7 +325,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 			resp.State = "expired"
 			break
 		}
-		left := s.cfg.MaxAttempts - s.attempts.count(ref, now)
+		left := s.cfg.MaxAttempts - s.attempts.count(attemptKeyForPending(pending), now)
 		if left < 0 {
 			left = 0
 		}
@@ -417,9 +422,8 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mu := s.lockPending(pending.ID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockPending(pending.ID)
+	defer unlock()
 
 	// Re-read inside lock to prevent concurrent double-resolution or replay races.
 	pending, found, err = s.pendingRepo.GetByExternalRef(r.Context(), ref)
@@ -459,13 +463,17 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.attempts.count(ref, now) >= s.cfg.MaxAttempts {
+	attemptKey := attemptKeyForPending(pending)
+	if s.attempts.count(attemptKey, now) >= s.cfg.MaxAttempts {
 		zero := 0
 		writeJSON(w, http.StatusTooManyRequests, verifyResponse{OK: false, Code: "too_many_attempts", AttemptsLeft: &zero})
 		return
 	}
 
 	attemptTTL := s.cfg.ChallengeTTL + time.Minute
+	if attemptTTL < 10*time.Minute {
+		attemptTTL = 10 * time.Minute
+	}
 	if !pending.ExpiresAt.IsZero() {
 		if d := pending.ExpiresAt.Sub(now) + time.Minute; d > attemptTTL {
 			attemptTTL = d
@@ -473,7 +481,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if _, err := s.turnstile.Verify(r.Context(), req.CFTurnstileResponse, ip, ""); err != nil {
-		used := s.attempts.increment(ref, attemptTTL, now)
+		used := s.attempts.increment(attemptKey, attemptTTL, now)
 		left := s.cfg.MaxAttempts - used
 		if left < 0 {
 			left = 0
@@ -491,6 +499,9 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		if left == 0 {
 			code = http.StatusTooManyRequests
 			errKey = "too_many_attempts"
+			if obs, ok := s.resolver.(CaptchaExhaustionObserver); ok {
+				obs.RecordCaptchaExhausted(pending.ChatID, pending.UserID)
+			}
 		}
 		writeJSON(w, code, verifyResponse{OK: false, Code: errKey, AttemptsLeft: &left})
 		return
@@ -500,7 +511,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		var rerr *ResolveError
 		if errors.As(err, &rerr) {
 			if rerr.Code == ResolveCodeAlreadyApproved {
-				s.attempts.clear(ref)
+				s.attempts.clear(attemptKey)
 				s.logger.InfoContext(r.Context(), "web captcha already approved by admin",
 					"external_ref", ref,
 					"chat_id", pending.ChatID,
@@ -525,7 +536,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 				"err", err,
 			)
 			if rerr.Terminal {
-				s.attempts.clear(ref)
+				s.attempts.clear(attemptKey)
 				httpStatus := http.StatusBadGateway
 				switch rerr.Code {
 				case ResolveCodeRequestAlreadyHandled, ResolveCodeAlreadyRejected, ResolveCodeUserNotInChat, ResolveCodeTelegramLimit:
@@ -566,7 +577,7 @@ func (s *Server) handleVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.attempts.clear(ref)
+	s.attempts.clear(attemptKey)
 	s.logger.InfoContext(r.Context(), "web captcha verification succeeded",
 		"external_ref", ref,
 		"chat_id", pending.ChatID,
@@ -634,9 +645,18 @@ func (s *Server) checkIdentityBinding(initData *InitData, pending *store.Pending
 	return true
 }
 
-func (s *Server) lockPending(id string) *sync.Mutex {
-	v, _ := s.verifyLocks.LoadOrStore(id, &sync.Mutex{})
-	return v.(*sync.Mutex)
+func attemptKeyForPending(p *store.PendingVerification) string {
+	if p == nil {
+		return ""
+	}
+	if p.ID != "" {
+		return p.ID
+	}
+	return fmt.Sprintf("%d:%d:%s", p.ChatID, p.UserID, p.Mode)
+}
+
+func (s *Server) lockPending(id string) func() {
+	return s.verifyLocks.Lock(id)
 }
 
 func (s *Server) clientIP(r *http.Request) string {

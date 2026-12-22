@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/revincx/ai-captcha-bot/internal/cache"
+	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
 	"github.com/revincx/ai-captcha-bot/internal/provider"
 )
@@ -57,6 +58,44 @@ func (e *Evaluator) ResolveProvider(groupCfg domain.GroupConfig) provider.Provid
 		}
 	}
 	return e.registry.Default()
+}
+
+// LookupCached performs a read-only cache lookup strictly in user_group mode so callers can
+// skip profile/avatar collection API calls on cache hits. Cached scores are still re-checked
+// against the group's current thresholds via ApplyPolicy.
+func (e *Evaluator) LookupCached(
+	ctx context.Context,
+	groupCfg domain.GroupConfig,
+	profile domain.UserProfile,
+) (*domain.EvaluationResult, bool) {
+	if e == nil || e.cache == nil || !groupCfg.CacheEnabled || e.cache.KeyMode() != config.CacheKeyUserGroup {
+		return nil, false
+	}
+	prov := e.ResolveProvider(groupCfg)
+	if prov == nil {
+		return nil, false
+	}
+	promptCfg := e.prompts
+	if promptCfg == nil {
+		promptCfg = DefaultPromptConfig()
+	}
+	policyFP := groupCfg.PolicyFingerprint() + ":" + promptCfg.Fingerprint()
+
+	res, ok := e.cache.Get(ctx, cache.KeyParams{
+		ChatID:            groupCfg.ChatID,
+		UserID:            profile.UserID,
+		ProviderName:      prov.Name(),
+		Model:             prov.Model(),
+		PolicyFingerprint: policyFP,
+	})
+	if !ok {
+		return nil, false
+	}
+
+	evaluated := *res
+	ApplyPolicy(groupCfg, &evaluated)
+	e.logEvaluationResult(ctx, groupCfg, profile, &evaluated)
+	return &evaluated, true
 }
 
 // Evaluate scores a user profile against groupCfg using cache (unless bypassCache=true).

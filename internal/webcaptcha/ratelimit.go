@@ -123,3 +123,43 @@ func (t *attemptTracker) clear(ref string) {
 	defer t.mu.Unlock()
 	delete(t.entries, ref)
 }
+
+type verifyRefMutex struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// verifyKeyedMutex provides per-pending mutual exclusion with reference-counted cleanup.
+type verifyKeyedMutex struct {
+	mu      sync.Mutex
+	entries map[string]*verifyRefMutex
+}
+
+func (m *verifyKeyedMutex) Lock(key string) func() {
+	m.mu.Lock()
+	if m.entries == nil {
+		m.entries = make(map[string]*verifyRefMutex)
+	}
+	entry, ok := m.entries[key]
+	if !ok {
+		entry = &verifyRefMutex{}
+		m.entries[key] = entry
+	}
+	entry.refs++
+	m.mu.Unlock()
+
+	entry.mu.Lock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			entry.mu.Unlock()
+			m.mu.Lock()
+			entry.refs--
+			if entry.refs == 0 {
+				delete(m.entries, key)
+			}
+			m.mu.Unlock()
+		})
+	}
+}

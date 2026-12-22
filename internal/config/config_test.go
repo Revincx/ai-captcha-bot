@@ -501,3 +501,78 @@ ai:
 		}
 	})
 }
+
+func TestParse_RateLimitDefaultsAndValidation(t *testing.T) {
+	base := `
+telegram: { token: "t" }
+ai:
+  default_provider: p
+  providers:
+    p: { type: gemini, model: gemini-decision-2, api_key: k }
+`
+	// 1. Omitted rate_limit receives defaults (enabled=true).
+	cfg, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatalf("Parse defaults failed: %v", err)
+	}
+	if !cfg.RateLimit.IsEnabled() {
+		t.Fatal("expected rate_limit enabled by default")
+	}
+	if cfg.RateLimit.Window != DefaultRateLimitWindow ||
+		cfg.RateLimit.EffectiveMaxAttempts() != DefaultRateLimitMaxAttempts ||
+		cfg.RateLimit.EffectiveCooldown() != DefaultRateLimitCooldown ||
+		cfg.RateLimit.EffectiveRejectCooldown() != DefaultRateLimitRejectCooldown ||
+		cfg.RateLimit.EffectiveBanDuration() != DefaultRateLimitBanDuration ||
+		cfg.RateLimit.EffectiveMaxAIEvaluations() != DefaultRateLimitMaxAIEvaluations {
+		t.Fatalf("unexpected rate_limit defaults: %+v", cfg.RateLimit)
+	}
+	if gd := cfg.GroupDefaults(); gd.RateLimitEnabled == nil || !*gd.RateLimitEnabled {
+		t.Fatalf("expected defaults.rate_limit_enabled=true, got %v", gd.RateLimitEnabled)
+	}
+	cfgDefaultRLOff, err := Parse([]byte(base + "\ndefaults:\n  rate_limit_enabled: false\n"))
+	if err != nil {
+		t.Fatalf("Parse defaults.rate_limit_enabled=false failed: %v", err)
+	}
+	if gd := cfgDefaultRLOff.GroupDefaults(); gd.RateLimitEnabled == nil || *gd.RateLimitEnabled {
+		t.Fatalf("expected defaults.rate_limit_enabled=false, got %v", gd.RateLimitEnabled)
+	}
+
+	// 2. Explicit ban_duration: 0s disables Telegram temp-ban without falling back to 1h.
+	cfgNoBan, err := Parse([]byte(base + "\nrate_limit:\n  ban_duration: 0s\n"))
+	if err != nil {
+		t.Fatalf("Parse ban_duration=0s failed: %v", err)
+	}
+	if cfgNoBan.RateLimit.EffectiveBanDuration() != 0 {
+		t.Fatalf("expected ban_duration=0, got %s", cfgNoBan.RateLimit.EffectiveBanDuration())
+	}
+
+	// 3. Explicit enabled: false skips range validation.
+	if _, err := Parse([]byte(base + "\nrate_limit:\n  enabled: false\n  ban_duration: 10s\n")); err != nil {
+		t.Fatalf("expected disabled rate_limit to skip validation, got %v", err)
+	}
+
+	// 4. Invalid values rejected when enabled.
+	invalid := []struct {
+		name string
+		yaml string
+		want string
+	}{
+		{"window too short", "\nrate_limit:\n  window: 5s\n", "rate_limit.window"},
+		{"max_attempts zero", "\nrate_limit:\n  max_attempts: 0\n", "rate_limit.max_attempts"},
+		{"cooldown negative", "\nrate_limit:\n  cooldown: -1s\n", "rate_limit.cooldown"},
+		{"reject_cooldown negative", "\nrate_limit:\n  reject_cooldown: -1s\n", "rate_limit.reject_cooldown"},
+		{"ban_duration 20s", "\nrate_limit:\n  ban_duration: 20s\n", "rate_limit.ban_duration"},
+		{"ban_duration 30s", "\nrate_limit:\n  ban_duration: 30s\n", "rate_limit.ban_duration"},
+		{"ban_duration 366d", "\nrate_limit:\n  ban_duration: 8784h\n", "rate_limit.ban_duration"},
+		{"ban_duration negative", "\nrate_limit:\n  ban_duration: -1m\n", "rate_limit.ban_duration"},
+		{"max_ai_evaluations negative", "\nrate_limit:\n  max_ai_evaluations: -1\n", "rate_limit.max_ai_evaluations"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse([]byte(base + tc.yaml))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

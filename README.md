@@ -9,7 +9,8 @@
 - **三种 Provider 协议**：`gemini`、`openai`、`jev`，支持多个命名实例与自定义 `base_url`（如 OpenRouter）。Telegram 界面不会暴露 Provider / 模型信息。
 - **互斥验证模式**：`off` / `join_request`（审批入群申请）/ `post_join`（入群后先禁言，评估后解禁或 `kick` / `ban` / `mute`）。
 - **多维度评分**：Spam、爬虫机器人、语言匹配、账号真实度、头像风险，外加可选的群自定义规则，并给出综合风险档位。
-- **二级缓存**：内存 + SQLite（纯 Go，零 CGO），`singleflight` 去重并发请求。
+- **二级缓存**：内存 + SQLite（纯 Go，零 CGO），`singleflight` 去重并发请求；`user_group` 模式下查缓存前置，命中时跳过资料与头像采集。
+- **限流与临时封禁**：按 `(chat_id, user_id)` 保护 `join_request` 与 `post_join` 双模式，支持冷却、拒后退避、未命中缓存 AI 评估次数上限、并发去重锁，以及超限后调用 Telegram `banChatMember(until_date)` 临时封禁。
 - **Web Captcha 回退**：AI 无法确定 / 报错 / 超时时，转为 Telegram Mini App + Cloudflare Turnstile 验证；也可关闭 AI，仅使用 Web Captcha。
 - **管理面板**：斜杠命令 + Inline Keyboard 菜单，所有操作校验管理员权限。
 - **界面多语言**：简体中文 / 繁體中文 / English，按用户 `language_code` 自动切换。
@@ -64,7 +65,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 
 | 模式 | 必需权限 | 建议权限 |
 | :--- | :--- | :--- |
-| `join_request` | Invite Users | Delete Messages |
+| `join_request` | Invite Users | Delete Messages、Restrict Members（可选，用于触发限流后临时封禁） |
 | `post_join` | Restrict Members | Delete Messages |
 
 切换模式时 Bot 会自动自检权限并提示缺失项。
@@ -85,7 +86,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 | `/setlang [auto\|zh-hans\|zh-hant\|en]` | 设置 Bot 界面语言 |
 | `/setrules <文本\|clear>` | 设置 / 清除群自定义审核规则 |
 
-配置面板涵盖：验证模式、阈值预设（宽松 / 标准 / 严格）与微调、评分维度开关、处置策略（拒绝动作、待定策略、异常策略）、允许的用户语言、缓存、验证超时和界面语言。
+配置面板涵盖：验证模式、阈值预设（宽松 / 标准 / 严格）与微调、评分维度开关、处置策略（拒绝动作、待定策略、异常策略）、允许的用户语言、缓存、验证超时、限流保护开关和界面语言。
 
 ## Web Captcha
 
@@ -94,10 +95,18 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 - **触发条件**：`ai.enabled: false` 时所有入群均走 Web Captcha；否则仅在 AI 判定为 `borderline` / `api_error` / `timeout` 且群策略为 `pending` 时触发。未开启 `web_captcha` 时，这类用户保持待审并持久化到 `pending_verifications`。
 - **`join_request`**：仅在需要人机验证时触发验证界面——非 Guard Mode 仅在需人机验证时私聊发送 WebApp 按钮，`guard_bot_mode: true` 时仅在需人机验证时通过 `sendChatJoinRequestWebApp` 弹出 Mini App；AI 直接放行或直接拒绝时均不弹窗也不发私聊。
 - **`post_join`**：用户入群后先禁言并在群内展示提示消息；开启 Web Captcha 且等待用户验证时仅展示用户验证按钮（`startapp` 直链，需在 @BotFather 配置 Mini App URL），未开启 Web Captcha（或降级人工待审）时底部提供仅供管理员操作的「通过 / 拒绝」并排按钮。
-- **超时与重试**：超时时间取自 `web_captcha.challenge_ttl`，可按群通过 `/setttl` 或面板修改；默认最多 `max_attempts: 5` 次；`on_timeout: reject` 会拒绝申请或踢出用户，不会永久封禁。
+- **超时与重试**：超时时间取自 `web_captcha.challenge_ttl`，可按群通过 `/setttl` 或面板修改；默认最多 `max_attempts: 5` 次（同一待审记录跨重新申请保留失败次数）；`on_timeout: reject` 会拒绝申请或踢出用户，不会永久封禁。
 - **安全**：校验 `initData` 签名与时效、绑定 `user.id`、服务端校验 Turnstile、原子状态流转防重放，并设置严格 CSP。
 
 详见 [docs/architecture.md](docs/architecture.md)。
+
+## 限流与防刷
+
+通过 `config.yaml` 中的 `rate_limit` 配置全局参数（默认开启），并可在 `/settings` 面板（验证超时按钮右侧）按群/频道独立开启或关闭（默认开启，可通过 `defaults.rate_limit_enabled` 调整新群默认值），同时覆盖 `join_request` 与 `post_join` 两种模式：
+
+- **默认策略**：`window: 10m` 内最多 `max_attempts: 5` 次尝试（第 6 次触发临时封禁）；相邻尝试冷却 `cooldown: 20s`；被拒绝或验证超时后冷却 `reject_cooldown: 5m`；窗口内最多 `max_ai_evaluations: 2` 次未命中缓存的 AI 评估（防止 `profile_aware` 改资料薅 Token）。
+- **缓存前置与并发锁**：`user_group` 模式下命中缓存时直接跳过 Telegram 资料与头像采集 API（`post_join` 缓存放行直接静默通过，不刷禁言/解禁消息）；并发重复更新按 `(chat_id, user_id)` 非阻塞去重，待审状态变更使用引用计数锁防竞态与内存泄漏。
+- **临时封禁安全边界**：超限默认调用 `banChatMember` 临时封禁 `ban_duration: 1h`。为避免 Telegram 将 `until_date <= 30s` 或 `> 366d` 视为永久封禁，配置校验限定为 `0s`（关闭 Telegram 封禁、仅保留本地拦截窗口）或 `1m`～`365d`；普通小群（`chat_type=group`）绝不调用带 `until_date` 的封禁；`join_request` 模式下缺少 Restrict Members 权限时自动降级为快速拒绝 + 本地拦截窗口。
 
 ## 提示词
 

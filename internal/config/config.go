@@ -36,6 +36,16 @@ const (
 	DefaultTurnstileVerifyTimeout  = 10 * time.Second
 	WebCaptchaOnTimeoutReject      = "reject"
 	WebCaptchaOnTimeoutKeepPending = "keep_pending"
+
+	DefaultRateLimitWindow           = 10 * time.Minute
+	DefaultRateLimitMaxAttempts      = 5
+	DefaultRateLimitCooldown         = 20 * time.Second
+	DefaultRateLimitRejectCooldown   = 5 * time.Minute
+	DefaultRateLimitBanDuration      = time.Hour
+	DefaultRateLimitMaxAIEvaluations = 2
+	MinRateLimitWindow               = 10 * time.Second
+	MinRateLimitBanDuration          = time.Minute
+	MaxRateLimitBanDuration          = 365 * 24 * time.Hour
 )
 
 var miniAppShortNameRe = regexp.MustCompile(`^[A-Za-z0-9_-]{3,32}$`)
@@ -45,9 +55,70 @@ type Config struct {
 	AI         AIConfig         `yaml:"ai"`
 	Storage    StorageConfig    `yaml:"storage"`
 	Cache      CacheConfig      `yaml:"cache"`
+	RateLimit  RateLimitConfig  `yaml:"rate_limit"`
 	WebCaptcha WebCaptchaConfig `yaml:"web_captcha"`
 	Defaults   DefaultsConfig   `yaml:"defaults"`
 	Log        LogConfig        `yaml:"log"`
+}
+
+// RateLimitConfig controls per-(chat_id, user_id) anti-flood protection and temporary bans
+// across both join_request and post_join modes.
+type RateLimitConfig struct {
+	Enabled          *bool          `yaml:"enabled"`
+	Window           time.Duration  `yaml:"window"`
+	MaxAttempts      *int           `yaml:"max_attempts"`
+	Cooldown         *time.Duration `yaml:"cooldown"`
+	RejectCooldown   *time.Duration `yaml:"reject_cooldown"`
+	BanDuration      *time.Duration `yaml:"ban_duration"`
+	MaxAIEvaluations *int           `yaml:"max_ai_evaluations"`
+}
+
+// IsEnabled reports whether per-user rate limiting is active (defaults to true when omitted).
+func (r RateLimitConfig) IsEnabled() bool {
+	if r.Enabled == nil {
+		return true
+	}
+	return *r.Enabled
+}
+
+// EffectiveMaxAttempts returns the max attempts allowed inside Window before temp-banning.
+func (r RateLimitConfig) EffectiveMaxAttempts() int {
+	if r.MaxAttempts == nil {
+		return DefaultRateLimitMaxAttempts
+	}
+	return *r.MaxAttempts
+}
+
+// EffectiveCooldown returns the short cooldown duration between consecutive attempts.
+func (r RateLimitConfig) EffectiveCooldown() time.Duration {
+	if r.Cooldown == nil {
+		return DefaultRateLimitCooldown
+	}
+	return *r.Cooldown
+}
+
+// EffectiveRejectCooldown returns the extended cooldown duration applied after a rejection or timeout.
+func (r RateLimitConfig) EffectiveRejectCooldown() time.Duration {
+	if r.RejectCooldown == nil {
+		return DefaultRateLimitRejectCooldown
+	}
+	return *r.RejectCooldown
+}
+
+// EffectiveBanDuration returns the Telegram temporary ban duration (0 disables Telegram temp-ban).
+func (r RateLimitConfig) EffectiveBanDuration() time.Duration {
+	if r.BanDuration == nil {
+		return DefaultRateLimitBanDuration
+	}
+	return *r.BanDuration
+}
+
+// EffectiveMaxAIEvaluations returns the max uncached AI evaluations allowed per user inside Window (0 = unlimited).
+func (r RateLimitConfig) EffectiveMaxAIEvaluations() int {
+	if r.MaxAIEvaluations == nil {
+		return DefaultRateLimitMaxAIEvaluations
+	}
+	return *r.MaxAIEvaluations
 }
 
 type WebCaptchaConfig struct {
@@ -150,8 +221,9 @@ type DefaultsConfig struct {
 	ErrorPolicy                string   `yaml:"error_policy"`
 	AllowedLanguages           []string `yaml:"allowed_languages"`
 	BotLanguage                string   `yaml:"bot_language"`
-	CacheEnabled               *bool    `yaml:"cache_enabled"`
-	CacheTTLSec                *int     `yaml:"cache_ttl_sec"`
+	CacheEnabled     *bool `yaml:"cache_enabled"`
+	CacheTTLSec      *int  `yaml:"cache_ttl_sec"`
+	RateLimitEnabled *bool `yaml:"rate_limit_enabled"`
 }
 
 type LogConfig struct {
@@ -263,6 +335,34 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Cache.KeyMode == "" {
 		c.Cache.KeyMode = CacheKeyUserGroup
+	}
+
+	if c.RateLimit.Enabled == nil {
+		tr := true
+		c.RateLimit.Enabled = &tr
+	}
+	if c.RateLimit.Window == 0 {
+		c.RateLimit.Window = DefaultRateLimitWindow
+	}
+	if c.RateLimit.MaxAttempts == nil {
+		v := DefaultRateLimitMaxAttempts
+		c.RateLimit.MaxAttempts = &v
+	}
+	if c.RateLimit.Cooldown == nil {
+		v := DefaultRateLimitCooldown
+		c.RateLimit.Cooldown = &v
+	}
+	if c.RateLimit.RejectCooldown == nil {
+		v := DefaultRateLimitRejectCooldown
+		c.RateLimit.RejectCooldown = &v
+	}
+	if c.RateLimit.BanDuration == nil {
+		v := DefaultRateLimitBanDuration
+		c.RateLimit.BanDuration = &v
+	}
+	if c.RateLimit.MaxAIEvaluations == nil {
+		v := DefaultRateLimitMaxAIEvaluations
+		c.RateLimit.MaxAIEvaluations = &v
 	}
 
 	c.WebCaptcha.PublicURL = strings.TrimRight(strings.TrimSpace(c.WebCaptcha.PublicURL), "/")
@@ -395,6 +495,36 @@ func (c *Config) Validate() error {
 	if err := c.validateWebCaptcha(); err != nil {
 		return err
 	}
+	if err := c.validateRateLimit(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (c *Config) validateRateLimit() error {
+	rl := c.RateLimit
+	if !rl.IsEnabled() {
+		return nil
+	}
+	if rl.Window < MinRateLimitWindow {
+		return fmt.Errorf("rate_limit.window must be at least %s", MinRateLimitWindow)
+	}
+	if rl.EffectiveMaxAttempts() < 1 {
+		return fmt.Errorf("rate_limit.max_attempts must be at least 1")
+	}
+	if rl.EffectiveCooldown() < 0 {
+		return fmt.Errorf("rate_limit.cooldown must not be negative")
+	}
+	if rl.EffectiveRejectCooldown() < 0 {
+		return fmt.Errorf("rate_limit.reject_cooldown must not be negative")
+	}
+	ban := rl.EffectiveBanDuration()
+	if ban < 0 || (ban > 0 && (ban < MinRateLimitBanDuration || ban > MaxRateLimitBanDuration)) {
+		return fmt.Errorf("rate_limit.ban_duration must be 0 or between %s and %s (Telegram treats until_date <= 30s or > 366d as permanent ban)", MinRateLimitBanDuration, MaxRateLimitBanDuration)
+	}
+	if rl.EffectiveMaxAIEvaluations() < 0 {
+		return fmt.Errorf("rate_limit.max_ai_evaluations must not be negative")
+	}
 	return nil
 }
 
@@ -477,6 +607,7 @@ func (c *Config) GroupDefaults() domain.GroupDefaults {
 	if c.Defaults.CacheTTLSec != nil && *c.Defaults.CacheTTLSec > 0 {
 		ttlSec = *c.Defaults.CacheTTLSec
 	}
+	rlEnabled := boolOr(c.Defaults.RateLimitEnabled, true)
 	return domain.GroupDefaults{
 		Mode:                       domain.VerificationMode(c.Defaults.Mode),
 		ForceCaptcha:               boolOr(c.Defaults.ForceCaptcha, false),
@@ -501,6 +632,7 @@ func (c *Config) GroupDefaults() domain.GroupDefaults {
 		BotLanguage:                c.Defaults.BotLanguage,
 		CacheEnabled:               boolOr(c.Defaults.CacheEnabled, true),
 		CacheTTLSec:                ttlSec,
+		RateLimitEnabled:           &rlEnabled,
 	}
 }
 

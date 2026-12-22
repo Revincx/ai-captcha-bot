@@ -72,6 +72,36 @@ func (c *DecisionCache) KeyMode() string {
 	return c.keyMode
 }
 
+// Get performs a read-only L1/L2 cache lookup without invoking singleflight or computeFn.
+// L2 hits are promoted into L1. Returns (nil, false) on miss or expiration.
+func (c *DecisionCache) Get(ctx context.Context, params KeyParams) (*domain.EvaluationResult, bool) {
+	key := c.BuildKey(params)
+	sk := shortKey(key)
+	now := c.nowFn()
+
+	if res, ok := c.getL1(key, now); ok {
+		c.logger.DebugContext(ctx, "decision cache hit", "tier", "L1", "chat_id", params.ChatID, "user_id", params.UserID, "key", sk)
+		res.FromCache = true
+		return &res, true
+	}
+	if c.repo != nil {
+		if entry, ok, err := c.repo.Get(ctx, key, now); err == nil && ok {
+			c.setL1(key, memItem{
+				chatID:    entry.ChatID,
+				userID:    entry.UserID,
+				result:    entry.Result,
+				expiresAt: entry.ExpiresAt,
+				createdAt: entry.CreatedAt,
+			})
+			c.logger.DebugContext(ctx, "decision cache hit", "tier", "L2", "chat_id", params.ChatID, "user_id", params.UserID, "key", sk)
+			res := entry.Result
+			res.FromCache = true
+			return &res, true
+		}
+	}
+	return nil, false
+}
+
 // BuildKey returns the deterministic SHA-256 cache key according to keyMode.
 func (c *DecisionCache) BuildKey(p KeyParams) string {
 	base := fmt.Sprintf("%d|%d|%s|%s|%s", p.ChatID, p.UserID, p.ProviderName, p.Model, p.PolicyFingerprint)

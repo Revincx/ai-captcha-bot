@@ -74,6 +74,28 @@ cache:
   # user_group (default, resists profile churn) | profile_aware (invalidates when profile changes)
   key_mode: user_group
 
+# Per-(chat_id, user_id) anti-flood rate limiting & automatic temporary ban
+# across both join_request and post_join modes.
+rate_limit:
+  enabled: true
+  # Sliding window for counting repeated join/request attempts (minimum 10s)
+  window: 10m
+  # Maximum attempts allowed within window before triggering temporary ban (e.g. 6th attempt bans)
+  max_attempts: 5
+  # Short cooldown between consecutive attempts (0s disables)
+  cooldown: 20s
+  # Extended cooldown applied after a rejection, fail_closed, or captcha timeout (0s disables)
+  reject_cooldown: 5m
+  # Temporary ban duration via Telegram banChatMember(until_date).
+  # Must be 0s (disable Telegram temp-ban; keep local block window) or between 1m and 8760h (365d),
+  # because Telegram treats until_date <= 30s or > 366d as a permanent ban.
+  # Never calls banChatMember with until_date in basic groups (chat_type=group).
+  # Note: in join_request mode, Telegram requires can_restrict_members (Ban users) permission;
+  # if missing, the bot gracefully degrades to fast-decline + local block window.
+  ban_duration: 1h
+  # Maximum uncached AI evaluations per user within window (0 = unlimited; protects profile_aware/errors)
+  max_ai_evaluations: 2
+
 # Optional Web Captcha fallback served as a Telegram Mini App with Cloudflare Turnstile.
 # When disabled (default), no HTTP port is opened and uncertain/error cases remain pending in SQLite.
 web_captcha:
@@ -144,6 +166,8 @@ defaults:
   bot_language: auto
   cache_enabled: true
   cache_ttl_sec: 3600
+  # Enable per-group rate limiting by default (effective when global rate_limit.enabled is true)
+  rate_limit_enabled: true
 
 log:
   # debug | info | warn | error

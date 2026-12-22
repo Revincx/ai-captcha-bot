@@ -13,6 +13,54 @@ import (
 	"github.com/revincx/ai-captcha-bot/internal/webcaptcha"
 )
 
+func baseUserProfile(chatID int64, chatTitle string, user telego.User, joinReq *telego.ChatJoinRequest, joinSource string) domain.UserProfile {
+	profile := domain.UserProfile{
+		UserID:       user.ID,
+		FirstName:    user.FirstName,
+		LastName:     user.LastName,
+		Username:     user.Username,
+		LanguageCode: user.LanguageCode,
+		IsPremium:    user.IsPremium,
+		ChatID:       chatID,
+		ChatTitle:    chatTitle,
+		JoinSource:   joinSource,
+		ObservedAt:   time.Now().UTC(),
+	}
+	if joinReq != nil && joinReq.Bio != "" {
+		profile.Bio = joinReq.Bio
+	}
+	return profile
+}
+
+func (s *Service) declineJoinRequestFast(ctx context.Context, chatID, userID int64, queryID string) {
+	if s.bot == nil {
+		return
+	}
+	if queryID != "" {
+		if err := s.bot.AnswerChatJoinRequestQuery(ctx, &telego.AnswerChatJoinRequestQueryParams{
+			ChatJoinRequestQueryID: queryID,
+			Result:                 "decline",
+		}); err != nil {
+			s.logger.WarnContext(ctx, "fast answerChatJoinRequestQuery(decline) failed", "chat_id", chatID, "user_id", userID, "err", err)
+			if isQueryIDInvalidError(err) {
+				if fbErr := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+					ChatID: telego.ChatID{ID: chatID},
+					UserID: userID,
+				}); fbErr != nil {
+					s.logger.WarnContext(ctx, "fast declineChatJoinRequest fallback failed", "chat_id", chatID, "user_id", userID, "err", fbErr)
+				}
+			}
+		}
+		return
+	}
+	if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+		ChatID: telego.ChatID{ID: chatID},
+		UserID: userID,
+	}); err != nil {
+		s.logger.WarnContext(ctx, "fast declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
+	}
+}
+
 func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequest) error {
 	chatID := req.Chat.ID
 	userID := req.From.ID
@@ -49,7 +97,50 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 	)
 
 	// Telegram Guard Bot mode applies only to groups (channels have no Guard Mode popup).
-	if !isChannel && s.cfg != nil && s.cfg.WebCaptcha.Enabled && s.cfg.WebCaptcha.GuardBotMode && req.QueryID != "" {
+	isGuard := !isChannel && s.cfg != nil && s.cfg.WebCaptcha.Enabled && s.cfg.WebCaptcha.GuardBotMode && req.QueryID != ""
+	guardQueryID := ""
+	if isGuard {
+		guardQueryID = req.QueryID
+	}
+
+	rlEnabled := s.isRateLimitEnabled(groupCfg)
+	release, acquired := s.joinGate.TryAcquire(chatUserKey{chatID: chatID, userID: userID})
+	if !acquired {
+		if rlEnabled && !s.isOwner(userID) {
+			decision := s.rateLimiter.CheckAndRecordAttempt(chatID, userID)
+			if decision.Action == rateLimitTempBanNow {
+				s.tempBanRateLimitedUser(ctx, groupCfg, chatID, userID, req.From.Username, req.Chat.Type, guardQueryID, domain.ModeJoinRequest, 0, decision)
+				return nil
+			}
+			if guardQueryID != "" && (decision.Action == rateLimitAlreadyBanned || decision.Action == rateLimitCooldown) {
+				s.declineJoinRequestFast(ctx, chatID, userID, guardQueryID)
+			}
+		}
+		s.logger.DebugContext(ctx, "dropping duplicate in-flight chat_join_request", "chat_id", chatID, "user_id", userID)
+		return nil
+	}
+	defer release()
+
+	if rlEnabled && !s.isOwner(userID) {
+		decision := s.rateLimiter.CheckAndRecordAttempt(chatID, userID)
+		switch decision.Action {
+		case rateLimitTempBanNow:
+			s.tempBanRateLimitedUser(ctx, groupCfg, chatID, userID, req.From.Username, req.Chat.Type, guardQueryID, domain.ModeJoinRequest, 0, decision)
+			return nil
+		case rateLimitAlreadyBanned, rateLimitCooldown:
+			s.declineJoinRequestFast(ctx, chatID, userID, guardQueryID)
+			s.logger.InfoContext(ctx, "join_request rate limited",
+				"chat_id", chatID,
+				"user_id", userID,
+				"reason", decision.Reason,
+				"attempts", decision.Attempts,
+				"until", decision.Until.Format(time.RFC3339),
+			)
+			return nil
+		}
+	}
+
+	if isGuard {
 		return s.handleGuardBotJoinRequest(ctx, groupCfg, req)
 	}
 
@@ -58,8 +149,32 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 		return s.handleJoinRequestDirectCaptcha(ctx, groupCfg, req)
 	}
 
-	profile := s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
-	evalRes, evalErr := s.evaluator.Evaluate(ctx, groupCfg, profile, false)
+	profile := baseUserProfile(chatID, req.Chat.Title, req.From, &req, "join_request")
+	var (
+		evalRes *domain.EvaluationResult
+		evalErr error
+		cached  bool
+	)
+	if s.evaluator != nil {
+		evalRes, cached = s.evaluator.LookupCached(ctx, groupCfg, profile)
+	}
+	if !cached {
+		if rlEnabled && !s.isOwner(userID) && !s.rateLimiter.AllowAIEvaluation(chatID, userID) {
+			s.logger.WarnContext(ctx, "ai evaluation rate limit exceeded for join_request",
+				"chat_id", chatID,
+				"user_id", userID,
+				"web_captcha_enabled", s.isWebCaptchaEnabled(),
+			)
+			if s.isWebCaptchaEnabled() {
+				return s.handleJoinRequestDirectCaptcha(ctx, groupCfg, req)
+			}
+			s.rateLimiter.RecordRejection(chatID, userID)
+			s.declineJoinRequestFast(ctx, chatID, userID, "")
+			return nil
+		}
+		profile = s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
+		evalRes, evalErr = s.evaluator.Evaluate(ctx, groupCfg, profile, false)
+	}
 	if evalErr != nil {
 		return s.handleJoinRequestError(ctx, groupCfg, req, profile, evalErr)
 	}
@@ -97,6 +212,9 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			"reasons", evalRes.Reasons,
 		)
 	case domain.VerdictReject:
+		if rlEnabled {
+			s.rateLimiter.RecordRejection(chatID, userID)
+		}
 		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
@@ -148,6 +266,9 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 		}
 		action = "approve"
 	case domain.BorderlineReject:
+		if s.isRateLimitEnabled(groupCfg) {
+			s.rateLimiter.RecordRejection(chatID, userID)
+		}
 		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
@@ -216,6 +337,9 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		})
 		action = "fail_open_approve"
 	case domain.ErrorPolicyFailClosed:
+		if s.isRateLimitEnabled(groupCfg) {
+			s.rateLimiter.RecordRejection(chatID, userID)
+		}
 		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
@@ -330,8 +454,43 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		return nil
 	}
 
-	profile := s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
-	evalRes, evalErr := s.evaluator.Evaluate(ctx, groupCfg, profile, false)
+	rlEnabled := s.isRateLimitEnabled(groupCfg)
+	profile := baseUserProfile(chatID, req.Chat.Title, req.From, &req, "join_request")
+	var (
+		evalRes *domain.EvaluationResult
+		evalErr error
+		cached  bool
+	)
+	if s.evaluator != nil {
+		evalRes, cached = s.evaluator.LookupCached(ctx, groupCfg, profile)
+	}
+	if !cached {
+		if rlEnabled && !s.isOwner(userID) && !s.rateLimiter.AllowAIEvaluation(chatID, userID) {
+			s.logger.WarnContext(ctx, "ai evaluation rate limit exceeded for guard bot join_request",
+				"chat_id", chatID,
+				"user_id", userID,
+				"web_captcha_enabled", s.isWebCaptchaEnabled(),
+			)
+			if s.isWebCaptchaEnabled() {
+				action, _ := s.launchGuardWebCaptcha(ctx, groupCfg, req, profile, pendingID, FallbackReasonDirectCaptcha, nil, true)
+				_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+					ChatID:    chatID,
+					UserID:    userID,
+					Username:  req.From.Username,
+					Mode:      domain.ModeJoinRequest,
+					Verdict:   string(FallbackReasonDirectCaptcha),
+					Action:    action,
+					CreatedAt: time.Now().UTC(),
+				})
+				return nil
+			}
+			s.rateLimiter.RecordRejection(chatID, userID)
+			s.declineJoinRequestFast(ctx, chatID, userID, req.QueryID)
+			return nil
+		}
+		profile = s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
+		evalRes, evalErr = s.evaluator.Evaluate(ctx, groupCfg, profile, false)
+	}
 
 	var (
 		verdict     string
@@ -362,6 +521,9 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 			approve = true
 			action = "guard_fail_open_approve"
 		case domain.ErrorPolicyFailClosed:
+			if rlEnabled {
+				s.rateLimiter.RecordRejection(chatID, userID)
+			}
 			approve = false
 			action = "guard_fail_closed_decline"
 		default:
@@ -378,6 +540,9 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 			approve = true
 			action = "guard_approve"
 		case domain.VerdictReject:
+			if rlEnabled {
+				s.rateLimiter.RecordRejection(chatID, userID)
+			}
 			approve = false
 			action = "guard_decline"
 		case domain.VerdictBorderline:
@@ -387,6 +552,9 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 				approve = true
 				action = "guard_approve"
 			case domain.BorderlineReject:
+				if rlEnabled {
+					s.rateLimiter.RecordRejection(chatID, userID)
+				}
 				approve = false
 				action = "guard_decline"
 			default:
@@ -486,9 +654,8 @@ func (s *Service) launchGuardWebCaptcha(
 		return "guard_web_captcha", ""
 	}
 
-	mu := s.lockPending(pendingID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockPending(pendingID)
+	defer unlock()
 
 	challengeExp := time.Now().UTC().Add(s.effectiveChallengeTTL(groupCfg))
 	if err := s.store.Pending.Upsert(ctx, store.PendingVerification{
@@ -521,7 +688,7 @@ func (s *Service) launchGuardWebCaptcha(
 			"err", err,
 		)
 		if isQueryIDInvalidError(err) {
-			if fbErr := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
+			if fbErr := s.recordPendingAndInvokeFallbackLocked(ctx, FallbackRequest{
 				PendingID:   pendingID,
 				ChatID:      chatID,
 				UserID:      userID,

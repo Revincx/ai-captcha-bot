@@ -138,3 +138,49 @@ func TestDecisionCache_InvalidateUserAndGroup(t *testing.T) {
 		t.Fatalf("expected user 2 recomputed after group clear (4 calls), got %d", calls.Load())
 	}
 }
+
+func TestDecisionCache_GetReadOnlyAndPromotion(t *testing.T) {
+	ctx := context.Background()
+	db, err := store.NewSQLite(":memory:")
+	if err != nil {
+		t.Fatalf("NewSQLite: %v", err)
+	}
+	defer db.Close()
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	writer := NewDecisionCache(db.Cache, config.CacheKeyUserGroup, 10, nil)
+	writer.nowFn = func() time.Time { return now }
+
+	params := KeyParams{ChatID: -100, UserID: 42, ProviderName: "a", Model: "m", PolicyFingerprint: "pf"}
+	if _, ok := writer.Get(ctx, params); ok {
+		t.Fatal("expected miss on empty cache")
+	}
+
+	_, err = writer.GetOrCompute(ctx, params, time.Hour, func(context.Context) (*domain.EvaluationResult, error) {
+		return &domain.EvaluationResult{CompositeRisk: 0.25, Verdict: domain.VerdictApprove}, nil
+	})
+	if err != nil {
+		t.Fatalf("GetOrCompute: %v", err)
+	}
+
+	// L1 hit
+	if res, ok := writer.Get(ctx, params); !ok || !res.FromCache || res.CompositeRisk != 0.25 {
+		t.Fatalf("expected L1 hit, got ok=%v res=%+v", ok, res)
+	}
+
+	// Fresh cache instance -> L2 hit and promotion to L1
+	reader := NewDecisionCache(db.Cache, config.CacheKeyUserGroup, 10, nil)
+	reader.nowFn = func() time.Time { return now }
+	if res, ok := reader.Get(ctx, params); !ok || !res.FromCache {
+		t.Fatalf("expected L2 hit, got ok=%v res=%+v", ok, res)
+	}
+	if res, ok := reader.getL1(reader.BuildKey(params), now); !ok || res.CompositeRisk != 0.25 {
+		t.Fatalf("expected L2 hit promoted into L1, got ok=%v res=%+v", ok, res)
+	}
+
+	// Expired -> miss
+	now = now.Add(2 * time.Hour)
+	if _, ok := reader.Get(ctx, params); ok {
+		t.Fatal("expected miss after expiry")
+	}
+}

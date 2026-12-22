@@ -283,9 +283,8 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 	}
 
 	pendingID := makePendingID(chatID, targetUserID, domain.ModePostJoin)
-	mu := s.lockPending(pendingID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockPending(pendingID)
+	defer unlock()
 
 	pending, found, err := s.store.Pending.GetActive(ctx, chatID, targetUserID)
 	if err != nil {
@@ -332,6 +331,7 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 				_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
 				return nil
 			}
+			s.rateLimiter.Reset(chatID, targetUserID)
 			s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusApproved, string(domain.VerdictApprove), "admin_btn_approve", pending.ExternalRef, false)
 			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastApproved)))
 			return nil
@@ -351,6 +351,9 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 			)
 			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
 			return nil
+		}
+		if s.isRateLimitEnabled(groupCfg) {
+			s.rateLimiter.RecordRejection(chatID, targetUserID)
 		}
 		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "admin_btn_"+act, pending.ExternalRef, true)
 		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastRejected)))
@@ -387,6 +390,7 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
 			return nil
 		}
+		s.rateLimiter.Reset(chatID, targetUserID)
 		s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
@@ -415,6 +419,9 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 		)
 		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
 		return nil
+	}
+	if s.isRateLimitEnabled(groupCfg) {
+		s.rateLimiter.RecordRejection(chatID, targetUserID)
 	}
 	s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
 	s.cleanupPostJoinRejectionMessages(ctx, chatID, targetUserID, promptMsgID, 0)
@@ -491,9 +498,8 @@ func (s *Service) reconcilePendingFromChatMember(ctx context.Context, update tel
 		return
 	}
 
-	mu := s.lockPending(pending.ID)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockPending(pending.ID)
+	defer unlock()
 
 	pending, found, err = s.store.Pending.GetActiveOrEvaluating(ctx, update.Chat.ID, user.ID)
 	if err != nil || !found {
@@ -538,6 +544,9 @@ func (s *Service) reconcilePendingFromChatMember(ctx context.Context, update tel
 	groupCfg, err := s.getGroupConfig(ctx, update.Chat.ID)
 	if err != nil {
 		s.logger.WarnContext(ctx, "load group config during chat_member reconcile failed", "chat_id", update.Chat.ID, "err", err)
+	}
+	if targetStatus == store.PendingStatusApproved {
+		s.rateLimiter.Reset(update.Chat.ID, user.ID)
 	}
 	s.finalizePendingRecord(ctx, pending, groupCfg, pending.Status, targetStatus, verdict, action, pending.ExternalRef, false)
 }
@@ -587,6 +596,56 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 		return nil
 	}
 
+	rlEnabled := s.isRateLimitEnabled(groupCfg)
+	release, acquired := s.joinGate.TryAcquire(chatUserKey{chatID: chatID, userID: user.ID})
+	if !acquired {
+		if rlEnabled && !s.isOwner(user.ID) {
+			decision := s.rateLimiter.CheckAndRecordAttempt(chatID, user.ID)
+			if decision.Action == rateLimitTempBanNow {
+				s.tempBanRateLimitedUser(ctx, groupCfg, chatID, user.ID, user.Username, update.Chat.Type, "", domain.ModePostJoin, s.joinMsgTracker.ConsumeJoin(chatID, user.ID), decision)
+			}
+		}
+		s.logger.DebugContext(ctx, "dropping duplicate in-flight post_join update", "chat_id", chatID, "user_id", user.ID)
+		return nil
+	}
+	defer release()
+
+	if rlEnabled && !s.isOwner(user.ID) {
+		decision := s.rateLimiter.CheckAndRecordAttempt(chatID, user.ID)
+		switch decision.Action {
+		case rateLimitTempBanNow:
+			serviceMsgID := s.waitPostJoinServiceMessage(ctx, chatID, user.ID)
+			s.tempBanRateLimitedUser(ctx, groupCfg, chatID, user.ID, user.Username, update.Chat.Type, "", domain.ModePostJoin, serviceMsgID, decision)
+			return nil
+		case rateLimitAlreadyBanned, rateLimitCooldown:
+			s.joinMsgTracker.RecordRejection(chatID, user.ID)
+			if _, err := s.applyPostJoinFailAction(ctx, chatID, user.ID, domain.FailActionKick); err != nil {
+				s.logger.WarnContext(ctx, "fast kick on rate-limited post_join failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+			}
+			s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, 0)
+			s.logger.InfoContext(ctx, "post_join rate limited",
+				"chat_id", chatID,
+				"user_id", user.ID,
+				"reason", decision.Reason,
+				"attempts", decision.Attempts,
+				"until", decision.Until.Format(time.RFC3339),
+			)
+			return nil
+		}
+	}
+
+	// Deduplicate duplicate join updates while an unexpired post_join challenge is already active.
+	if s.store != nil && s.store.Pending != nil {
+		if existing, found, pErr := s.store.Pending.GetActive(ctx, chatID, user.ID); pErr == nil && found &&
+			existing.Mode == domain.ModePostJoin && (existing.ExpiresAt.IsZero() || time.Now().UTC().Before(existing.ExpiresAt)) {
+			if err := s.restrictMemberAll(ctx, chatID, user.ID); err != nil {
+				s.logger.WarnContext(ctx, "re-restrict member with active post_join pending failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+			}
+			s.logger.DebugContext(ctx, "post_join deduplicated: active pending exists", "chat_id", chatID, "user_id", user.ID, "pending_id", existing.ID)
+			return nil
+		}
+	}
+
 	s.logger.InfoContext(ctx, "new member joined in post_join mode",
 		"chat_id", chatID,
 		"chat_title", update.Chat.Title,
@@ -595,6 +654,132 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 		"display_name", user.FirstName,
 		"from_id", update.From.ID,
 	)
+
+	// Fast-path for user_group cache hits BEFORE restricting, messaging, or collecting profile/avatar APIs.
+	baseProfile := baseUserProfile(chatID, update.Chat.Title, user, nil, "post_join")
+	if s.shouldUseAI(groupCfg) && s.evaluator != nil {
+		if cachedRes, hit := s.evaluator.LookupCached(ctx, groupCfg, baseProfile); hit {
+			switch cachedRes.Verdict {
+			case domain.VerdictApprove:
+				_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+					ChatID:        chatID,
+					UserID:        user.ID,
+					Username:      user.Username,
+					Mode:          domain.ModePostJoin,
+					Verdict:       string(domain.VerdictApprove),
+					Action:        "unrestrict",
+					CompositeRisk: cachedRes.CompositeRisk,
+					FromCache:     true,
+					Provider:      cachedRes.ProviderName,
+					Result:        cachedRes,
+					CreatedAt:     time.Now().UTC(),
+				})
+				s.logger.InfoContext(ctx, "post_join cache-approved silently",
+					"chat_id", chatID,
+					"user_id", user.ID,
+					"username", user.Username,
+					"composite_risk", cachedRes.CompositeRisk,
+					"from_cache", true,
+				)
+				return nil
+			case domain.VerdictReject:
+				serviceMsgID := s.waitPostJoinServiceMessage(ctx, chatID, user.ID)
+				if rlEnabled {
+					s.rateLimiter.RecordRejection(chatID, user.ID)
+				}
+				if groupCfg.FailAction != domain.FailActionMute {
+					s.joinMsgTracker.RecordRejection(chatID, user.ID)
+				}
+				act, err := s.applyPostJoinFailAction(ctx, chatID, user.ID, groupCfg.FailAction)
+				if err != nil {
+					s.logger.WarnContext(ctx, "apply cached post_join fail action failed", "chat_id", chatID, "user_id", user.ID, "action", groupCfg.FailAction, "err", err)
+				}
+				s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, serviceMsgID)
+				_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+					ChatID:        chatID,
+					UserID:        user.ID,
+					Username:      user.Username,
+					Mode:          domain.ModePostJoin,
+					Verdict:       string(domain.VerdictReject),
+					Action:        act,
+					CompositeRisk: cachedRes.CompositeRisk,
+					FromCache:     true,
+					Provider:      cachedRes.ProviderName,
+					Result:        cachedRes,
+					CreatedAt:     time.Now().UTC(),
+				})
+				s.logger.InfoContext(ctx, "post_join processed from cache",
+					"chat_id", chatID,
+					"user_id", user.ID,
+					"username", user.Username,
+					"verdict", string(domain.VerdictReject),
+					"action", act,
+					"composite_risk", cachedRes.CompositeRisk,
+					"from_cache", true,
+				)
+				return nil
+			case domain.VerdictBorderline:
+				switch groupCfg.BorderlineAction {
+				case domain.BorderlineApprove:
+					_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+						ChatID:        chatID,
+						UserID:        user.ID,
+						Username:      user.Username,
+						Mode:          domain.ModePostJoin,
+						Verdict:       string(domain.VerdictBorderline),
+						Action:        "unrestrict",
+						CompositeRisk: cachedRes.CompositeRisk,
+						FromCache:     true,
+						Provider:      cachedRes.ProviderName,
+						Result:        cachedRes,
+						CreatedAt:     time.Now().UTC(),
+					})
+					s.logger.InfoContext(ctx, "post_join cache borderline-approved silently",
+						"chat_id", chatID,
+						"user_id", user.ID,
+						"username", user.Username,
+						"composite_risk", cachedRes.CompositeRisk,
+						"from_cache", true,
+					)
+					return nil
+				case domain.BorderlineReject:
+					serviceMsgID := s.waitPostJoinServiceMessage(ctx, chatID, user.ID)
+					if rlEnabled {
+						s.rateLimiter.RecordRejection(chatID, user.ID)
+					}
+					if groupCfg.FailAction != domain.FailActionMute {
+						s.joinMsgTracker.RecordRejection(chatID, user.ID)
+					}
+					act, err := s.applyPostJoinFailAction(ctx, chatID, user.ID, groupCfg.FailAction)
+					if err != nil {
+						s.logger.WarnContext(ctx, "apply cached post_join borderline fail action failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+					}
+					s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, serviceMsgID)
+					_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+						ChatID:        chatID,
+						UserID:        user.ID,
+						Username:      user.Username,
+						Mode:          domain.ModePostJoin,
+						Verdict:       string(domain.VerdictBorderline),
+						Action:        act,
+						CompositeRisk: cachedRes.CompositeRisk,
+						FromCache:     true,
+						Provider:      cachedRes.ProviderName,
+						Result:        cachedRes,
+						CreatedAt:     time.Now().UTC(),
+					})
+					return nil
+				default:
+					if err := s.restrictMemberAll(ctx, chatID, user.ID); err != nil {
+						s.logger.WarnContext(ctx, "pre-restrict new member (cached borderline) failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+					}
+					serviceMsgID := s.waitPostJoinServiceMessage(ctx, chatID, user.ID)
+					s.handlePostJoinBorderline(ctx, groupCfg, user, baseProfile, cachedRes, 0, serviceMsgID)
+					return nil
+				}
+			}
+		}
+	}
 
 	// Restrict immediately to prevent spam bursts during evaluation / captcha completion.
 	if err := s.restrictMemberAll(ctx, chatID, user.ID); err != nil {
@@ -607,17 +792,6 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 
 	// When AI evaluation is disabled (globally or via per-group ForceCaptcha), route directly to Web Captcha.
 	if !s.shouldUseAI(groupCfg) {
-		profile := domain.UserProfile{
-			UserID:       user.ID,
-			FirstName:    user.FirstName,
-			LastName:     user.LastName,
-			Username:     user.Username,
-			LanguageCode: user.LanguageCode,
-			ChatID:       chatID,
-			ChatTitle:    update.Chat.Title,
-			JoinSource:   "post_join",
-			ObservedAt:   time.Now().UTC(),
-		}
 		if err := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
 			PendingID:        makePendingID(chatID, user.ID, domain.ModePostJoin),
 			ChatID:           chatID,
@@ -625,7 +799,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 			Mode:             domain.ModePostJoin,
 			Reason:           FallbackReasonDirectCaptcha,
 			GroupConfig:      groupCfg,
-			Profile:          profile,
+			Profile:          baseProfile,
 			ServiceMessageID: serviceMsgID,
 		}); err != nil {
 			s.logger.WarnContext(ctx, "direct web captcha fallback for post_join failed", "chat_id", chatID, "user_id", user.ID, "err", err)
@@ -645,6 +819,44 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 			"username", user.Username,
 			"service_message_id", serviceMsgID,
 		)
+		return nil
+	}
+
+	// Enforce uncached AI evaluation cap before collecting full profile/avatar.
+	if rlEnabled && !s.isOwner(user.ID) && !s.rateLimiter.AllowAIEvaluation(chatID, user.ID) {
+		s.logger.WarnContext(ctx, "ai evaluation rate limit exceeded for post_join",
+			"chat_id", chatID,
+			"user_id", user.ID,
+			"web_captcha_enabled", s.isWebCaptchaEnabled(),
+		)
+		if s.isWebCaptchaEnabled() {
+			if err := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
+				PendingID:        makePendingID(chatID, user.ID, domain.ModePostJoin),
+				ChatID:           chatID,
+				UserID:           user.ID,
+				Mode:             domain.ModePostJoin,
+				Reason:           FallbackReasonDirectCaptcha,
+				GroupConfig:      groupCfg,
+				Profile:          baseProfile,
+				ServiceMessageID: serviceMsgID,
+			}); err != nil {
+				s.logger.WarnContext(ctx, "ai-cap web captcha fallback for post_join failed", "chat_id", chatID, "user_id", user.ID, "err", err)
+			}
+			_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+				ChatID:    chatID,
+				UserID:    user.ID,
+				Username:  user.Username,
+				Mode:      domain.ModePostJoin,
+				Verdict:   string(FallbackReasonDirectCaptcha),
+				Action:    "web_captcha",
+				CreatedAt: time.Now().UTC(),
+			})
+			return nil
+		}
+		s.rateLimiter.RecordRejection(chatID, user.ID)
+		s.joinMsgTracker.RecordRejection(chatID, user.ID)
+		_, _ = s.applyPostJoinFailAction(ctx, chatID, user.ID, domain.FailActionKick)
+		s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, serviceMsgID)
 		return nil
 	}
 
@@ -698,6 +910,9 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 			"reasons", evalRes.Reasons,
 		)
 	case domain.VerdictReject:
+		if rlEnabled {
+			s.rateLimiter.RecordRejection(chatID, user.ID)
+		}
 		if groupCfg.FailAction != domain.FailActionMute {
 			s.joinMsgTracker.RecordRejection(chatID, user.ID)
 		}
@@ -748,6 +963,9 @@ func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		action = "unrestrict"
 	case domain.BorderlineReject:
+		if s.isRateLimitEnabled(groupCfg) {
+			s.rateLimiter.RecordRejection(chatID, user.ID)
+		}
 		if groupCfg.FailAction != domain.FailActionMute {
 			s.joinMsgTracker.RecordRejection(chatID, user.ID)
 		}
@@ -816,6 +1034,9 @@ func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.Group
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		action = "fail_open_unrestrict"
 	case domain.ErrorPolicyFailClosed:
+		if s.isRateLimitEnabled(groupCfg) {
+			s.rateLimiter.RecordRejection(chatID, user.ID)
+		}
 		if groupCfg.FailAction != domain.FailActionMute {
 			s.joinMsgTracker.RecordRejection(chatID, user.ID)
 		}
