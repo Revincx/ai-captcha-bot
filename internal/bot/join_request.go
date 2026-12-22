@@ -109,7 +109,7 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 		if rlEnabled && !s.isOwner(userID) {
 			decision := s.rateLimiter.CheckAndRecordAttempt(chatID, userID)
 			if decision.Action == rateLimitTempBanNow {
-				s.tempBanRateLimitedUser(ctx, groupCfg, chatID, userID, req.From.Username, req.Chat.Type, guardQueryID, domain.ModeJoinRequest, 0, decision)
+				s.tempBanRateLimitedUser(ctx, groupCfg, chatID, userID, req.From.Username, userDisplayName(req.From), req.Chat.Type, guardQueryID, domain.ModeJoinRequest, 0, decision)
 				return nil
 			}
 			if guardQueryID != "" && (decision.Action == rateLimitAlreadyBanned || decision.Action == rateLimitCooldown) {
@@ -125,7 +125,7 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 		decision := s.rateLimiter.CheckAndRecordAttempt(chatID, userID)
 		switch decision.Action {
 		case rateLimitTempBanNow:
-			s.tempBanRateLimitedUser(ctx, groupCfg, chatID, userID, req.From.Username, req.Chat.Type, guardQueryID, domain.ModeJoinRequest, 0, decision)
+			s.tempBanRateLimitedUser(ctx, groupCfg, chatID, userID, req.From.Username, userDisplayName(req.From), req.Chat.Type, guardQueryID, domain.ModeJoinRequest, 0, decision)
 			return nil
 		case rateLimitAlreadyBanned, rateLimitCooldown:
 			s.declineJoinRequestFast(ctx, chatID, userID, guardQueryID)
@@ -166,10 +166,56 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 				"web_captcha_enabled", s.isWebCaptchaEnabled(),
 			)
 			if s.isWebCaptchaEnabled() {
-				return s.handleJoinRequestDirectCaptcha(ctx, groupCfg, req)
+				if err := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
+					PendingID:   makePendingID(chatID, userID, domain.ModeJoinRequest),
+					ChatID:      chatID,
+					UserID:      userID,
+					UserChatID:  req.UserChatID,
+					Mode:        domain.ModeJoinRequest,
+					Reason:      FallbackReasonDirectCaptcha,
+					GroupConfig: groupCfg,
+					Profile:     profile,
+				}); err != nil {
+					s.logger.WarnContext(ctx, "ai-cap web captcha fallback for join_request failed", "chat_id", chatID, "user_id", userID, "err", err)
+				}
+				s.recordAudit(ctx, groupCfg, store.AuditEntry{
+					EventType: store.AuditEventRateLimit,
+					ChatID:    chatID,
+					UserID:    userID,
+					Username:  req.From.Username,
+					Mode:      domain.ModeJoinRequest,
+					Verdict:   "rate_limited",
+					Action:    "ai_cap_web_captcha",
+					CreatedAt: time.Now().UTC(),
+				}, auditEventMeta{
+					ChatTitle:       req.Chat.Title,
+					UserDisplayName: userDisplayName(req.From),
+				})
+				return nil
 			}
 			s.rateLimiter.RecordRejection(chatID, userID)
-			s.declineJoinRequestFast(ctx, chatID, userID, "")
+			actionFailed := false
+			if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
+				ChatID: telego.ChatID{ID: chatID},
+				UserID: userID,
+			}); err != nil {
+				actionFailed = true
+				s.logger.WarnContext(ctx, "ai-cap declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
+			}
+			s.recordAudit(ctx, groupCfg, store.AuditEntry{
+				EventType: store.AuditEventRateLimit,
+				ChatID:    chatID,
+				UserID:    userID,
+				Username:  req.From.Username,
+				Mode:      domain.ModeJoinRequest,
+				Verdict:   "rate_limited",
+				Action:    "ai_cap_decline",
+				CreatedAt: time.Now().UTC(),
+			}, auditEventMeta{
+				ChatTitle:       req.Chat.Title,
+				UserDisplayName: userDisplayName(req.From),
+				ActionFailed:    actionFailed,
+			})
 			return nil
 		}
 		profile = s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
@@ -181,13 +227,16 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 
 	switch evalRes.Verdict {
 	case domain.VerdictApprove:
+		actionFailed := false
 		if err := s.bot.ApproveChatJoinRequest(ctx, &telego.ApproveChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		}); err != nil {
+			actionFailed = true
 			s.logger.WarnContext(ctx, "approveChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
-		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+		s.recordAudit(ctx, groupCfg, store.AuditEntry{
+			EventType:     store.AuditEventVerification,
 			ChatID:        chatID,
 			UserID:        userID,
 			Username:      req.From.Username,
@@ -199,6 +248,10 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			Provider:      evalRes.ProviderName,
 			Result:        evalRes,
 			CreatedAt:     time.Now().UTC(),
+		}, auditEventMeta{
+			ChatTitle:       req.Chat.Title,
+			UserDisplayName: userDisplayName(req.From),
+			ActionFailed:    actionFailed,
 		})
 		s.logger.InfoContext(ctx, "join_request processed",
 			"chat_id", chatID,
@@ -215,13 +268,16 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 		if rlEnabled {
 			s.rateLimiter.RecordRejection(chatID, userID)
 		}
+		actionFailed := false
 		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		}); err != nil {
+			actionFailed = true
 			s.logger.WarnContext(ctx, "declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
-		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+		s.recordAudit(ctx, groupCfg, store.AuditEntry{
+			EventType:     store.AuditEventVerification,
 			ChatID:        chatID,
 			UserID:        userID,
 			Username:      req.From.Username,
@@ -233,6 +289,10 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			Provider:      evalRes.ProviderName,
 			Result:        evalRes,
 			CreatedAt:     time.Now().UTC(),
+		}, auditEventMeta{
+			ChatTitle:       req.Chat.Title,
+			UserDisplayName: userDisplayName(req.From),
+			ActionFailed:    actionFailed,
 		})
 		s.logger.InfoContext(ctx, "join_request processed",
 			"chat_id", chatID,
@@ -255,6 +315,7 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 	chatID := req.Chat.ID
 	userID := req.From.ID
 	action := "keep_pending"
+	actionFailed := false
 
 	switch groupCfg.BorderlineAction {
 	case domain.BorderlineApprove:
@@ -262,6 +323,7 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		}); err != nil {
+			actionFailed = true
 			s.logger.Warn("approveChatJoinRequest (borderline) failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		action = "approve"
@@ -273,6 +335,7 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		}); err != nil {
+			actionFailed = true
 			s.logger.Warn("declineChatJoinRequest (borderline) failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		action = "decline"
@@ -293,7 +356,8 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 		}
 	}
 
-	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+	s.recordAudit(ctx, groupCfg, store.AuditEntry{
+		EventType:     store.AuditEventVerification,
 		ChatID:        chatID,
 		UserID:        userID,
 		Username:      req.From.Username,
@@ -305,6 +369,10 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 		Provider:      evalRes.ProviderName,
 		Result:        evalRes,
 		CreatedAt:     time.Now().UTC(),
+	}, auditEventMeta{
+		ChatTitle:       req.Chat.Title,
+		UserDisplayName: userDisplayName(req.From),
+		ActionFailed:    actionFailed,
 	})
 	s.logger.InfoContext(ctx, "join_request processed",
 		"chat_id", chatID,
@@ -329,12 +397,15 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 	s.logger.Warn("AI evaluation failed for join_request", "chat_id", chatID, "user_id", userID, "reason", reason, "err", evalErr)
 
 	action := "keep_pending"
+	actionFailed := false
 	switch groupCfg.ErrorPolicy {
 	case domain.ErrorPolicyFailOpen:
-		_ = s.bot.ApproveChatJoinRequest(ctx, &telego.ApproveChatJoinRequestParams{
+		if err := s.bot.ApproveChatJoinRequest(ctx, &telego.ApproveChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
-		})
+		}); err != nil {
+			actionFailed = true
+		}
 		action = "fail_open_approve"
 	case domain.ErrorPolicyFailClosed:
 		if s.isRateLimitEnabled(groupCfg) {
@@ -344,6 +415,7 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 			ChatID: telego.ChatID{ID: chatID},
 			UserID: userID,
 		}); err != nil {
+			actionFailed = true
 			s.logger.WarnContext(ctx, "declineChatJoinRequest (fail_closed) failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		action = "fail_closed_decline"
@@ -361,7 +433,8 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		})
 	}
 
-	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+	s.recordAudit(ctx, groupCfg, store.AuditEntry{
+		EventType: store.AuditEventVerification,
 		ChatID:    chatID,
 		UserID:    userID,
 		Username:  req.From.Username,
@@ -369,6 +442,10 @@ func (s *Service) handleJoinRequestError(ctx context.Context, groupCfg domain.Gr
 		Verdict:   string(reason),
 		Action:    action,
 		CreatedAt: time.Now().UTC(),
+	}, auditEventMeta{
+		ChatTitle:       req.Chat.Title,
+		UserDisplayName: userDisplayName(req.From),
+		ActionFailed:    actionFailed,
 	})
 	s.logger.InfoContext(ctx, "join_request processed",
 		"chat_id", chatID,
@@ -406,7 +483,8 @@ func (s *Service) handleJoinRequestDirectCaptcha(ctx context.Context, groupCfg d
 	}); err != nil {
 		s.logger.WarnContext(ctx, "direct web captcha fallback for join_request failed", "chat_id", chatID, "user_id", userID, "err", err)
 	}
-	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+	s.recordAudit(ctx, groupCfg, store.AuditEntry{
+		EventType: store.AuditEventVerification,
 		ChatID:    chatID,
 		UserID:    userID,
 		Username:  req.From.Username,
@@ -414,6 +492,10 @@ func (s *Service) handleJoinRequestDirectCaptcha(ctx context.Context, groupCfg d
 		Verdict:   string(FallbackReasonDirectCaptcha),
 		Action:    "web_captcha",
 		CreatedAt: time.Now().UTC(),
+	}, auditEventMeta{
+		ChatTitle:       req.Chat.Title,
+		UserDisplayName: userDisplayName(req.From),
+		SkipPush:        true,
 	})
 	s.logger.InfoContext(ctx, "join_request routed directly to web captcha",
 		"chat_id", chatID,
@@ -442,7 +524,8 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 			ObservedAt:   time.Now().UTC(),
 		}
 		action, _ := s.launchGuardWebCaptcha(ctx, groupCfg, req, profile, pendingID, FallbackReasonDirectCaptcha, nil, false)
-		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+		s.recordAudit(ctx, groupCfg, store.AuditEntry{
+			EventType: store.AuditEventVerification,
 			ChatID:    chatID,
 			UserID:    userID,
 			Username:  req.From.Username,
@@ -450,6 +533,10 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 			Verdict:   string(FallbackReasonDirectCaptcha),
 			Action:    action,
 			CreatedAt: time.Now().UTC(),
+		}, auditEventMeta{
+			ChatTitle:       req.Chat.Title,
+			UserDisplayName: userDisplayName(req.From),
+			SkipPush:        true,
 		})
 		return nil
 	}
@@ -473,19 +560,40 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 			)
 			if s.isWebCaptchaEnabled() {
 				action, _ := s.launchGuardWebCaptcha(ctx, groupCfg, req, profile, pendingID, FallbackReasonDirectCaptcha, nil, true)
-				_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+				auditAction := "guard_ai_cap_web_captcha"
+				if action == "guard_fallback_dm_captcha" {
+					auditAction = "ai_cap_web_captcha"
+				}
+				s.recordAudit(ctx, groupCfg, store.AuditEntry{
+					EventType: store.AuditEventRateLimit,
 					ChatID:    chatID,
 					UserID:    userID,
 					Username:  req.From.Username,
 					Mode:      domain.ModeJoinRequest,
-					Verdict:   string(FallbackReasonDirectCaptcha),
-					Action:    action,
+					Verdict:   "rate_limited",
+					Action:    auditAction,
 					CreatedAt: time.Now().UTC(),
+				}, auditEventMeta{
+					ChatTitle:       req.Chat.Title,
+					UserDisplayName: userDisplayName(req.From),
 				})
 				return nil
 			}
 			s.rateLimiter.RecordRejection(chatID, userID)
 			s.declineJoinRequestFast(ctx, chatID, userID, req.QueryID)
+			s.recordAudit(ctx, groupCfg, store.AuditEntry{
+				EventType: store.AuditEventRateLimit,
+				ChatID:    chatID,
+				UserID:    userID,
+				Username:  req.From.Username,
+				Mode:      domain.ModeJoinRequest,
+				Verdict:   "rate_limited",
+				Action:    "ai_cap_decline",
+				CreatedAt: time.Now().UTC(),
+			}, auditEventMeta{
+				ChatTitle:       req.Chat.Title,
+				UserDisplayName: userDisplayName(req.From),
+			})
 			return nil
 		}
 		profile = s.collectUserProfile(ctx, chatID, req.From, &req, "join_request", groupCfg.EnableAvatarImage)
@@ -564,6 +672,7 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		}
 	}
 
+	actionFailed := false
 	if needsWebCap {
 		action, externalRef = s.launchGuardWebCaptcha(ctx, groupCfg, req, profile, pendingID, reason, evalRes, true)
 	} else {
@@ -587,6 +696,7 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 						ChatID: telego.ChatID{ID: chatID},
 						UserID: userID,
 					}); fbErr != nil {
+						actionFailed = true
 						s.logger.WarnContext(ctx, "approveChatJoinRequest fallback after guard query invalid failed",
 							"chat_id", chatID,
 							"user_id", userID,
@@ -598,6 +708,7 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 						ChatID: telego.ChatID{ID: chatID},
 						UserID: userID,
 					}); fbErr != nil {
+						actionFailed = true
 						s.logger.WarnContext(ctx, "declineChatJoinRequest fallback after guard query invalid failed",
 							"chat_id", chatID,
 							"user_id", userID,
@@ -605,11 +716,14 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 						)
 					}
 				}
+			} else {
+				actionFailed = true
 			}
 		}
 	}
 
-	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+	s.recordAudit(ctx, groupCfg, store.AuditEntry{
+		EventType:     store.AuditEventVerification,
 		ChatID:        chatID,
 		UserID:        userID,
 		Username:      req.From.Username,
@@ -621,6 +735,10 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		Provider:      provName,
 		Result:        evalRes,
 		CreatedAt:     time.Now().UTC(),
+	}, auditEventMeta{
+		ChatTitle:       req.Chat.Title,
+		UserDisplayName: userDisplayName(req.From),
+		ActionFailed:    actionFailed,
 	})
 	s.logger.InfoContext(ctx, "guard bot join_request processed",
 		"chat_id", chatID,
@@ -664,6 +782,8 @@ func (s *Service) launchGuardWebCaptcha(
 		UserID:      userID,
 		UserChatID:  req.UserChatID,
 		QueryID:     req.QueryID,
+		Username:    profile.Username,
+		DisplayName: profile.DisplayName(),
 		Mode:        domain.ModeJoinRequest,
 		Reason:      string(reason),
 		Status:      store.PendingStatusActive,

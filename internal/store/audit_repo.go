@@ -4,20 +4,45 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/revincx/ai-captcha-bot/internal/domain"
 )
 
-// AuditEntry records a completed moderation or fallback decision for observability and /status metrics.
+const (
+	AuditEventVerification    = "verification"
+	AuditEventPendingResolved = "pending_resolved"
+	AuditEventRateLimit       = "rate_limit"
+	AuditEventAdminManual     = "admin_manual"
+)
+
+// NewAuditEventID generates a globally unique RFC 9562 UUIDv7 identifier
+// (falling back to UUIDv4 only if time-ordered generation fails).
+func NewAuditEventID() string {
+	id, err := uuid.NewV7()
+	if err != nil {
+		return uuid.New().String()
+	}
+	return id.String()
+}
+
+// AuditEntry records a completed moderation, fallback, rate-limit, or manual admin event.
 type AuditEntry struct {
+	EventID       string
+	EventType     string
 	ChatID        int64
 	UserID        int64
 	Username      string
+	ActorID       int64
+	ActorUsername string
 	Mode          domain.VerificationMode
 	Verdict       string
 	Action        string
+	Detail        string
 	CompositeRisk float64
 	FromCache     bool
 	Provider      string
@@ -35,12 +60,18 @@ type AuditStats struct {
 	CacheHits  int
 }
 
-// AuditRepo writes and aggregates audit_logs rows.
+// AuditRepo writes, queries, and aggregates audit_logs rows.
 type AuditRepo struct {
 	db *sql.DB
 }
 
-func (r *AuditRepo) Insert(ctx context.Context, e AuditEntry) error {
+func (r *AuditRepo) Insert(ctx context.Context, e AuditEntry) (string, error) {
+	if e.EventID == "" {
+		e.EventID = NewAuditEventID()
+	}
+	if e.EventType == "" {
+		e.EventType = AuditEventVerification
+	}
 	if e.CreatedAt.IsZero() {
 		e.CreatedAt = time.Now().UTC()
 	}
@@ -48,7 +79,7 @@ func (r *AuditRepo) Insert(ctx context.Context, e AuditEntry) error {
 	if e.Result != nil {
 		raw, err := json.Marshal(e.Result)
 		if err != nil {
-			return fmt.Errorf("marshal audit result: %w", err)
+			return "", fmt.Errorf("marshal audit result: %w", err)
 		}
 		resultJSON = string(raw)
 	}
@@ -59,12 +90,57 @@ func (r *AuditRepo) Insert(ctx context.Context, e AuditEntry) error {
 	_, err := r.db.ExecContext(
 		ctx,
 		`INSERT INTO audit_logs
-		   (chat_id, user_id, username, mode, verdict, action, composite_risk, from_cache, provider, result_json, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		e.ChatID, e.UserID, e.Username, string(e.Mode), e.Verdict, e.Action,
+		   (event_id, event_type, chat_id, user_id, username, actor_id, actor_username, mode, verdict, action, detail, composite_risk, from_cache, provider, result_json, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.EventID, e.EventType, e.ChatID, e.UserID, e.Username, e.ActorID, e.ActorUsername,
+		string(e.Mode), e.Verdict, e.Action, e.Detail,
 		e.CompositeRisk, fromCache, e.Provider, resultJSON, e.CreatedAt.Unix(),
 	)
-	return err
+	if err != nil {
+		return "", err
+	}
+	return e.EventID, nil
+}
+
+// GetByEventID looks up a single audit log row by its public UUID event_id.
+func (r *AuditRepo) GetByEventID(ctx context.Context, eventID string) (*AuditEntry, bool, error) {
+	if eventID == "" {
+		return nil, false, nil
+	}
+	var (
+		e           AuditEntry
+		mode        string
+		fromCache   int
+		resultJSON  string
+		createdUnix int64
+	)
+	err := r.db.QueryRowContext(
+		ctx,
+		`SELECT event_id, event_type, chat_id, user_id, username, actor_id, actor_username,
+		        mode, verdict, action, detail, composite_risk, from_cache, provider, result_json, created_at
+		 FROM audit_logs
+		 WHERE event_id = ?`,
+		eventID,
+	).Scan(
+		&e.EventID, &e.EventType, &e.ChatID, &e.UserID, &e.Username, &e.ActorID, &e.ActorUsername,
+		&mode, &e.Verdict, &e.Action, &e.Detail, &e.CompositeRisk, &fromCache, &e.Provider, &resultJSON, &createdUnix,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	e.Mode = domain.VerificationMode(mode)
+	e.FromCache = fromCache == 1
+	e.CreatedAt = time.Unix(createdUnix, 0).UTC()
+	if resultJSON != "" && resultJSON != "{}" {
+		var res domain.EvaluationResult
+		if err := json.Unmarshal([]byte(resultJSON), &res); err == nil {
+			e.Result = &res
+		}
+	}
+	return &e, true, nil
 }
 
 func (r *AuditRepo) StatsSince(ctx context.Context, chatID int64, since time.Time) (AuditStats, error) {

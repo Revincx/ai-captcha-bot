@@ -776,6 +776,167 @@ func (s *Service) handleSetRulesCommand(ctx *th.Context, msg telego.Message) err
 	return nil
 }
 
+func (s *Service) handleSetLogChannelCommand(ctx *th.Context, msg telego.Message) error {
+	target, ok := s.resolveAdminTarget(ctx, msg)
+	if !ok {
+		return nil
+	}
+	cfg, err := s.getChatConfig(ctx, target.ChatID, target.ChatType)
+	if err != nil {
+		loc := i18n.DetectLocale(userLangCode(msg.From))
+		s.replyHTML(ctx, msg, i18n.T(loc, i18n.KeyCommonReadErr))
+		return nil
+	}
+	loc := s.resolveLocale(cfg, msg.From)
+	prefix := ""
+	if target.InPrivate {
+		prefix = formatDMTargetPrefix(loc, target)
+	}
+
+	_, _, args := tu.ParseCommand(msg.Text)
+	if len(args) == 0 {
+		cur := formatAuditTargetSummary(cfg)
+		if cur == "" {
+			cur = i18n.T(loc, i18n.KeyCommonNotSet)
+		}
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogCurrent, cur))
+		return nil
+	}
+
+	raw := strings.TrimSpace(args[0])
+	switch strings.ToLower(raw) {
+	case "clear", "off", "none", "unset", "remove":
+		oldChatID := cfg.AuditLogChatID
+		cfg.AuditLogChatID = 0
+		cfg.AuditLogChatUsername = ""
+		cfg.AuditLogChatTitle = ""
+		if err := s.store.Groups.Save(ctx, cfg); err != nil {
+			s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCommonSaveErr))
+			return nil
+		}
+		if oldChatID != 0 && s.bot != nil {
+			srcTitle := strings.TrimSpace(target.ChatTitle)
+			if srcTitle == "" {
+				srcTitle = s.GetGroupTitle(ctx, target.ChatID)
+			}
+			if srcTitle == "" {
+				srcTitle = fmt.Sprintf("%d", target.ChatID)
+			}
+			notice := i18n.T(i18n.ResolveLocale(cfg.BotLanguage, ""), i18n.KeyAuditLogUnboundNotice, html.EscapeString(srcTitle), target.ChatID)
+			if _, sendErr := s.bot.SendMessage(ctx, tu.Message(tu.ID(oldChatID), notice).
+				WithParseMode(telego.ModeHTML).
+				WithLinkPreviewOptions(&telego.LinkPreviewOptions{IsDisabled: true})); sendErr != nil {
+				s.logger.DebugContext(ctx, "send audit log unbound notice failed", "old_target_chat_id", oldChatID, "chat_id", target.ChatID, "err", sendErr)
+			}
+		}
+		s.logger.InfoContext(ctx, "audit log chat cleared",
+			"chat_id", target.ChatID,
+			"actor_id", msgActorID(msg),
+			"old_audit_log_chat_id", oldChatID,
+		)
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogCleared))
+		return nil
+	}
+
+	logChatID, logUsername, ok := domain.ParseAuditLogChatTarget(raw)
+	if !ok {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogUsage))
+		return nil
+	}
+
+	// Require a real non-anonymous user identity so we can verify admin rights in the target chat.
+	if (msg.SenderChat != nil && msg.SenderChat.ID == msg.Chat.ID) || msg.From == nil || isTelegramSystemUser(msg.From.ID) {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogAnonAdmin))
+		return nil
+	}
+
+	if s.bot == nil {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogNotFound))
+		return nil
+	}
+	chatInfo, err := s.bot.GetChat(ctx, &telego.GetChatParams{
+		ChatID: telego.ChatID{ID: logChatID, Username: logUsername},
+	})
+	if err != nil || chatInfo == nil {
+		s.logger.DebugContext(ctx, "setlogchannel getChat failed",
+			"chat_id", target.ChatID,
+			"target_id", logChatID,
+			"target_username", logUsername,
+			"actor_id", msg.From.ID,
+			"err", err,
+		)
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogNotFound))
+		return nil
+	}
+	switch chatInfo.Type {
+	case telego.ChatTypeGroup, telego.ChatTypeSupergroup, telego.ChatTypeChannel:
+	default:
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogBadType))
+		return nil
+	}
+	if chatInfo.ID == target.ChatID {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogSameChat))
+		return nil
+	}
+	if !s.isGroupAdmin(ctx, chatInfo.ID, msg.From.ID, 0) {
+		s.logger.WarnContext(ctx, "unauthorized setlogchannel rejected: caller not admin of target chat",
+			"chat_id", target.ChatID,
+			"target_chat_id", chatInfo.ID,
+			"actor_id", msg.From.ID,
+		)
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogNotAdmin))
+		return nil
+	}
+
+	srcTitle := strings.TrimSpace(target.ChatTitle)
+	if srcTitle == "" {
+		srcTitle = s.GetGroupTitle(ctx, target.ChatID)
+	}
+	if srcTitle == "" {
+		srcTitle = fmt.Sprintf("%d", target.ChatID)
+	}
+	auditLoc := i18n.ResolveLocale(cfg.BotLanguage, "")
+	boundNotice := i18n.T(auditLoc, i18n.KeyAuditLogBoundNotice, html.EscapeString(srcTitle), target.ChatID)
+	if _, sendErr := s.bot.SendMessage(ctx, tu.Message(tu.ID(chatInfo.ID), boundNotice).
+		WithParseMode(telego.ModeHTML).
+		WithLinkPreviewOptions(&telego.LinkPreviewOptions{IsDisabled: true})); sendErr != nil {
+		s.logger.WarnContext(ctx, "setlogchannel probe send failed",
+			"chat_id", target.ChatID,
+			"target_chat_id", chatInfo.ID,
+			"actor_id", msg.From.ID,
+			"err", sendErr,
+		)
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogSendFail))
+		return nil
+	}
+
+	oldChatID := cfg.AuditLogChatID
+	cfg.AuditLogChatID = chatInfo.ID
+	cfg.AuditLogChatUsername = chatInfo.Username
+	cfg.AuditLogChatTitle = chatInfo.Title
+	if err := s.store.Groups.Save(ctx, cfg); err != nil {
+		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCommonSaveErr))
+		return nil
+	}
+	if oldChatID != 0 && oldChatID != chatInfo.ID {
+		unboundNotice := i18n.T(auditLoc, i18n.KeyAuditLogUnboundNotice, html.EscapeString(srcTitle), target.ChatID)
+		if _, sendErr := s.bot.SendMessage(ctx, tu.Message(tu.ID(oldChatID), unboundNotice).
+			WithParseMode(telego.ModeHTML).
+			WithLinkPreviewOptions(&telego.LinkPreviewOptions{IsDisabled: true})); sendErr != nil {
+			s.logger.DebugContext(ctx, "send audit log unbound notice on rebind failed", "old_target_chat_id", oldChatID, "chat_id", target.ChatID, "err", sendErr)
+		}
+	}
+	s.logger.InfoContext(ctx, "audit log chat updated",
+		"chat_id", target.ChatID,
+		"actor_id", msg.From.ID,
+		"old_audit_log_chat_id", oldChatID,
+		"new_audit_log_chat_id", chatInfo.ID,
+		"new_audit_log_username", chatInfo.Username,
+	)
+	s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdSetLogUpdated, formatAuditTargetSummary(cfg)))
+	return nil
+}
+
 func (s *Service) resolveAdminTarget(ctx context.Context, msg telego.Message) (adminTarget, bool) {
 	switch msg.Chat.Type {
 	case telego.ChatTypeGroup, telego.ChatTypeSupergroup:

@@ -53,6 +53,9 @@ type Service struct {
 	rateLimiter        *userRateLimiter
 	joinMsgTracker     postJoinMsgTracker
 	joinServiceMsgWait time.Duration
+
+	auditDispOnce sync.Once
+	auditDisp     *auditDispatcher
 }
 
 type adminCacheKey struct {
@@ -327,8 +330,16 @@ func (s *Service) Run(ctx context.Context) error {
 		if err := bh.StopWithContext(stopCtx); err != nil {
 			s.logger.Warn("bot handler stop error", "err", err)
 		}
+		if s.auditDisp != nil {
+			s.auditDisp.Stop(stopCtx)
+		}
 		return nil
 	case err := <-errCh:
+		if s.auditDisp != nil {
+			drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			s.auditDisp.Stop(drainCtx)
+			cancel()
+		}
 		return err
 	}
 }
@@ -355,6 +366,7 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleMessage(s.handleCacheCommand, th.CommandEqual("cache"))
 	bh.HandleMessage(s.handleSetLangCommand, th.CommandEqual("setlang"))
 	bh.HandleMessage(s.handleSetRulesCommand, th.CommandEqual("setrules"))
+	bh.HandleMessage(s.handleSetLogChannelCommand, th.CommandEqual("setlogchannel"))
 
 	bh.HandleCallbackQuery(s.handleMenuCallback, th.CallbackDataPrefix("m:"))
 	bh.HandleCallbackQuery(s.handlePostJoinAdminCallback, th.CallbackDataPrefix("pj:"))
@@ -377,6 +389,7 @@ func (s *Service) registerCommands(ctx context.Context) {
 		telego.BotCommand{Command: "cache", Description: "View or clear evaluation cache"},
 		telego.BotCommand{Command: "setlang", Description: "Set bot display language"},
 		telego.BotCommand{Command: "setrules", Description: "Set custom rules"},
+		telego.BotCommand{Command: "setlogchannel", Description: "Set or clear audit log chat"},
 		telego.BotCommand{Command: "help", Description: "Show help and permissions"},
 	)
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: enCmds}); err != nil {
@@ -401,6 +414,7 @@ func (s *Service) registerCommands(ctx context.Context) {
 		telego.BotCommand{Command: "cache", Description: "查看或清空缓存"},
 		telego.BotCommand{Command: "setlang", Description: "设置界面语言"},
 		telego.BotCommand{Command: "setrules", Description: "设置自定义审核规则"},
+		telego.BotCommand{Command: "setlogchannel", Description: "设置或清空审计日志目标"},
 		telego.BotCommand{Command: "help", Description: "查看使用说明"},
 	)
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{
@@ -671,6 +685,20 @@ func (s *Service) finalizePendingRecord(
 	fromStatus, targetStatus, verdict, action, externalRef string,
 	deleteServiceMsg bool,
 ) {
+	s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, fromStatus, targetStatus, verdict, action, externalRef, deleteServiceMsg, store.AuditEventPendingResolved, nil, "", "", false)
+}
+
+func (s *Service) finalizePendingRecordWithAudit(
+	ctx context.Context,
+	pending *store.PendingVerification,
+	groupCfg domain.GroupConfig,
+	fromStatus, targetStatus, verdict, action, externalRef string,
+	deleteServiceMsg bool,
+	eventType string,
+	actor *telego.User,
+	targetUsername, targetDisplayName string,
+	actionFailed bool,
+) {
 	transitioned, err := s.store.Pending.TransitionStatus(ctx, pending.ID, fromStatus, targetStatus, externalRef)
 	if err != nil {
 		s.logger.WarnContext(ctx, "update pending status failed", "id", pending.ID, "target", targetStatus, "err", err)
@@ -680,14 +708,38 @@ func (s *Service) finalizePendingRecord(
 
 	s.cleanupPromptMessage(ctx, *pending, groupCfg, targetStatus, deleteServiceMsg)
 
-	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
-		ChatID:    pending.ChatID,
-		UserID:    pending.UserID,
-		Mode:      pending.Mode,
-		Verdict:   verdict,
-		Action:    action,
-		Result:    pending.Result,
-		CreatedAt: time.Now().UTC(),
+	if eventType == "" {
+		eventType = store.AuditEventPendingResolved
+	}
+	if strings.TrimSpace(targetUsername) == "" {
+		targetUsername = pending.Username
+	}
+	if strings.TrimSpace(targetDisplayName) == "" {
+		targetDisplayName = pending.DisplayName
+	}
+	var actorID int64
+	var actorUsername, actorDisplayName string
+	if actor != nil {
+		actorID = actor.ID
+		actorUsername = actor.Username
+		actorDisplayName = userDisplayName(*actor)
+	}
+	s.recordAudit(ctx, groupCfg, store.AuditEntry{
+		EventType:     eventType,
+		ChatID:        pending.ChatID,
+		UserID:        pending.UserID,
+		Username:      targetUsername,
+		ActorID:       actorID,
+		ActorUsername: actorUsername,
+		Mode:          pending.Mode,
+		Verdict:       verdict,
+		Action:        action,
+		Result:        pending.Result,
+		CreatedAt:     time.Now().UTC(),
+	}, auditEventMeta{
+		UserDisplayName:  targetDisplayName,
+		ActorDisplayName: actorDisplayName,
+		ActionFailed:     actionFailed,
 	})
 	s.logger.InfoContext(ctx, "pending verification resolved",
 		"chat_id", pending.ChatID,
@@ -898,6 +950,7 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 	}
 
 	var action string
+	var actionFailed bool
 	switch onTimeout {
 	case config.WebCaptchaOnTimeoutKeepPending:
 		action = "timeout_keep_pending"
@@ -920,6 +973,7 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 					ChatJoinRequestQueryID: cur.QueryID,
 					Result:                 "decline",
 				}); err != nil {
+					actionFailed = true
 					s.logger.WarnContext(ctx, "guard bot decline on timeout failed", "id", cur.ID, "err", err)
 				}
 				action = "timeout_guard_decline"
@@ -928,6 +982,7 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 					ChatID: telego.ChatID{ID: cur.ChatID},
 					UserID: cur.UserID,
 				}); err != nil {
+					actionFailed = true
 					s.logger.WarnContext(ctx, "decline join_request on timeout failed", "id", cur.ID, "err", err)
 				}
 				action = "timeout_decline"
@@ -950,6 +1005,7 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 			// Always kick on captcha timeout — never permanently ban even if group fail_action is ban.
 			s.joinMsgTracker.RecordRejection(cur.ChatID, cur.UserID)
 			if _, err := s.applyPostJoinFailAction(ctx, cur.ChatID, cur.UserID, domain.FailActionKick); err != nil {
+				actionFailed = true
 				s.logger.WarnContext(ctx, "kick post_join member on timeout failed", "id", cur.ID, "err", err)
 			}
 			action = "timeout_kick"
@@ -969,14 +1025,19 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 
 	s.cleanupPromptMessage(ctx, *cur, groupCfg, store.PendingStatusExpired, onTimeout != config.WebCaptchaOnTimeoutKeepPending)
 
-	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+	s.recordAudit(ctx, groupCfg, store.AuditEntry{
+		EventType: store.AuditEventPendingResolved,
 		ChatID:    cur.ChatID,
 		UserID:    cur.UserID,
+		Username:  cur.Username,
 		Mode:      cur.Mode,
 		Verdict:   "timeout",
 		Action:    action,
 		Result:    cur.Result,
 		CreatedAt: time.Now().UTC(),
+	}, auditEventMeta{
+		UserDisplayName: cur.DisplayName,
+		ActionFailed:    actionFailed,
 	})
 	s.logger.InfoContext(ctx, "pending verification expired",
 		"chat_id", cur.ChatID,
@@ -1073,6 +1134,8 @@ func (s *Service) recordPendingAndInvokeFallbackLocked(ctx context.Context, req 
 		ChatID:           req.ChatID,
 		UserID:           req.UserID,
 		UserChatID:       req.UserChatID,
+		Username:         req.Profile.Username,
+		DisplayName:      req.Profile.DisplayName(),
 		Mode:             req.Mode,
 		Reason:           string(req.Reason),
 		Status:           store.PendingStatusActive,
@@ -1175,7 +1238,7 @@ func (s *Service) tempBanRateLimitedUser(
 	ctx context.Context,
 	groupCfg domain.GroupConfig,
 	chatID, userID int64,
-	username, chatType, queryID string,
+	username, displayName, chatType, queryID string,
 	mode domain.VerificationMode,
 	serviceMsgID int,
 	decision rateLimitDecision,
@@ -1191,6 +1254,7 @@ func (s *Service) tempBanRateLimitedUser(
 		!strings.EqualFold(effectiveChatType, domain.ChatTypeGroup)
 
 	var action string
+	banDurSec := 0
 	switch mode {
 	case domain.ModeJoinRequest:
 		s.declineJoinRequestFast(ctx, chatID, userID, queryID)
@@ -1210,6 +1274,7 @@ func (s *Service) tempBanRateLimitedUser(
 				action = "rate_limit_decline"
 			} else {
 				action = "temp_ban"
+				banDurSec = int(s.rateLimiter.BanDuration() / time.Second)
 			}
 		} else {
 			action = "rate_limit_decline"
@@ -1235,6 +1300,7 @@ func (s *Service) tempBanRateLimitedUser(
 				action = "rate_limit_kick"
 			} else {
 				action = "temp_ban"
+				banDurSec = int(s.rateLimiter.BanDuration() / time.Second)
 			}
 		} else {
 			if s.bot != nil {
@@ -1249,17 +1315,24 @@ func (s *Service) tempBanRateLimitedUser(
 
 	s.cancelPendingOnRateLimit(ctx, groupCfg, chatID, userID)
 
-	if s.store != nil && s.store.Audit != nil {
-		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
-			ChatID:    chatID,
-			UserID:    userID,
-			Username:  username,
-			Mode:      mode,
-			Verdict:   "rate_limited",
-			Action:    action,
-			CreatedAt: now,
-		})
+	detail := fmt.Sprintf("attempts=%d", decision.Attempts)
+	if banDurSec > 0 {
+		detail = fmt.Sprintf("ban_sec=%d;attempts=%d", banDurSec, decision.Attempts)
 	}
+	s.recordAudit(ctx, groupCfg, store.AuditEntry{
+		EventType: store.AuditEventRateLimit,
+		ChatID:    chatID,
+		UserID:    userID,
+		Username:  username,
+		Mode:      mode,
+		Verdict:   "rate_limited",
+		Action:    action,
+		Detail:    detail,
+		CreatedAt: now,
+	}, auditEventMeta{
+		UserDisplayName: displayName,
+		RateLimitBanSec: banDurSec,
+	})
 	s.logger.InfoContext(ctx, "user rate limited",
 		"chat_id", chatID,
 		"user_id", userID,

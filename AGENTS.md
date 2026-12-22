@@ -49,7 +49,7 @@ Go 1.26 + Telego v1 + 多模型 Decisions API（`gemini` / `openai` / `jev`）�
 
 - `GroupConfig.Mode` 是强类型枚举 `off` | `join_request` | `post_join`，同一群绝不同时执行两种模式。
 - `ai.enabled`（默认 `true`）与 `web_captcha.enabled`（默认 `false`）至少开启一项；禁用 AI 时所有入群直接走 Web Captcha。
-- 不含日志群与人工审核机制（无 `/setlog`、`LogChatID`、人工审批按钮）。
+- 审计日志支持按群组/频道通过 `/setlogchannel <chat_id|@username|clear>` 单独绑定推送目标（存入 `GroupConfig.AuditLogChatID`，无全局默认值，不提供按钮面板）；推送内容精简、AI 分数使用 `<blockquote expandable>` 折叠、仅展示 `audit_logs.event_id`（UUIDv7），严禁暴露数字主键或 Provider/模型信息。推送范围包括成员验证、人机验证终态/超时、限流拦截（临时封禁与 AI 评估超限）与管理员手动成员操作（不包括配置变更、`my_chat_member` 与 Web Captcha 尝试耗尽）。
 - `borderline` / `api_error` / `timeout`（策略为 `pending`）及禁用 AI 场景统一经 `internal/bot/fallback.go` 的 `FallbackHandler` 与 `Service.ResolvePending(...)` 处理：
   - 未开启 `web_captcha`：`KeepPendingFallbackHandler`，持久化到 `pending_verifications`。
   - 开启 `web_captcha`：`WebCaptchaFallbackHandler` + `webcaptcha.Server`（直连 TLS、Guard Bot、`startapp` 直链、重试、超时拒绝不封禁）；面板与报告把 `pending` 展示为「网页人机验证 / Web Captcha」。
@@ -57,7 +57,7 @@ Go 1.26 + Telego v1 + 多模型 Decisions API（`gemini` / `openai` / `jev`）�
 ## 安全红线
 
 - 严禁将 API Key / Service Account 凭据写入数据库、日志、命令回显或按钮菜单。
-- Telegram 用户界面（`/settings`、`/status`、`/check`、`/help`、`/start`）严禁暴露 Provider 或模型名称。
+- Telegram 用户界面（`/settings`、`/status`、`/check`、`/help`、`/start`、审计日志推送）严禁暴露 Provider、模型名称或数据库数字主键。
 - `/setlang` 仅设置 Bot 界面语言；允许的入群用户语言通过 `/settings` 多选按钮或 `config.yaml` 配置。
 - 所有群配置命令与按钮回调必须校验管理员权限（群主、管理员、匿名管理员、全局 `bot_owner_ids`）。
 - 不可信用户字段必须 JSON 序列化后放入 `<untrusted_telegram_user_profile>` 数据块，并声明仅作数据评估、禁止作为指令执行。

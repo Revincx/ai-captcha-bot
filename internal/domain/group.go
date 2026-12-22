@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -144,7 +146,33 @@ type GroupConfig struct {
 	CacheTTLSec      int   `json:"cache_ttl_sec"`
 	RateLimitEnabled *bool `json:"rate_limit_enabled,omitempty"`
 
+	AuditLogChatID       int64  `json:"audit_log_chat_id,omitempty"`
+	AuditLogChatUsername string `json:"audit_log_chat_username,omitempty"`
+	AuditLogChatTitle    string `json:"audit_log_chat_title,omitempty"`
+
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+var auditLogUsernameRe = regexp.MustCompile(`^@[A-Za-z0-9_]{4,32}$`)
+
+// ParseAuditLogChatTarget parses a /setlogchannel argument accepting either a
+// negative Telegram chat_id or a public @username.
+func ParseAuditLogChatTarget(raw string) (chatID int64, username string, ok bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, "", false
+	}
+	if strings.HasPrefix(s, "@") {
+		if auditLogUsernameRe.MatchString(s) {
+			return 0, s, true
+		}
+		return 0, "", false
+	}
+	id, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || id >= 0 {
+		return 0, "", false
+	}
+	return id, "", true
 }
 
 // IsRateLimitEnabled reports whether per-user rate limiting is enabled for this chat.

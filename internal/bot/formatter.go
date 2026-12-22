@@ -304,6 +304,11 @@ func FormatStatusReportWithTitleAndFallback(loc i18n.Locale, cfg domain.GroupCon
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusChallengeTTL), formatTTL(loc, ttlSec))
 	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusRateLimit), formatBool(loc, cfg.IsRateLimitEnabled()))
+	auditLogLabel := formatAuditTargetSummary(cfg)
+	if auditLogLabel == "" {
+		auditLogLabel = i18n.T(loc, i18n.KeyCommonNotSet)
+	}
+	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusAuditLog), auditLogLabel)
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusBotLn), formatBotLangSetting(loc, cfg.BotLanguage, loc))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusUsrLn), formatLangs(loc, cfg.AllowedLanguages))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportStatusCache), formatBool(loc, cfg.CacheEnabled), formatTTL(loc, cfg.CacheTTLSec), cacheCount)

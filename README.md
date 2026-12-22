@@ -13,6 +13,7 @@
 - **限流与临时封禁**：按 `(chat_id, user_id)` 保护 `join_request` 与 `post_join` 双模式，支持冷却、拒后退避、未命中缓存 AI 评估次数上限、并发去重锁，以及超限后调用 Telegram `banChatMember(until_date)` 临时封禁。
 - **Web Captcha 回退**：AI 无法确定 / 报错 / 超时时，转为 Telegram Mini App + Cloudflare Turnstile 验证；也可关闭 AI，仅使用 Web Captcha。
 - **管理面板**：斜杠命令 + Inline Keyboard 菜单，所有操作校验管理员权限。
+- **审计日志推送**：可选通过 `/setlogchannel` 将验证、限流与管理员手动处理记录精简推送到专用群组或频道（无全局默认值、不提供按钮面板），AI 分数使用折叠引用块展示，每条事件带唯一 UUIDv7 编号。
 - **界面多语言**：简体中文 / 繁體中文 / English，按用户 `language_code` 自动切换。
 
 ## 快速开始
@@ -85,6 +86,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 | `/cache [stats\|clear [user_id]]` | 查看 / 清除缓存 |
 | `/setlang [auto\|zh-hans\|zh-hant\|en]` | 设置 Bot 界面语言 |
 | `/setrules <文本\|clear>` | 设置 / 清除群自定义审核规则 |
+| `/setlogchannel [chat_id\|@username\|clear]` | 设置 / 清空审计日志目标群组或频道（无按钮面板、无全局默认） |
 
 配置面板涵盖：验证模式、阈值预设（宽松 / 标准 / 严格）与微调、评分维度开关、处置策略（拒绝动作、待定策略、异常策略）、允许的用户语言、缓存、验证超时、限流保护开关和界面语言。
 
@@ -115,6 +117,8 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 ## 日志
 
 通过 `log.level`（`debug` / `info` / `warn` / `error`）与 `log.format`（`text` / `json`）配置。`info` 输出事件、AI 耗时与 Token、评估结论和管理变更；`debug` 额外输出完整请求 / 响应 JSON、用户资料、评分明细与缓存命中。密钥、Token、请求头与图片字节均自动脱敏。
+
+每个群组或频道也可通过 `/setlogchannel <chat_id|@username>` 单独绑定审计日志目标聊天（未设置则不推送；`/setlogchannel clear` 清空；绑定时要求操作人同时是目标聊天管理员且机器人具有发消息/发布消息权限）。推送内容精简，不包含 Provider、模型、Token、耗时或数据库数字主键，AI 评分默认使用 Telegram 可折叠引用块 `<blockquote expandable>` 展示，并附带 `audit_logs.event_id`（UUIDv7）。推送范围覆盖成员验证结果、人机验证终态/超时、限流拦截（临时封禁与 AI 评估超限）以及管理员手动操作（`post_join` 审核按钮、原生审批/封禁/解禁与手动拉人跳过验证）。
 
 ## 离线评测
 

@@ -91,11 +91,25 @@ func TestSQLiteStore_GroupsCachePendingAudit(t *testing.T) {
 		t.Fatal("expected no active pending after approval")
 	}
 
-	// Audit stats
-	_ = s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 1, Mode: domain.ModeJoinRequest, Verdict: "approve", Action: "approve", FromCache: false, CreatedAt: now})
-	_ = s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 2, Mode: domain.ModeJoinRequest, Verdict: "reject", Action: "decline", FromCache: true, CreatedAt: now})
-	_ = s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 3, Mode: domain.ModeJoinRequest, Verdict: "borderline", Action: "keep_pending", FromCache: false, CreatedAt: now})
-	_ = s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 4, Mode: domain.ModeJoinRequest, Verdict: "timeout", Action: "keep_pending", FromCache: false, CreatedAt: now})
+	// Audit stats & UUIDv7 event_id
+	id1, err := s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 1, Mode: domain.ModeJoinRequest, Verdict: "approve", Action: "approve", FromCache: false, CreatedAt: now})
+	if err != nil || id1 == "" {
+		t.Fatalf("Audit.Insert 1: id=%q err=%v", id1, err)
+	}
+	id2, err := s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 2, Mode: domain.ModeJoinRequest, Verdict: "reject", Action: "decline", FromCache: true, CreatedAt: now})
+	if err != nil || id2 == "" || id2 == id1 {
+		t.Fatalf("Audit.Insert 2: id=%q err=%v", id2, err)
+	}
+	_, _ = s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 3, Mode: domain.ModeJoinRequest, Verdict: "borderline", Action: "keep_pending", FromCache: false, CreatedAt: now})
+	_, _ = s.Audit.Insert(ctx, AuditEntry{ChatID: -1001, UserID: 4, Mode: domain.ModeJoinRequest, Verdict: "timeout", Action: "keep_pending", FromCache: false, CreatedAt: now})
+
+	entry, ok, err := s.Audit.GetByEventID(ctx, id1)
+	if err != nil || !ok || entry.EventID != id1 || entry.EventType != AuditEventVerification || entry.UserID != 1 {
+		t.Fatalf("GetByEventID: ok=%v entry=%+v err=%v", ok, entry, err)
+	}
+	if len(id1) != 36 || id1[14] != '7' {
+		t.Fatalf("expected UUIDv7 event_id, got %q", id1)
+	}
 
 	stats, err := s.Audit.StatsSince(ctx, -1001, now.Add(-time.Minute))
 	if err != nil {
@@ -196,8 +210,94 @@ func TestSQLiteStore_MigratesLegacyPendingTable(t *testing.T) {
 	defer s.Close()
 
 	p, ok, err := s.Pending.GetByExternalRef(context.Background(), "wc:legacy")
-	if err != nil || !ok || p.QueryID != "" || p.ServiceMessageID != 0 {
+	if err != nil || !ok || p.QueryID != "" || p.ServiceMessageID != 0 || p.Username != "" || p.DisplayName != "" {
 		t.Fatalf("expected migrated legacy row: ok=%v p=%+v err=%v", ok, p, err)
+	}
+}
+
+func TestSQLiteStore_MigratesLegacyAuditTableWithUUIDs(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy_audit.db")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open legacy db: %v", err)
+	}
+	_, err = db.Exec(`CREATE TABLE audit_logs (
+		id             INTEGER PRIMARY KEY AUTOINCREMENT,
+		chat_id        INTEGER NOT NULL,
+		user_id        INTEGER NOT NULL,
+		username       TEXT    NOT NULL DEFAULT '',
+		mode           TEXT    NOT NULL,
+		verdict        TEXT    NOT NULL,
+		action         TEXT    NOT NULL,
+		composite_risk REAL    NOT NULL,
+		from_cache     INTEGER NOT NULL,
+		provider       TEXT    NOT NULL,
+		result_json    TEXT    NOT NULL,
+		created_at     INTEGER NOT NULL
+	);`)
+	if err != nil {
+		t.Fatalf("create legacy audit_logs: %v", err)
+	}
+	_, err = db.Exec(`INSERT INTO audit_logs (chat_id, user_id, username, mode, verdict, action, composite_risk, from_cache, provider, result_json, created_at)
+		VALUES
+		  (-1001, 10, 'alice', 'join_request', 'approve', 'approve', 0.1, 0, 'gemini', '{}', 100),
+		  (-1001, 20, 'bob',   'post_join',    'reject',  'kick',    0.9, 1, 'openai', '{}', 200);`)
+	if err != nil {
+		t.Fatalf("insert legacy audit rows: %v", err)
+	}
+	_ = db.Close()
+
+	s, err := NewSQLite(dbPath)
+	if err != nil {
+		t.Fatalf("NewSQLite on legacy audit db: %v", err)
+	}
+	defer s.Close()
+
+	rows, err := s.db.Query(`SELECT event_id, event_type, actor_id, actor_username, detail FROM audit_logs ORDER BY id ASC`)
+	if err != nil {
+		t.Fatalf("query migrated audit_logs: %v", err)
+	}
+	defer rows.Close()
+
+	seen := make(map[string]bool)
+	count := 0
+	for rows.Next() {
+		var eventID, eventType, actorUsername, detail string
+		var actorID int64
+		if err := rows.Scan(&eventID, &eventType, &actorID, &actorUsername, &detail); err != nil {
+			t.Fatalf("scan migrated row: %v", err)
+		}
+		if len(eventID) != 36 || seen[eventID] {
+			t.Fatalf("expected unique 36-char UUID, got %q", eventID)
+		}
+		if eventType != AuditEventVerification || actorID != 0 || actorUsername != "" || detail != "" {
+			t.Fatalf("unexpected default migrated columns: type=%q actor=%d/%q detail=%q", eventType, actorID, actorUsername, detail)
+		}
+		seen[eventID] = true
+		count++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("rows.Err: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 migrated rows, got %d", count)
+	}
+
+	// Unique index must reject duplicate event_id.
+	var dupID string
+	for k := range seen {
+		dupID = k
+		break
+	}
+	if _, err := s.Audit.Insert(context.Background(), AuditEntry{
+		EventID: dupID,
+		ChatID:  -1001,
+		UserID:  30,
+		Mode:    domain.ModeJoinRequest,
+		Verdict: "approve",
+		Action:  "approve",
+	}); err == nil {
+		t.Fatal("expected unique index violation for duplicate event_id")
 	}
 }
 

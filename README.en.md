@@ -13,6 +13,7 @@ A Telegram join-verification bot built with Go, [Telego](https://telego.pixelbox
 - **Rate limiting & temporary ban**: per-`(chat_id, user_id)` protection across both `join_request` and `post_join` modes with cooldowns, post-rejection backoff, uncached AI evaluation caps, concurrency deduplication locks, and automatic temporary bans via Telegram `banChatMember(until_date)`.
 - **Web Captcha fallback**: when the AI is unsure, errors, or times out, users get a Telegram Mini App + Cloudflare Turnstile challenge. AI can also be disabled to run Web Captcha only.
 - **Admin panel**: slash commands + Inline Keyboard menus; every action checks admin permissions.
+- **Audit log push**: optionally bind a dedicated group or channel via `/setlogchannel` to receive concise verification, rate limit, and manual admin action logs (no global default, no button panel), with AI scores folded in a collapsible blockquote and each event identified by a unique UUIDv7.
 - **UI i18n**: Simplified Chinese / Traditional Chinese / English, auto-selected from the user's `language_code`.
 
 ## Quick Start
@@ -85,6 +86,7 @@ The bot self-checks permissions when you switch modes and reports anything missi
 | `/cache [stats\|clear [user_id]]` | Show / clear cache |
 | `/setlang [auto\|zh-hans\|zh-hant\|en]` | Set the bot UI language |
 | `/setrules <text\|clear>` | Set / clear custom moderation rules |
+| `/setlogchannel [chat_id\|@username\|clear]` | Set / clear audit log target group or channel (no button panel, no global default) |
 
 The panel covers: mode, threshold presets (lenient / standard / strict) and fine-tuning, scoring dimension toggles, actions (reject action, pending policy, error policy), allowed user languages, cache, verification timeout, rate limit toggle, and UI language.
 
@@ -115,6 +117,8 @@ The system prompt, questions and scoring criteria live in [prompts/decisions_pro
 ## Logging
 
 Configure with `log.level` (`debug` / `info` / `warn` / `error`) and `log.format` (`text` / `json`). `info` logs events, AI latency and tokens, verdicts and admin changes; `debug` adds full request / response JSON, user profiles, score details and cache hits. Secrets, tokens, headers and image bytes are always redacted.
+
+Each group or channel may also bind a dedicated audit log target chat via `/setlogchannel <chat_id|@username>` (unset by default with no pushing; `/setlogchannel clear` removes it; the caller must be an admin of the target chat and the bot must be allowed to send/post messages there). Pushed messages stay concise and never expose provider names, models, tokens, latency, or numeric database primary keys; AI scores are folded inside a Telegram `<blockquote expandable>` block, and each message includes the event's UUIDv7 (`audit_logs.event_id`). Covered events include member verification outcomes, Web Captcha resolutions/timeouts, rate limit triggers (temp-bans and uncached AI eval caps), and manual admin member actions (`post_join` approve/reject buttons, native approvals/bans/unrestricts, and admin-invite bypasses).
 
 ## Offline Evaluation
 

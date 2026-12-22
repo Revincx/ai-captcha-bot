@@ -77,6 +77,8 @@ func (h *WebCaptchaFallbackHandler) Handle(ctx context.Context, req FallbackRequ
 			ChatID:           req.ChatID,
 			UserID:           req.UserID,
 			UserChatID:       req.UserChatID,
+			Username:         req.Profile.Username,
+			DisplayName:      req.Profile.DisplayName(),
 			Mode:             req.Mode,
 			Reason:           string(req.Reason),
 			Status:           store.PendingStatusActive,
