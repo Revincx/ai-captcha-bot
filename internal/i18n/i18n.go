@@ -298,6 +298,13 @@ const (
 	// Web Captcha fallback prompts & results
 	KeyPostJoinVerifying           Key = "post_join.verifying"
 	KeyPostJoinPendingNotice       Key = "post_join.pending_notice"
+	KeyPostJoinBtnAdminApprove     Key = "post_join.btn.admin_approve"
+	KeyPostJoinBtnAdminReject      Key = "post_join.btn.admin_reject"
+	KeyPostJoinToastApproved       Key = "post_join.toast.approved"
+	KeyPostJoinToastRejected       Key = "post_join.toast.rejected"
+	KeyPostJoinToastAlreadyHandled Key = "post_join.toast.already_handled"
+	KeyPostJoinToastUserLeft       Key = "post_join.toast.user_left"
+	KeyPostJoinToastActionFailed   Key = "post_join.toast.action_failed"
 	KeyFallbackDMJoinPrompt        Key = "fallback.dm.join_prompt"
 	KeyFallbackDMJoinPromptChannel Key = "fallback.dm.join_prompt.channel"
 	KeyFallbackGroupPostJoinPrompt Key = "fallback.group.post_join_prompt"

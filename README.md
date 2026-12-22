@@ -93,7 +93,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 
 - **触发条件**：`ai.enabled: false` 时所有入群均走 Web Captcha；否则仅在 AI 判定为 `borderline` / `api_error` / `timeout` 且群策略为 `pending` 时触发。未开启 `web_captcha` 时，这类用户保持待审并持久化到 `pending_verifications`。
 - **`join_request`**：仅在需要人机验证时触发验证界面——非 Guard Mode 仅在需人机验证时私聊发送 WebApp 按钮，`guard_bot_mode: true` 时仅在需人机验证时通过 `sendChatJoinRequestWebApp` 弹出 Mini App；AI 直接放行或直接拒绝时均不弹窗也不发私聊。
-- **`post_join`**：用户被禁言后收到 `startapp` 直链（需在 @BotFather 配置 Mini App URL）。
+- **`post_join`**：用户入群后先禁言并在群内展示提示消息；开启 Web Captcha 且等待用户验证时仅展示用户验证按钮（`startapp` 直链，需在 @BotFather 配置 Mini App URL），未开启 Web Captcha（或降级人工待审）时底部提供仅供管理员操作的「通过 / 拒绝」并排按钮。
 - **超时与重试**：超时时间取自 `web_captcha.challenge_ttl`，可按群通过 `/setttl` 或面板修改；默认最多 `max_attempts: 5` 次；`on_timeout: reject` 会拒绝申请或踢出用户，不会永久封禁。
 - **安全**：校验 `initData` 签名与时效、绑定 `user.id`、服务端校验 Turnstile、原子状态流转防重放，并设置严格 CSP。
 

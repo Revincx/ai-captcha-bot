@@ -329,6 +329,7 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleMessage(s.handleSetRulesCommand, th.CommandEqual("setrules"))
 
 	bh.HandleCallbackQuery(s.handleMenuCallback, th.CallbackDataPrefix("m:"))
+	bh.HandleCallbackQuery(s.handlePostJoinAdminCallback, th.CallbackDataPrefix("pj:"))
 }
 
 func (s *Service) registerCommands(ctx context.Context) {
@@ -1057,21 +1058,47 @@ func (s *Service) recordPendingAndInvokeFallback(ctx context.Context, req Fallba
 		pending.ExternalRef = outcome.ExternalRef
 		pending.ExpiresAt = outcome.ExpiresAt
 	}
-	if req.Mode == domain.ModePostJoin && req.PromptMessageID > 0 && !outcome.Handled && s.bot != nil {
+	if req.Mode == domain.ModePostJoin && !outcome.Handled && s.bot != nil {
 		loc := i18n.ResolveLocale(req.GroupConfig.BotLanguage, req.Profile.LanguageCode)
 		mention := formatUserMention(req.UserID, req.Profile.DisplayName())
-		if _, editErr := s.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
-			ChatID:    tu.ID(req.ChatID),
-			MessageID: req.PromptMessageID,
-			Text:      i18n.T(loc, i18n.KeyPostJoinPendingNotice, mention),
-			ParseMode: telego.ModeHTML,
-		}); editErr != nil {
-			s.logger.DebugContext(ctx, "edit post_join pending notice failed",
-				"chat_id", req.ChatID,
-				"user_id", req.UserID,
-				"message_id", req.PromptMessageID,
-				"err", editErr,
-			)
+		text := i18n.T(loc, i18n.KeyPostJoinPendingNotice, mention)
+		kb := postJoinAdminKeyboard(loc, req.ChatID, req.UserID)
+		edited := false
+		if req.PromptMessageID > 0 {
+			if _, editErr := s.bot.EditMessageText(ctx, &telego.EditMessageTextParams{
+				ChatID:      tu.ID(req.ChatID),
+				MessageID:   req.PromptMessageID,
+				Text:        text,
+				ParseMode:   telego.ModeHTML,
+				ReplyMarkup: kb,
+			}); editErr == nil {
+				edited = true
+			} else {
+				s.logger.DebugContext(ctx, "edit post_join pending notice failed; falling back to sendMessage",
+					"chat_id", req.ChatID,
+					"user_id", req.UserID,
+					"message_id", req.PromptMessageID,
+					"err", editErr,
+				)
+			}
+		}
+		if !edited {
+			params := tu.Message(tu.ID(req.ChatID), text).WithParseMode(telego.ModeHTML).WithReplyMarkup(kb)
+			if req.ServiceMessageID > 0 {
+				params = params.WithReplyParameters(&telego.ReplyParameters{
+					MessageID:                req.ServiceMessageID,
+					AllowSendingWithoutReply: true,
+				})
+			}
+			if msg, sendErr := s.bot.SendMessage(ctx, params); sendErr == nil && msg != nil {
+				pending.MessageID = msg.MessageID
+			} else if sendErr != nil {
+				s.logger.DebugContext(ctx, "send post_join pending notice failed",
+					"chat_id", req.ChatID,
+					"user_id", req.UserID,
+					"err", sendErr,
+				)
+			}
 		}
 	}
 	err := s.store.Pending.Upsert(ctx, pending)

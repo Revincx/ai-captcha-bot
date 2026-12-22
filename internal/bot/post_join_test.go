@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mymmrac/telego"
+	th "github.com/mymmrac/telego/telegohandler"
 
 	"github.com/revincx/ai-captcha-bot/internal/config"
 	"github.com/revincx/ai-captcha-bot/internal/domain"
@@ -525,5 +526,312 @@ func TestPostJoin_DirectCaptchaAndKeepPendingFallback(t *testing.T) {
 	p2, ok, _ := st2.Pending.GetActive(ctx, -1001, 302)
 	if !ok || p2.MessageID != 777 || p2.ServiceMessageID != 602 {
 		t.Fatalf("expected pending record keeping MessageID=777 ServiceMessageID=602, got ok=%v p=%+v", ok, p2)
+	}
+}
+
+func extractInlineKeyboardRows(t *testing.T, body map[string]any) [][]map[string]any {
+	t.Helper()
+	rawMarkup, ok := body["reply_markup"]
+	if !ok || rawMarkup == nil {
+		t.Fatalf("expected reply_markup in Telegram request body, got %+v", body)
+	}
+	b, err := json.Marshal(rawMarkup)
+	if err != nil {
+		t.Fatalf("marshal reply_markup: %v", err)
+	}
+	var parsed struct {
+		InlineKeyboard [][]map[string]any `json:"inline_keyboard"`
+	}
+	if err := json.Unmarshal(b, &parsed); err != nil {
+		t.Fatalf("unmarshal reply_markup: %v", err)
+	}
+	return parsed.InlineKeyboard
+}
+
+func TestPostJoinAdminCallback_EncodeDecodeAndLengthLimit(t *testing.T) {
+	chatID := int64(-1009999999999999)
+	userID := int64(9223372036854775807)
+	for _, approve := range []bool{true, false} {
+		cb := encodePostJoinAdminCB(approve, chatID, userID)
+		if len(cb) > 64 {
+			t.Fatalf("post_join admin callback exceeds 64 bytes (%d): %q", len(cb), cb)
+		}
+		gotApprove, gotChat, gotUser, ok := parsePostJoinAdminCB(cb)
+		if !ok || gotApprove != approve || gotChat != chatID || gotUser != userID {
+			t.Fatalf("roundtrip mismatch for %q: got (%v, %d, %d, %v)", cb, gotApprove, gotChat, gotUser, ok)
+		}
+	}
+	for _, bad := range []string{"pj:x:-1001:42", "m:-1001:a:42", "pj:a:abc:42", "pj:a:-1001:0", "pj:a:-1001:-5"} {
+		if _, _, _, ok := parsePostJoinAdminCB(bad); ok {
+			t.Fatalf("expected invalid callback %q to fail parsing", bad)
+		}
+	}
+}
+
+func TestPostJoin_PromptKeyboards_WithAndWithoutWebCaptcha(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. With Web Captcha: verifying prompt has NO buttons; edited Web Captcha prompt has ONLY 1 row [Verify URL] (no admin buttons).
+	mockTG1 := newMockTelegramAPI(t)
+	aiSrv := newMockAIDecisionsServer(t, func() string { return "borderline" })
+	svcCap, _, _ := setupPostJoinService(t, mockTG1, aiSrv, true)
+	user1 := telego.User{ID: 401, FirstName: "Alice", LanguageCode: "zh-hans"}
+	if err := svcCap.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user1)); err != nil {
+		t.Fatalf("processPostJoinMember (with captcha): %v", err)
+	}
+
+	sends1 := mockTG1.findCalls("sendMessage")
+	if len(sends1) != 1 {
+		t.Fatalf("expected 1 verifying sendMessage, got %d", len(sends1))
+	}
+	if sends1[0].body["reply_markup"] != nil {
+		t.Fatalf("expected verifying prompt to have no reply_markup, got %+v", sends1[0].body["reply_markup"])
+	}
+
+	edits1 := mockTG1.findCalls("editMessageText")
+	if len(edits1) != 1 {
+		t.Fatalf("expected 1 editMessageText for Web Captcha, got %d", len(edits1))
+	}
+	capRows := extractInlineKeyboardRows(t, edits1[0].body)
+	if len(capRows) != 1 {
+		t.Fatalf("expected ONLY 1 row (verify button, no admin buttons) in Web Captcha post_join keyboard, got %d: %+v", len(capRows), capRows)
+	}
+	if len(capRows[0]) != 1 || !strings.Contains(capRows[0][0]["url"].(string), "https://t.me/my_captcha_bot/guard_app?startapp=") {
+		t.Fatalf("expected row 0 to be user startapp verify button, got %+v", capRows[0])
+	}
+
+	// 2. Direct Web Captcha (AI disabled): single sendMessage with ONLY 1 row [Verify URL] (no admin buttons).
+	mockTGDirect := newMockTelegramAPI(t)
+	svcDirect, _, _ := setupPostJoinService(t, mockTGDirect, nil, true)
+	userDirect := telego.User{ID: 402, FirstName: "Bob", LanguageCode: "en"}
+	if err := svcDirect.processPostJoinMember(ctx, makePostJoinUpdate(-1001, userDirect)); err != nil {
+		t.Fatalf("processPostJoinMember (direct captcha): %v", err)
+	}
+	sendsDirect := mockTGDirect.findCalls("sendMessage")
+	if len(sendsDirect) != 1 {
+		t.Fatalf("expected 1 direct Web Captcha sendMessage, got %d", len(sendsDirect))
+	}
+	directRows := extractInlineKeyboardRows(t, sendsDirect[0].body)
+	if len(directRows) != 1 || len(directRows[0]) != 1 || !strings.Contains(directRows[0][0]["url"].(string), "https://t.me/my_captcha_bot/guard_app?startapp=") {
+		t.Fatalf("unexpected direct captcha keyboard rows (expected only verify button): %+v", directRows)
+	}
+
+	// 3. Without Web Captcha: edited pending notice has 1 row [Approve, Reject] side-by-side.
+	mockTGNoCap := newMockTelegramAPI(t)
+	svcNoCap, _, _ := setupPostJoinService(t, mockTGNoCap, aiSrv, false)
+	userNoCap := telego.User{ID: 403, FirstName: "Carol", LanguageCode: "zh-hans"}
+	if err := svcNoCap.processPostJoinMember(ctx, makePostJoinUpdate(-1001, userNoCap)); err != nil {
+		t.Fatalf("processPostJoinMember (no captcha): %v", err)
+	}
+	editsNoCap := mockTGNoCap.findCalls("editMessageText")
+	if len(editsNoCap) != 1 {
+		t.Fatalf("expected 1 editMessageText for keep_pending notice, got %d", len(editsNoCap))
+	}
+	noCapRows := extractInlineKeyboardRows(t, editsNoCap[0].body)
+	if len(noCapRows) != 1 || len(noCapRows[0]) != 2 ||
+		noCapRows[0][0]["callback_data"] != encodePostJoinAdminCB(true, -1001, 403) ||
+		noCapRows[0][1]["callback_data"] != encodePostJoinAdminCB(false, -1001, 403) {
+		t.Fatalf("expected keep_pending notice to have 1 row of [approve, reject], got %+v", noCapRows)
+	}
+}
+
+func TestPostJoinAdminCallback_PermissionsApproveRejectAndInFlightRace(t *testing.T) {
+	ctx := context.Background()
+	mockTG := newMockTelegramAPI(t)
+	adminID := int64(42)
+	nonAdminID := int64(99)
+
+	var memberMu sync.Mutex
+	memberStatus := map[int64]string{
+		adminID:    `{"ok":true,"result":{"status":"administrator","user":{"id":42,"first_name":"Admin"}}}`,
+		nonAdminID: `{"ok":true,"result":{"status":"member","user":{"id":99,"first_name":"Member"}}}`,
+	}
+	mockTG.setHandler(func(method string, body map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			uid := int64(0)
+			if v, ok := body["user_id"].(float64); ok {
+				uid = int64(v)
+			}
+			memberMu.Lock()
+			resp, ok := memberStatus[uid]
+			memberMu.Unlock()
+			if ok {
+				return http.StatusOK, resp, true
+			}
+			return http.StatusOK, `{"ok":true,"result":{"status":"restricted","is_member":true,"can_send_messages":false,"user":{"id":500,"first_name":"Restricted"}}}`, true
+		}
+		return 0, "", false
+	})
+
+	aiGate := make(chan struct{})
+	var aiModeMu sync.Mutex
+	aiMode := "borderline"
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		aiModeMu.Lock()
+		mode := aiMode
+		aiModeMu.Unlock()
+		if mode == "slow_reject" {
+			<-aiGate
+			mode = "reject"
+		}
+		spam := 0.55
+		overall := "suspicious"
+		if mode == "reject" {
+			spam = 0.95
+			overall = "high_risk"
+		}
+		resp := map[string]any{
+			"model": "gemini-decision-2",
+			"answers": map[string]any{
+				"spam_score":                 map[string]any{"type": "score", "score": spam * 4, "confidence": 0.95, "probabilities": map[string]float64{"0": 1 - spam, "4": spam}},
+				"crawling_bot_score":         map[string]any{"type": "score", "score": 0.1, "confidence": 0.95, "probabilities": map[string]float64{"0": 0.95, "4": 0.05}},
+				"profile_authenticity_score": map[string]any{"type": "score", "score": 3.5, "confidence": 0.9, "probabilities": map[string]float64{"4": 0.9, "0": 0.1}},
+				"overall_risk":               map[string]any{"type": "choice", "choice": overall, "confidence": 0.95, "probabilities": map[string]float64{overall: 0.95}},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer aiSrv.Close()
+
+	svc, st, _ := setupPostJoinService(t, mockTG, aiSrv, true)
+
+	dispatchCB := func(fromID int64, msgChatID int64, msgID int, data string) {
+		t.Helper()
+		done := make(chan struct{})
+		cb := telego.CallbackQuery{
+			ID:   "cb_pj",
+			From: telego.User{ID: fromID, FirstName: "Actor", LanguageCode: "zh-hans"},
+			Data: data,
+			Message: &telego.Message{
+				MessageID: msgID,
+				Chat:      telego.Chat{ID: msgChatID, Type: telego.ChatTypeSupergroup},
+			},
+		}
+		ch := make(chan telego.Update, 1)
+		ch <- telego.Update{UpdateID: 1, CallbackQuery: &cb}
+		close(ch)
+		h, err := th.NewBotHandler(svc.bot, ch)
+		if err != nil {
+			t.Fatalf("NewBotHandler: %v", err)
+		}
+		h.Use(func(c *th.Context, u telego.Update) error {
+			defer close(done)
+			return c.Next(u)
+		})
+		svc.registerHandlers(h)
+		if err := h.Start(); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("timeout waiting for callback %q", data)
+		}
+	}
+
+	// Seed active pending user 501 (with Web Captcha).
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID:               makePendingID(-1001, 501, domain.ModePostJoin),
+		ChatID:           -1001,
+		UserID:           501,
+		Mode:             domain.ModePostJoin,
+		Reason:           "borderline",
+		Status:           store.PendingStatusActive,
+		ExternalRef:      "wc:pj501",
+		MessageID:        701,
+		ServiceMessageID: 601,
+		ExpiresAt:        time.Now().UTC().Add(5 * time.Minute),
+	})
+
+	// 1. Non-admin (and target user) cannot approve or reject.
+	mockTG.resetCalls()
+	dispatchCB(nonAdminID, -1001, 701, encodePostJoinAdminCB(true, -1001, 501))
+	if len(mockTG.findCalls("restrictChatMember")) != 0 || len(mockTG.findCalls("deleteMessage")) != 0 {
+		t.Fatal("non-admin must not approve or delete prompt")
+	}
+	ans := mockTG.findCalls("answerCallbackQuery")
+	if len(ans) != 1 || ans[0].body["show_alert"] != true {
+		t.Fatalf("expected show_alert rejection for non-admin, got %+v", ans)
+	}
+	if _, ok, _ := st.Pending.GetActive(ctx, -1001, 501); !ok {
+		t.Fatal("pending must remain active after non-admin click")
+	}
+
+	// 2. Cross-chat callback spoofing rejected.
+	mockTG.resetCalls()
+	dispatchCB(adminID, -1002, 701, encodePostJoinAdminCB(true, -1001, 501))
+	if len(mockTG.findCalls("restrictChatMember")) != 0 {
+		t.Fatal("cross-chat callback must be rejected")
+	}
+
+	// 3. Admin approves pending user 501 -> unrestrict, delete prompt only (keep service msg 601), status=approved.
+	mockTG.resetCalls()
+	dispatchCB(adminID, -1001, 701, encodePostJoinAdminCB(true, -1001, 501))
+	if len(mockTG.findCalls("restrictChatMember")) != 1 {
+		t.Fatalf("expected 1 restrictChatMember (restore permissions), got %d", len(mockTG.findCalls("restrictChatMember")))
+	}
+	delIDs := deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	if !containsInt(delIDs, 701) || containsInt(delIDs, 601) {
+		t.Fatalf("expected only prompt 701 deleted on admin approve (keep 601), got %v", delIDs)
+	}
+	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:pj501"); !ok || p.Status != store.PendingStatusApproved {
+		t.Fatalf("expected status=approved, got ok=%v p=%+v", ok, p)
+	}
+
+	// 4. Admin rejects pending user 502 (without Web Captcha) -> kick (ban+unban), delete BOTH prompt 702 and service msg 602, status=rejected.
+	_ = st.Pending.Upsert(ctx, store.PendingVerification{
+		ID:               makePendingID(-1001, 502, domain.ModePostJoin),
+		ChatID:           -1001,
+		UserID:           502,
+		Mode:             domain.ModePostJoin,
+		Reason:           "borderline",
+		Status:           store.PendingStatusActive,
+		MessageID:        702,
+		ServiceMessageID: 602,
+	})
+	mockTG.resetCalls()
+	dispatchCB(adminID, -1001, 702, encodePostJoinAdminCB(false, -1001, 502))
+	if len(mockTG.findCalls("banChatMember")) != 1 || len(mockTG.findCalls("unbanChatMember")) != 1 {
+		t.Fatalf("expected kick (ban + unban) on admin reject")
+	}
+	delIDs = deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	if !containsInt(delIDs, 702) || !containsInt(delIDs, 602) {
+		t.Fatalf("expected both prompt 702 and service msg 602 deleted on admin reject, got %v", delIDs)
+	}
+	if _, ok, _ := st.Pending.GetActive(ctx, -1001, 502); ok {
+		t.Fatal("expected pending 502 no longer active after admin reject")
+	}
+
+	// 5. Admin clicks approve during in-flight AI evaluation -> user approved immediately, delayed AI reject is ignored!
+	aiModeMu.Lock()
+	aiMode = "slow_reject"
+	aiModeMu.Unlock()
+	mockTG.resetCalls()
+	user503 := telego.User{ID: 503, FirstName: "FastAdminTarget", LanguageCode: "zh-hans"}
+	evalDone := make(chan error, 1)
+	go func() {
+		evalDone <- svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user503))
+	}()
+	// Wait until verifying prompt is sent.
+	deadline := time.Now().Add(3 * time.Second)
+	for len(mockTG.findCalls("sendMessage")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(mockTG.findCalls("sendMessage")) == 0 {
+		t.Fatal("timed out waiting for verifying prompt")
+	}
+	// Admin clicks approve before AI responds.
+	dispatchCB(adminID, -1001, 777, encodePostJoinAdminCB(true, -1001, 503))
+	// Release slow AI reject verdict.
+	close(aiGate)
+	if err := <-evalDone; err != nil {
+		t.Fatalf("processPostJoinMember: %v", err)
+	}
+	if len(mockTG.findCalls("banChatMember")) != 0 {
+		t.Fatal("delayed AI reject must NOT kick a member already approved by admin")
+	}
+	if len(mockTG.findCalls("restrictChatMember")) != 2 {
+		t.Fatalf("expected 2 restrictChatMember calls (pre-restrict + admin restore), got %d", len(mockTG.findCalls("restrictChatMember")))
 	}
 }

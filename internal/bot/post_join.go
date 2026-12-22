@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,9 +41,10 @@ type joinServiceMsgEntry struct {
 // removal service messages (left_chat_member) can also be cleaned up without leaving traces.
 // Its zero value is ready for immediate use.
 type postJoinMsgTracker struct {
-	mu       sync.Mutex
-	joins    map[chatUserKey]*joinServiceMsgEntry
-	rejected map[chatUserKey]time.Time
+	mu             sync.Mutex
+	joins          map[chatUserKey]*joinServiceMsgEntry
+	rejected       map[chatUserKey]time.Time
+	manualResolved map[chatUserKey]time.Time
 }
 
 func (t *postJoinMsgTracker) RecordJoin(chatID, userID int64, msgID int) {
@@ -165,6 +168,266 @@ func (t *postJoinMsgTracker) ConsumeRejection(chatID, userID int64) bool {
 	}
 	delete(t.rejected, key)
 	return time.Now().Before(exp)
+}
+
+func (t *postJoinMsgTracker) RecordManualResolution(chatID, userID int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.manualResolved == nil {
+		t.manualResolved = make(map[chatUserKey]time.Time)
+	}
+	now := time.Now()
+	if len(t.manualResolved) > 256 {
+		for k, exp := range t.manualResolved {
+			if now.After(exp) {
+				delete(t.manualResolved, k)
+			}
+		}
+	}
+	t.manualResolved[chatUserKey{chatID: chatID, userID: userID}] = now.Add(joinServiceMsgTTL)
+}
+
+func (t *postJoinMsgTracker) ConsumeManualResolution(chatID, userID int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	exp, ok := t.manualResolved[key]
+	if !ok {
+		return false
+	}
+	delete(t.manualResolved, key)
+	return time.Now().Before(exp)
+}
+
+// encodePostJoinAdminCB formats a compact callback data string strictly <= 64 bytes:
+// pj:<a|r>:<chatID>:<userID>.
+func encodePostJoinAdminCB(approve bool, chatID, userID int64) string {
+	op := "r"
+	if approve {
+		op = "a"
+	}
+	return fmt.Sprintf("pj:%s:%d:%d", op, chatID, userID)
+}
+
+func parsePostJoinAdminCB(data string) (approve bool, chatID, userID int64, ok bool) {
+	parts := strings.Split(data, ":")
+	if len(parts) != 4 || parts[0] != "pj" {
+		return false, 0, 0, false
+	}
+	switch parts[1] {
+	case "a":
+		approve = true
+	case "r":
+		approve = false
+	default:
+		return false, 0, 0, false
+	}
+	cid, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return false, 0, 0, false
+	}
+	uid, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil || uid <= 0 {
+		return false, 0, 0, false
+	}
+	return approve, cid, uid, true
+}
+
+func postJoinAdminActionRow(loc i18n.Locale, chatID, userID int64) []telego.InlineKeyboardButton {
+	return tu.InlineKeyboardRow(
+		tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyPostJoinBtnAdminApprove)).WithCallbackData(encodePostJoinAdminCB(true, chatID, userID)),
+		tu.InlineKeyboardButton(i18n.T(loc, i18n.KeyPostJoinBtnAdminReject)).WithCallbackData(encodePostJoinAdminCB(false, chatID, userID)),
+	)
+}
+
+func postJoinAdminKeyboard(loc i18n.Locale, chatID, userID int64) *telego.InlineKeyboardMarkup {
+	return tu.InlineKeyboard(postJoinAdminActionRow(loc, chatID, userID))
+}
+
+func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.CallbackQuery) error {
+	approve, chatID, targetUserID, ok := parsePostJoinAdminCB(query.Data)
+	if !ok {
+		loc := i18n.DetectLocale(query.From.LanguageCode)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonInvalidOp)))
+		return nil
+	}
+	msg := query.Message.Message()
+	if msg != nil && msg.Chat.ID != chatID {
+		loc := i18n.DetectLocale(query.From.LanguageCode)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonInvalidOp)))
+		return nil
+	}
+	if !s.isGroupAdmin(ctx, chatID, query.From.ID, 0) {
+		loc := s.resolvePrivateOrChatLocale(ctx, chatID, &query.From)
+		s.logger.WarnContext(ctx, "unauthorized post_join admin callback rejected",
+			"chat_id", chatID,
+			"actor_id", query.From.ID,
+			"target_user_id", targetUserID,
+			"approve", approve,
+		)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyAuthAdminOnlyCB)).WithShowAlert())
+		return nil
+	}
+
+	groupCfg, err := s.getGroupConfig(ctx, chatID)
+	if err != nil {
+		loc := i18n.DetectLocale(query.From.LanguageCode)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonReadErr)).WithShowAlert())
+		return nil
+	}
+	loc := s.resolveLocale(groupCfg, &query.From)
+
+	promptMsgID := 0
+	if msg != nil {
+		promptMsgID = msg.MessageID
+	}
+
+	pendingID := makePendingID(chatID, targetUserID, domain.ModePostJoin)
+	mu := s.lockPending(pendingID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	pending, found, err := s.store.Pending.GetActive(ctx, chatID, targetUserID)
+	if err != nil {
+		s.logger.WarnContext(ctx, "load active pending for post_join admin callback failed",
+			"chat_id", chatID,
+			"actor_id", query.From.ID,
+			"target_user_id", targetUserID,
+			"err", err,
+		)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyCommonReadErr)).WithShowAlert())
+		return nil
+	}
+
+	if found && pending.Mode == domain.ModePostJoin {
+		if pending.MessageID <= 0 && promptMsgID > 0 {
+			pending.MessageID = promptMsgID
+		}
+		if member, ok := s.getChatMemberBestEffort(ctx, chatID, targetUserID); ok {
+			if isUnrestrictedChatMember(member) {
+				s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusApproved, string(domain.VerdictApprove), "admin_btn_already_approved", pending.ExternalRef, false)
+				_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastAlreadyHandled)))
+				return nil
+			}
+			if member.MemberStatus() == telego.MemberStatusBanned {
+				s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "admin_btn_already_banned", pending.ExternalRef, false)
+				_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastAlreadyHandled)))
+				return nil
+			}
+			if member.MemberStatus() == telego.MemberStatusLeft {
+				s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "admin_btn_user_left", pending.ExternalRef, false)
+				_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastUserLeft)))
+				return nil
+			}
+		}
+
+		if approve {
+			if err := s.restoreMemberPermissions(ctx, chatID, targetUserID); err != nil {
+				s.logger.WarnContext(ctx, "admin button approve restoreMemberPermissions failed",
+					"chat_id", chatID,
+					"actor_id", query.From.ID,
+					"target_user_id", targetUserID,
+					"err", err,
+				)
+				_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
+				return nil
+			}
+			s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusApproved, string(domain.VerdictApprove), "admin_btn_approve", pending.ExternalRef, false)
+			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastApproved)))
+			return nil
+		}
+
+		if groupCfg.FailAction != domain.FailActionMute {
+			s.joinMsgTracker.RecordRejection(chatID, targetUserID)
+		}
+		act, err := s.applyPostJoinFailAction(ctx, chatID, targetUserID, groupCfg.FailAction)
+		if err != nil {
+			s.logger.WarnContext(ctx, "admin button reject applyPostJoinFailAction failed",
+				"chat_id", chatID,
+				"actor_id", query.From.ID,
+				"target_user_id", targetUserID,
+				"action", groupCfg.FailAction,
+				"err", err,
+			)
+			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
+			return nil
+		}
+		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "admin_btn_"+act, pending.ExternalRef, true)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastRejected)))
+		return nil
+	}
+
+	// No active pending record (e.g., clicked during in-flight AI evaluation or on a stale prompt).
+	member, ok := s.getChatMemberBestEffort(ctx, chatID, targetUserID)
+	if !ok {
+		s.deleteGroupMessage(ctx, chatID, promptMsgID, "stale_post_join_prompt")
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastAlreadyHandled)))
+		return nil
+	}
+	if member.MemberStatus() == telego.MemberStatusLeft {
+		s.deleteGroupMessage(ctx, chatID, promptMsgID, "stale_post_join_prompt")
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastUserLeft)))
+		return nil
+	}
+	if isUnrestrictedChatMember(member) || member.MemberStatus() == telego.MemberStatusBanned {
+		s.deleteGroupMessage(ctx, chatID, promptMsgID, "stale_post_join_prompt")
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastAlreadyHandled)))
+		return nil
+	}
+
+	// User is currently restricted in the group (e.g., AI evaluation still in progress).
+	if approve {
+		if err := s.restoreMemberPermissions(ctx, chatID, targetUserID); err != nil {
+			s.logger.WarnContext(ctx, "admin button approve (no pending) failed",
+				"chat_id", chatID,
+				"actor_id", query.From.ID,
+				"target_user_id", targetUserID,
+				"err", err,
+			)
+			_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
+			return nil
+		}
+		s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
+		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
+		_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+			ChatID:    chatID,
+			UserID:    targetUserID,
+			Mode:      domain.ModePostJoin,
+			Verdict:   string(domain.VerdictApprove),
+			Action:    "admin_btn_approve",
+			CreatedAt: time.Now().UTC(),
+		})
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastApproved)))
+		return nil
+	}
+
+	if groupCfg.FailAction != domain.FailActionMute {
+		s.joinMsgTracker.RecordRejection(chatID, targetUserID)
+	}
+	act, err := s.applyPostJoinFailAction(ctx, chatID, targetUserID, groupCfg.FailAction)
+	if err != nil {
+		s.logger.WarnContext(ctx, "admin button reject (no pending) failed",
+			"chat_id", chatID,
+			"actor_id", query.From.ID,
+			"target_user_id", targetUserID,
+			"action", groupCfg.FailAction,
+			"err", err,
+		)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastActionFailed)).WithShowAlert())
+		return nil
+	}
+	s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
+	s.cleanupPostJoinRejectionMessages(ctx, chatID, targetUserID, promptMsgID, 0)
+	_ = s.store.Audit.Insert(ctx, store.AuditEntry{
+		ChatID:    chatID,
+		UserID:    targetUserID,
+		Mode:      domain.ModePostJoin,
+		Verdict:   string(domain.VerdictReject),
+		Action:    "admin_btn_" + act,
+		CreatedAt: time.Now().UTC(),
+	})
+	_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastRejected)))
+	return nil
 }
 
 func (s *Service) handleNewChatMembersMessage(_ *th.Context, msg telego.Message) error {
@@ -390,6 +653,13 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 
 	profile := s.collectUserProfile(ctx, chatID, user, nil, "post_join", groupCfg.EnableAvatarImage)
 	evalRes, evalErr := s.evaluator.Evaluate(ctx, groupCfg, profile, false)
+	if s.joinMsgTracker.ConsumeManualResolution(chatID, user.ID) {
+		s.logger.InfoContext(ctx, "skipping post_join AI verdict: already manually resolved by admin",
+			"chat_id", chatID,
+			"user_id", user.ID,
+		)
+		return nil
+	}
 	if serviceMsgID == 0 {
 		serviceMsgID = s.joinMsgTracker.ConsumeJoin(chatID, user.ID)
 	}
