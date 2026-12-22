@@ -90,8 +90,6 @@ const (
 	ErrorPolicyFailOpen   ErrorPolicy = "fail_open"
 	ErrorPolicyFailClosed ErrorPolicy = "fail_closed"
 
-	DefaultCustomRulesRejectThreshold = 0.70
-
 	MinChallengeTTLSec     = 30
 	MaxChallengeTTLSec     = 86400
 	DefaultChallengeTTLSec = 300
@@ -130,7 +128,6 @@ type GroupConfig struct {
 	SpamRejectThreshold        float64 `json:"spam_reject_threshold"`
 	CrawlingBotRejectThreshold float64 `json:"crawling_bot_reject_threshold"`
 	LanguageMismatchThreshold  float64 `json:"language_mismatch_threshold"`
-	CustomRulesRejectThreshold float64 `json:"custom_rules_reject_threshold,omitempty"`
 	CompositeRejectThreshold   float64 `json:"composite_reject_threshold"`
 	BorderlineThreshold        float64 `json:"borderline_threshold"`
 
@@ -183,7 +180,6 @@ type GroupDefaults struct {
 	SpamRejectThreshold        float64
 	CrawlingBotRejectThreshold float64
 	LanguageMismatchThreshold  float64
-	CustomRulesRejectThreshold float64
 	CompositeRejectThreshold   float64
 	BorderlineThreshold        float64
 	FailAction                 FailAction
@@ -198,10 +194,6 @@ type GroupDefaults struct {
 // DefaultGroupConfig constructs a GroupConfig initialized from GroupDefaults.
 func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
 	langs := NormalizeLanguages(d.AllowedLanguages)
-	crThresh := d.CustomRulesRejectThreshold
-	if crThresh <= 0 {
-		crThresh = DefaultCustomRulesRejectThreshold
-	}
 	return GroupConfig{
 		ChatID:                     chatID,
 		Mode:                       d.Mode,
@@ -219,7 +211,6 @@ func DefaultGroupConfig(chatID int64, d GroupDefaults) GroupConfig {
 		SpamRejectThreshold:        d.SpamRejectThreshold,
 		CrawlingBotRejectThreshold: d.CrawlingBotRejectThreshold,
 		LanguageMismatchThreshold:  d.LanguageMismatchThreshold,
-		CustomRulesRejectThreshold: crThresh,
 		CompositeRejectThreshold:   d.CompositeRejectThreshold,
 		BorderlineThreshold:        d.BorderlineThreshold,
 		FailAction:                 d.FailAction,
@@ -240,21 +231,18 @@ func (g *GroupConfig) ApplyPreset(preset string) error {
 		g.SpamRejectThreshold = 0.85
 		g.CrawlingBotRejectThreshold = 0.85
 		g.LanguageMismatchThreshold = 0.92
-		g.CustomRulesRejectThreshold = 0.80
 		g.CompositeRejectThreshold = 0.80
 		g.BorderlineThreshold = 0.60
 	case "balanced":
 		g.SpamRejectThreshold = 0.75
 		g.CrawlingBotRejectThreshold = 0.75
 		g.LanguageMismatchThreshold = 0.85
-		g.CustomRulesRejectThreshold = 0.70
 		g.CompositeRejectThreshold = 0.70
 		g.BorderlineThreshold = 0.45
 	case "strict":
 		g.SpamRejectThreshold = 0.60
 		g.CrawlingBotRejectThreshold = 0.60
 		g.LanguageMismatchThreshold = 0.75
-		g.CustomRulesRejectThreshold = 0.55
 		g.CompositeRejectThreshold = 0.55
 		g.BorderlineThreshold = 0.35
 	default:

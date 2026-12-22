@@ -51,10 +51,20 @@ Q_LANGUAGE_MATCH_SCORE = "language_match_score"
 Q_DETECTED_LANGUAGE = "detected_language"
 Q_AUTHENTICITY_SCORE = "profile_authenticity_score"
 Q_AVATAR_RISK = "avatar_risk"
-Q_CUSTOM_RULES_VIOLATION = "custom_rules_violation_score"
+Q_CUSTOM_RULES_DECISION = "custom_rules_decision"
 Q_OVERALL_RISK = "overall_risk"
 
-DEFAULT_CUSTOM_RULES_REJECT_THRESHOLD = 0.70
+CUSTOM_RULE_APPROVE = "approve"
+CUSTOM_RULE_REJECT = "reject"
+CUSTOM_RULE_NO_MATCH = "no_match"
+VALID_CUSTOM_RULE_CHOICES = (CUSTOM_RULE_APPROVE, CUSTOM_RULE_REJECT, CUSTOM_RULE_NO_MATCH)
+
+
+def normalize_custom_rules_choice(raw: Optional[str]) -> str:
+    val = str(raw or "").strip().lower()
+    if val in VALID_CUSTOM_RULE_CHOICES:
+        return val
+    return CUSTOM_RULE_NO_MATCH
 
 VERDICT_APPROVE = "approve"
 VERDICT_BORDERLINE = "borderline"
@@ -161,7 +171,7 @@ FLAT_LABEL_KEYS = {
     "expected",
     "is_spam",
     "is_crawling_bot",
-    "is_custom_rules_violation",
+    "custom_rules_decision",
     "is_malicious",
     "verdict",
     "expected_verdict",
@@ -315,7 +325,6 @@ def has_allowed_language(allowed: Sequence[str], code: str) -> bool:
 @dataclass
 class InputTemplate:
     system_preamble: str
-    custom_rules_priority_note: str
     group_context_tag: str
     user_profile_tag: str
     avatar_attached_note: str
@@ -400,7 +409,6 @@ def _compute_prompt_fingerprint(cfg: PromptConfig) -> str:
         "schema_version": cfg.schema_version,
         "input_template": {
             "system_preamble": cfg.input_template.system_preamble,
-            "custom_rules_priority_note": cfg.input_template.custom_rules_priority_note,
             "group_context_tag": cfg.input_template.group_context_tag,
             "user_profile_tag": cfg.input_template.user_profile_tag,
             "avatar_attached_note": cfg.input_template.avatar_attached_note,
@@ -426,17 +434,12 @@ def parse_prompt_config(raw: Any) -> PromptConfig:
 
     input_template = InputTemplate(
         system_preamble=_parse_prompt_text(raw_tmpl.get("system_preamble"), "input_template.system_preamble"),
-        custom_rules_priority_note=_parse_prompt_text(
-            raw_tmpl.get("custom_rules_priority_note"), "input_template.custom_rules_priority_note"
-        ),
         group_context_tag=str(raw_tmpl.get("group_context_tag", "")),
         user_profile_tag=str(raw_tmpl.get("user_profile_tag", "")),
         avatar_attached_note=str(raw_tmpl.get("avatar_attached_note", "")),
     )
     if not input_template.system_preamble.strip():
         raise ValueError("input_template.system_preamble is required")
-    if not input_template.custom_rules_priority_note.strip():
-        raise ValueError("input_template.custom_rules_priority_note is required")
     _validate_tag_name("input_template.group_context_tag", input_template.group_context_tag)
     _validate_tag_name("input_template.user_profile_tag", input_template.user_profile_tag)
     if not input_template.avatar_attached_note.strip():
@@ -511,7 +514,7 @@ def parse_prompt_config(raw: Any) -> PromptConfig:
         (Q_DETECTED_LANGUAGE, "choice", 0, ("other", "unknown"), ""),
         (Q_AUTHENTICITY_SCORE, "score", 2, (), ""),
         (Q_AVATAR_RISK, "noul", 0, (), ""),
-        (Q_CUSTOM_RULES_VIOLATION, "score", 2, (), "{{custom_rules}}"),
+        (Q_CUSTOM_RULES_DECISION, "choice", 0, VALID_CUSTOM_RULE_CHOICES, "{{custom_rules}}"),
         (Q_OVERALL_RISK, "choice", 0, ("safe", "suspicious", "high_risk"), ""),
     ]
     for key, expected_type, min_levels, required_choices, must_contain in required_specs:
@@ -587,7 +590,6 @@ class GroupConfig:
     spam_reject_threshold: float = 0.75
     crawling_bot_reject_threshold: float = 0.75
     language_mismatch_threshold: float = 0.85
-    custom_rules_reject_threshold: float = DEFAULT_CUSTOM_RULES_REJECT_THRESHOLD
     composite_reject_threshold: float = 0.70
     borderline_threshold: float = 0.45
 
@@ -602,21 +604,18 @@ class GroupConfig:
             self.spam_reject_threshold = 0.85
             self.crawling_bot_reject_threshold = 0.85
             self.language_mismatch_threshold = 0.92
-            self.custom_rules_reject_threshold = 0.80
             self.composite_reject_threshold = 0.80
             self.borderline_threshold = 0.60
         elif key == "balanced":
             self.spam_reject_threshold = 0.75
             self.crawling_bot_reject_threshold = 0.75
             self.language_mismatch_threshold = 0.85
-            self.custom_rules_reject_threshold = 0.70
             self.composite_reject_threshold = 0.70
             self.borderline_threshold = 0.45
         elif key == "strict":
             self.spam_reject_threshold = 0.60
             self.crawling_bot_reject_threshold = 0.60
             self.language_mismatch_threshold = 0.75
-            self.custom_rules_reject_threshold = 0.55
             self.composite_reject_threshold = 0.55
             self.borderline_threshold = 0.35
         else:
@@ -636,7 +635,6 @@ class GroupConfig:
             spam_reject_threshold=self.spam_reject_threshold,
             crawling_bot_reject_threshold=self.crawling_bot_reject_threshold,
             language_mismatch_threshold=self.language_mismatch_threshold,
-            custom_rules_reject_threshold=self.custom_rules_reject_threshold,
             composite_reject_threshold=self.composite_reject_threshold,
             borderline_threshold=self.borderline_threshold,
             allowed_languages=list(self.allowed_languages),
@@ -667,7 +665,6 @@ class GroupConfig:
             "spam_reject_threshold",
             "crawling_bot_reject_threshold",
             "language_mismatch_threshold",
-            "custom_rules_reject_threshold",
             "composite_reject_threshold",
             "borderline_threshold",
         ):
@@ -699,7 +696,6 @@ class GroupConfig:
             "spam_reject_threshold": self.spam_reject_threshold,
             "crawling_bot_reject_threshold": self.crawling_bot_reject_threshold,
             "language_mismatch_threshold": self.language_mismatch_threshold,
-            "custom_rules_reject_threshold": self.custom_rules_reject_threshold,
             "composite_reject_threshold": self.composite_reject_threshold,
             "borderline_threshold": self.borderline_threshold,
             "allowed_languages": normalize_languages(self.allowed_languages),
@@ -784,6 +780,24 @@ class DimensionScore:
 
 
 @dataclass
+class CustomRulesResult:
+    enabled: bool = False
+    choice: str = CUSTOM_RULE_NO_MATCH
+    confidence: float = 0.0
+    probabilities: Dict[str, float] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "enabled": self.enabled,
+            "choice": self.choice,
+            "confidence": self.confidence,
+        }
+        if self.probabilities:
+            out["probabilities"] = self.probabilities
+        return out
+
+
+@dataclass
 class EvaluationResult:
     spam: DimensionScore = field(default_factory=DimensionScore)
     crawling_bot: DimensionScore = field(default_factory=DimensionScore)
@@ -793,7 +807,7 @@ class EvaluationResult:
     detected_language_probabilities: Dict[str, float] = field(default_factory=dict)
     profile_authenticity: DimensionScore = field(default_factory=DimensionScore)
     avatar_risk: Optional[DimensionScore] = None
-    custom_rules_violation: Optional[DimensionScore] = None
+    custom_rules: Optional[CustomRulesResult] = None
 
     overall_risk_choice: str = ""
     overall_risk_confidence: float = 0.0
@@ -833,8 +847,8 @@ class EvaluationResult:
             out["detected_language_probabilities"] = self.detected_language_probabilities
         if self.avatar_risk is not None:
             out["avatar_risk"] = self.avatar_risk.to_dict()
-        if self.custom_rules_violation is not None:
-            out["custom_rules_violation"] = self.custom_rules_violation.to_dict()
+        if self.custom_rules is not None:
+            out["custom_rules"] = self.custom_rules.to_dict()
         return out
 
 
@@ -1022,7 +1036,6 @@ def _build_group_context_payload(group_cfg: GroupConfig, profile: Dict[str, Any]
         str(profile.get("chat_description") or "").strip(),
     )
     allowed_langs = normalize_languages(group_cfg.allowed_languages)
-    custom_rules = str(group_cfg.custom_rules or "").strip()
 
     payload: Dict[str, Any] = {}
     if chat_title:
@@ -1031,8 +1044,6 @@ def _build_group_context_payload(group_cfg: GroupConfig, profile: Dict[str, Any]
         payload["chat_description"] = chat_desc
     if allowed_langs:
         payload["allowed_languages"] = allowed_langs
-    if custom_rules:
-        payload["custom_rules"] = custom_rules
     return payload, allowed_langs
 
 
@@ -1131,12 +1142,10 @@ def build_decision_request(
 
     group_tag = prompt_cfg.input_template.group_context_tag
     profile_tag = prompt_cfg.input_template.user_profile_tag
-    custom_rules = str(g_ctx.get("custom_rules") or "")
-    priority_section = f"\n\n{prompt_cfg.input_template.custom_rules_priority_note}" if custom_rules else ""
+    custom_rules = str(group_cfg.custom_rules or "").strip()
     text = (
         f"{prompt_cfg.input_template.system_preamble}\n\n"
-        f"<{group_tag}>\n{g_ctx_json}\n</{group_tag}>"
-        f"{priority_section}\n\n"
+        f"<{group_tag}>\n{g_ctx_json}\n</{group_tag}>\n\n"
         f"<{profile_tag}>\n{u_json}\n</{profile_tag}>\n"
     )
     if has_avatar:
@@ -1196,11 +1205,11 @@ def build_decision_request(
             instructions=q.instructions,
         )
     if custom_rules:
-        q = prompt_cfg.questions[Q_CUSTOM_RULES_VIOLATION]
-        questions[Q_CUSTOM_RULES_VIOLATION] = QuestionSpec(
+        q = prompt_cfg.questions[Q_CUSTOM_RULES_DECISION]
+        questions[Q_CUSTOM_RULES_DECISION] = QuestionSpec(
             type=q.type,
             instructions=q.instructions.replace("{{custom_rules}}", custom_rules),
-            score_criteria=list(q.score_criteria),
+            choice_criteria=dict(q.choice_criteria),
         )
 
     overall_q = prompt_cfg.questions[Q_OVERALL_RISK]
@@ -1278,10 +1287,13 @@ def map_answers_to_result(
                 raw_score=raw_val,
                 confidence=float(ans.confidence or 0.0),
             )
-    if Q_CUSTOM_RULES_VIOLATION in req.questions and Q_CUSTOM_RULES_VIOLATION in resp.answers:
-        q = req.questions[Q_CUSTOM_RULES_VIOLATION]
-        res.custom_rules_violation = _normalize_score_answer(
-            resp.answers[Q_CUSTOM_RULES_VIOLATION], len(q.score_criteria or [])
+    if Q_CUSTOM_RULES_DECISION in req.questions and Q_CUSTOM_RULES_DECISION in resp.answers:
+        ans = resp.answers[Q_CUSTOM_RULES_DECISION]
+        res.custom_rules = CustomRulesResult(
+            enabled=True,
+            choice=normalize_custom_rules_choice(ans.choice),
+            confidence=float(ans.confidence or 0.0),
+            probabilities=dict(ans.probabilities) if ans.probabilities else {},
         )
     if Q_OVERALL_RISK in resp.answers:
         ans = resp.answers[Q_OVERALL_RISK]
@@ -1335,32 +1347,31 @@ def apply_policy(cfg: GroupConfig, res: EvaluationResult) -> None:
 
     composite = clamp01(weighted_sum / weight_total) if weight_total > 0 else 0.0
 
+    avatar_reason = ""
+    if res.avatar_risk is not None and res.avatar_risk.enabled and cfg.enable_avatar_image:
+        if res.avatar_risk.score >= 0.85:
+            composite = max(composite, clamp01(0.5 * composite + 0.5 * res.avatar_risk.score))
+            avatar_reason = f"avatar_risk={res.avatar_risk.score:.2f} (high)"
+        elif res.avatar_risk.score >= 0.65:
+            composite = max(composite, clamp01(composite + 0.10))
+            avatar_reason = f"avatar_risk={res.avatar_risk.score:.2f} (elevated)"
+
+    res.composite_risk = round2(composite)
+
+    # Custom group rules take highest priority over built-in heuristics when matched.
+    if res.custom_rules is not None and res.custom_rules.enabled and str(cfg.custom_rules or "").strip():
+        cr_choice = normalize_custom_rules_choice(res.custom_rules.choice)
+        if cr_choice == CUSTOM_RULE_APPROVE:
+            res.verdict = VERDICT_APPROVE
+            res.reasons = [f"custom_rules=approve (conf={res.custom_rules.confidence:.2f})"]
+            return
+        if cr_choice == CUSTOM_RULE_REJECT:
+            res.verdict = VERDICT_REJECT
+            res.reasons = [f"custom_rules=reject (conf={res.custom_rules.confidence:.2f})"]
+            return
+
     reasons: List[str] = []
     hard_reject = False
-    custom_rules_borderline = False
-
-    # Custom group rules take highest priority over built-in heuristics when configured.
-    if (
-        res.custom_rules_violation is not None
-        and res.custom_rules_violation.enabled
-        and str(cfg.custom_rules or "").strip()
-    ):
-        cr_score = clamp01(res.custom_rules_violation.score)
-        cr_reject = (
-            cfg.custom_rules_reject_threshold
-            if cfg.custom_rules_reject_threshold > 0
-            else DEFAULT_CUSTOM_RULES_REJECT_THRESHOLD
-        )
-        cr_borderline = cfg.borderline_threshold if cfg.borderline_threshold > 0 else 0.45
-        if cr_borderline >= cr_reject:
-            cr_borderline = max(0.05, cr_reject - 0.15)
-        composite = max(composite, cr_score)
-        if cr_score >= cr_reject:
-            hard_reject = True
-            reasons.append(f"custom_rules_violation={cr_score:.2f} >= {cr_reject:.2f}")
-        elif cr_score >= cr_borderline:
-            custom_rules_borderline = True
-            reasons.append(f"custom_rules_violation={cr_score:.2f} >= {cr_borderline:.2f} (borderline)")
 
     if res.spam.enabled and cfg.enable_spam and res.spam.score >= cfg.spam_reject_threshold:
         hard_reject = True
@@ -1374,15 +1385,8 @@ def apply_policy(cfg: GroupConfig, res: EvaluationResult) -> None:
             f"language_mismatch={lang_risk:.2f} >= {cfg.language_mismatch_threshold:.2f} "
             f"(detected={res.detected_language}, allowed={','.join(allowed)})"
         )
-    if res.avatar_risk is not None and res.avatar_risk.enabled and cfg.enable_avatar_image:
-        if res.avatar_risk.score >= 0.85:
-            composite = max(composite, clamp01(0.5 * composite + 0.5 * res.avatar_risk.score))
-            reasons.append(f"avatar_risk={res.avatar_risk.score:.2f} (high)")
-        elif res.avatar_risk.score >= 0.65:
-            composite = max(composite, clamp01(composite + 0.10))
-            reasons.append(f"avatar_risk={res.avatar_risk.score:.2f} (elevated)")
-
-    res.composite_risk = round2(composite)
+    if avatar_reason:
+        reasons.append(avatar_reason)
 
     if res.composite_risk >= cfg.composite_reject_threshold:
         hard_reject = True
@@ -1390,7 +1394,7 @@ def apply_policy(cfg: GroupConfig, res: EvaluationResult) -> None:
 
     if hard_reject:
         res.verdict = VERDICT_REJECT
-    elif custom_rules_borderline or res.composite_risk >= cfg.borderline_threshold or res.overall_risk_choice == "suspicious":
+    elif res.composite_risk >= cfg.borderline_threshold or res.overall_risk_choice == "suspicious":
         res.verdict = VERDICT_BORDERLINE
         if not reasons:
             reasons.append(f"borderline_risk={res.composite_risk:.2f} >= {cfg.borderline_threshold:.2f}")
@@ -2046,22 +2050,26 @@ def load_env_file(path: Path) -> None:
 class ExpectedLabels:
     is_spam: Optional[bool] = None
     is_crawling_bot: Optional[bool] = None
-    is_custom_rules_violation: Optional[bool] = None
+    custom_rules_decision: Optional[str] = None
     is_malicious: Optional[bool] = None
     verdict: Optional[str] = None
 
     def effective_is_malicious(self) -> Optional[bool]:
         if self.is_malicious is not None:
             return self.is_malicious
-        if self.is_spam is None and self.is_crawling_bot is None and self.is_custom_rules_violation is None:
+        if self.custom_rules_decision == CUSTOM_RULE_APPROVE:
+            return False
+        if self.custom_rules_decision == CUSTOM_RULE_REJECT:
+            return True
+        if self.is_spam is None and self.is_crawling_bot is None:
             return None
-        return bool(self.is_spam) or bool(self.is_crawling_bot) or bool(self.is_custom_rules_violation)
+        return bool(self.is_spam) or bool(self.is_crawling_bot)
 
     def to_dict(self) -> Dict[str, Any]:
         return {
             "is_spam": self.is_spam,
             "is_crawling_bot": self.is_crawling_bot,
-            "is_custom_rules_violation": self.is_custom_rules_violation,
+            "custom_rules_decision": self.custom_rules_decision,
             "is_malicious": self.effective_is_malicious(),
             "verdict": self.verdict,
         }
@@ -2093,7 +2101,7 @@ def _parse_expected(raw_expected: Any, fallback_obj: Optional[Dict[str, Any]] = 
         raise ValueError(f"expected must be an object, got {type(raw_expected).__name__}")
 
     if fallback_obj:
-        for k in ("is_spam", "is_crawling_bot", "is_custom_rules_violation", "is_malicious"):
+        for k in ("is_spam", "is_crawling_bot", "custom_rules_decision", "is_malicious"):
             if k not in src and k in fallback_obj:
                 src[k] = fallback_obj[k]
         if "verdict" not in src:
@@ -2101,6 +2109,15 @@ def _parse_expected(raw_expected: Any, fallback_obj: Optional[Dict[str, Any]] = 
                 src["verdict"] = fallback_obj["verdict"]
             elif "expected_verdict" in fallback_obj:
                 src["verdict"] = fallback_obj["expected_verdict"]
+
+    custom_rules_decision: Optional[str] = None
+    if src.get("custom_rules_decision") is not None and str(src["custom_rules_decision"]).strip() != "":
+        custom_rules_decision = str(src["custom_rules_decision"]).strip().lower()
+        if custom_rules_decision not in VALID_CUSTOM_RULE_CHOICES:
+            raise ValueError(
+                f"invalid expected custom_rules_decision {custom_rules_decision!r} "
+                f"(expected approve, reject, or no_match)"
+            )
 
     verdict: Optional[str] = None
     if src.get("verdict") is not None and str(src["verdict"]).strip() != "":
@@ -2111,7 +2128,7 @@ def _parse_expected(raw_expected: Any, fallback_obj: Optional[Dict[str, Any]] = 
     return ExpectedLabels(
         is_spam=coerce_bool(src.get("is_spam"), "expected.is_spam"),
         is_crawling_bot=coerce_bool(src.get("is_crawling_bot"), "expected.is_crawling_bot"),
-        is_custom_rules_violation=coerce_bool(src.get("is_custom_rules_violation"), "expected.is_custom_rules_violation"),
+        custom_rules_decision=custom_rules_decision,
         is_malicious=coerce_bool(src.get("is_malicious"), "expected.is_malicious"),
         verdict=verdict,
     )
@@ -2315,15 +2332,10 @@ def evaluate_sample_predictions(
 ) -> Dict[str, Any]:
     pred_is_spam = bool(res.spam.enabled and res.spam.score >= cfg.spam_reject_threshold)
     pred_is_crawling_bot = bool(res.crawling_bot.enabled and res.crawling_bot.score >= cfg.crawling_bot_reject_threshold)
-    cr_reject = (
-        cfg.custom_rules_reject_threshold
-        if cfg.custom_rules_reject_threshold > 0
-        else DEFAULT_CUSTOM_RULES_REJECT_THRESHOLD
-    )
-    pred_is_custom_rules_violation = bool(
-        res.custom_rules_violation is not None
-        and res.custom_rules_violation.enabled
-        and res.custom_rules_violation.score >= cr_reject
+    pred_custom_rules_decision = (
+        normalize_custom_rules_choice(res.custom_rules.choice)
+        if (res.custom_rules is not None and res.custom_rules.enabled)
+        else None
     )
     pred_malicious_strict = res.verdict == VERDICT_REJECT
     pred_malicious_intercept = res.verdict in (VERDICT_REJECT, VERDICT_BORDERLINE)
@@ -2331,9 +2343,9 @@ def evaluate_sample_predictions(
     checks: Dict[str, Optional[bool]] = {
         "spam": (pred_is_spam == expected.is_spam) if expected.is_spam is not None else None,
         "crawling_bot": (pred_is_crawling_bot == expected.is_crawling_bot) if expected.is_crawling_bot is not None else None,
-        "custom_rules_violation": (
-            (pred_is_custom_rules_violation == expected.is_custom_rules_violation)
-            if expected.is_custom_rules_violation is not None
+        "custom_rules_decision": (
+            (pred_custom_rules_decision == expected.custom_rules_decision)
+            if expected.custom_rules_decision is not None
             else None
         ),
         "malicious_strict": (
@@ -2360,7 +2372,7 @@ def evaluate_sample_predictions(
     return {
         "pred_is_spam": pred_is_spam,
         "pred_is_crawling_bot": pred_is_crawling_bot,
-        "pred_is_custom_rules_violation": pred_is_custom_rules_violation,
+        "pred_custom_rules_decision": pred_custom_rules_decision,
         "pred_malicious_strict": pred_malicious_strict,
         "pred_malicious_intercept": pred_malicious_intercept,
         "checks": checks,
@@ -2376,7 +2388,9 @@ def compute_summary(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     verdict_dist = {v: 0 for v in VALID_VERDICTS}
     spam_pairs: List[Tuple[bool, bool]] = []
     bot_pairs: List[Tuple[bool, bool]] = []
-    custom_rules_pairs: List[Tuple[bool, bool]] = []
+    custom_rules_matrix = {t: {p: 0 for p in VALID_CUSTOM_RULE_CHOICES} for t in VALID_CUSTOM_RULE_CHOICES}
+    custom_rules_total = 0
+    custom_rules_correct = 0
     strict_pairs: List[Tuple[bool, bool]] = []
     intercept_pairs: List[Tuple[bool, bool]] = []
     verdict_matrix = {t: {p: 0 for p in VALID_VERDICTS} for t in VALID_VERDICTS}
@@ -2401,10 +2415,14 @@ def compute_summary(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             spam_pairs.append((bool(exp["is_spam"]), bool(pred["pred_is_spam"])))
         if exp["is_crawling_bot"] is not None:
             bot_pairs.append((bool(exp["is_crawling_bot"]), bool(pred["pred_is_crawling_bot"])))
-        if exp.get("is_custom_rules_violation") is not None:
-            custom_rules_pairs.append(
-                (bool(exp["is_custom_rules_violation"]), bool(pred["pred_is_custom_rules_violation"]))
-            )
+        if exp.get("custom_rules_decision") is not None:
+            cr_truth = exp["custom_rules_decision"]
+            cr_pred = pred.get("pred_custom_rules_decision")
+            custom_rules_total += 1
+            if cr_pred in VALID_CUSTOM_RULE_CHOICES:
+                custom_rules_matrix[cr_truth][cr_pred] += 1
+                if cr_truth == cr_pred:
+                    custom_rules_correct += 1
         if exp["is_malicious"] is not None:
             strict_pairs.append((bool(exp["is_malicious"]), bool(pred["pred_malicious_strict"])))
             intercept_pairs.append((bool(exp["is_malicious"]), bool(pred["pred_malicious_intercept"])))
@@ -2431,7 +2449,12 @@ def compute_summary(records: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         "verdict_distribution": verdict_dist,
         "spam_detection": _compute_binary_metrics(spam_pairs),
         "crawling_bot_detection": _compute_binary_metrics(bot_pairs),
-        "custom_rules_violation_detection": _compute_binary_metrics(custom_rules_pairs),
+        "custom_rules_decision_exact": {
+            "total": custom_rules_total,
+            "correct": custom_rules_correct,
+            "accuracy": _safe_div(custom_rules_correct, custom_rules_total),
+            "confusion_matrix": custom_rules_matrix,
+        },
         "malicious_strict": _compute_binary_metrics(strict_pairs),
         "malicious_intercept": _compute_binary_metrics(intercept_pairs),
         "verdict_exact": {
@@ -2530,10 +2553,10 @@ def _format_single_card(rec: Dict[str, Any]) -> str:
     if res.get("reasons"):
         lines.append(f"Reasons: {', '.join(res['reasons'])}")
     lines.append("Dimensions:")
-    if res.get("custom_rules_violation") and res["custom_rules_violation"]["enabled"]:
-        cr = res["custom_rules_violation"]
+    if res.get("custom_rules") and res["custom_rules"]["enabled"]:
+        cr = res["custom_rules"]
         lines.append(
-            f"  {'custom_rules_violation':<28} score={cr['score']:.2f}  raw={cr['raw_score']:.2f}  conf={cr['confidence']:.2f}"
+            f"  {'custom_rules_decision':<28} {cr['choice']}  conf={cr['confidence']:.2f}"
         )
     for label, key in (
         ("spam_score", "spam"),
@@ -2558,10 +2581,10 @@ def _format_single_card(rec: Dict[str, Any]) -> str:
 
     if pred["match_status"] != "N/A":
         lines.append("Expected vs Predicted:")
-        if exp.get("is_custom_rules_violation") is not None:
+        if exp.get("custom_rules_decision") is not None:
             lines.append(
-                f"  is_custom_rules exp={exp['is_custom_rules_violation']}  "
-                f"pred={pred['pred_is_custom_rules_violation']}  ok={pred['checks']['custom_rules_violation']}"
+                f"  custom_rules    exp={exp['custom_rules_decision']}  "
+                f"pred={pred['pred_custom_rules_decision']}  ok={pred['checks']['custom_rules_decision']}"
             )
         lines.append(f"  is_spam         exp={exp['is_spam']}  pred={pred['pred_is_spam']}  ok={pred['checks']['spam']}")
         lines.append(f"  is_crawling_bot exp={exp['is_crawling_bot']}  pred={pred['pred_is_crawling_bot']}  ok={pred['checks']['crawling_bot']}")
@@ -2609,7 +2632,7 @@ def format_text_report(report: Dict[str, Any], is_single: bool = False, verbose:
         return "\n".join(lines)
 
     header = (
-        f"{'ID':<16} {'NAME':<18} {'S/B':<4} {'RULE':>5} {'SPAM':>5} {'BOT':>5} {'LANG':>5} "
+        f"{'ID':<16} {'NAME':<18} {'S/B':<4} {'RULE':<8} {'SPAM':>5} {'BOT':>5} {'LANG':>5} "
         f"{'DET':<4} {'AUTH':>5} {'AVAT':>5} {'OVERALL':<10} {'COMP':>5} {'VERDICT':<10} {'MATCH':<5}"
     )
     lines.append(header)
@@ -2623,9 +2646,11 @@ def format_text_report(report: Dict[str, Any], is_single: bool = False, verbose:
             continue
         res = rec["result"]
         pred = rec["predictions"]
+        cr_obj = res.get("custom_rules")
+        cr_short = cr_obj["choice"][:8] if (cr_obj and cr_obj.get("enabled")) else "-"
         lines.append(
             f"{sid:<16} {name:<18} {gt:<4} "
-            f"{_fmt_dim_short(res.get('custom_rules_violation')):>5} "
+            f"{cr_short:<8} "
             f"{_fmt_dim_short(res['spam']):>5} "
             f"{_fmt_dim_short(res['crawling_bot']):>5} "
             f"{_fmt_dim_short(res['language_match']):>5} "
@@ -2671,8 +2696,9 @@ def format_text_report(report: Dict[str, Any], is_single: bool = False, verbose:
     lines.append(f"  Verdict Distribution:      approve={vd['approve']}  borderline={vd['borderline']}  reject={vd['reject']}")
     lines.append(_fmt_metric_line("Spam Detection", summary["spam_detection"]))
     lines.append(_fmt_metric_line("Crawling Bot Detection", summary["crawling_bot_detection"]))
-    if summary.get("custom_rules_violation_detection", {}).get("total", 0) > 0:
-        lines.append(_fmt_metric_line("Custom Rules Violation", summary["custom_rules_violation_detection"]))
+    crx = summary.get("custom_rules_decision_exact", {})
+    if crx.get("total", 0) > 0:
+        lines.append(f"  {'Custom Rules (3-class)':<26} Acc={_fmt_pct(crx['accuracy']):>6} ({crx['correct']}/{crx['total']})")
     lines.append(_fmt_metric_line("Malicious (strict=reject)", summary["malicious_strict"]))
     lines.append(_fmt_metric_line("Malicious (rej+border)", summary["malicious_intercept"]))
     vx = summary["verdict_exact"]

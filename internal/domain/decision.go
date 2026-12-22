@@ -1,6 +1,9 @@
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Verdict represents the final deterministic policy decision for a user evaluation.
 type Verdict string
@@ -10,6 +13,37 @@ const (
 	VerdictBorderline Verdict = "borderline"
 	VerdictReject     Verdict = "reject"
 )
+
+// CustomRulesChoice represents the AI's 3-way classification against group custom_rules.
+type CustomRulesChoice string
+
+const (
+	CustomRulesApprove CustomRulesChoice = "approve"
+	CustomRulesReject  CustomRulesChoice = "reject"
+	CustomRulesNoMatch CustomRulesChoice = "no_match"
+)
+
+// NormalizeCustomRulesChoice canonicalizes a raw choice string, falling back to CustomRulesNoMatch.
+func NormalizeCustomRulesChoice(raw string) CustomRulesChoice {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case string(CustomRulesApprove):
+		return CustomRulesApprove
+	case string(CustomRulesReject):
+		return CustomRulesReject
+	case string(CustomRulesNoMatch):
+		return CustomRulesNoMatch
+	default:
+		return CustomRulesNoMatch
+	}
+}
+
+// CustomRulesResult stores the AI's 3-way choice, confidence, and probabilities for custom_rules.
+type CustomRulesResult struct {
+	Enabled       bool               `json:"enabled"`
+	Choice        CustomRulesChoice  `json:"choice"`
+	Confidence    float64            `json:"confidence"`
+	Probabilities map[string]float64 `json:"probabilities,omitempty"`
+}
 
 // DimensionScore stores a normalized [0.0, 1.0] score and metadata for one evaluation dimension.
 type DimensionScore struct {
@@ -30,7 +64,7 @@ type EvaluationResult struct {
 	DetectedLanguageProbabilities map[string]float64 `json:"detected_language_probabilities,omitempty"`
 	ProfileAuthenticity           DimensionScore     `json:"profile_authenticity"`
 	AvatarRisk                    *DimensionScore    `json:"avatar_risk,omitempty"`
-	CustomRulesViolation          *DimensionScore    `json:"custom_rules_violation,omitempty"`
+	CustomRules                   *CustomRulesResult `json:"custom_rules,omitempty"`
 
 	OverallRiskChoice     string  `json:"overall_risk_choice,omitempty"`
 	OverallRiskConfidence float64 `json:"overall_risk_confidence,omitempty"`

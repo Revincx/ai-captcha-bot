@@ -22,10 +22,13 @@ var catalogEN = map[Key]string{
 	KeyCacheKeyUserGroup:    "User & Group",
 	KeyCacheKeyProfileAware: "Re-check on profile change",
 
-	KeyRiskSafe:       "Safe",
-	KeyRiskSuspicious: "Suspicious",
-	KeyRiskHigh:       "High risk",
-	KeyLangOther:      "Other",
+	KeyRiskSafe:          "Safe",
+	KeyRiskSuspicious:    "Suspicious",
+	KeyRiskHigh:          "High risk",
+	KeyCustomRuleApprove: "Priority Approve",
+	KeyCustomRuleReject:  "Priority Reject",
+	KeyCustomRuleNoMatch: "No match",
+	KeyLangOther:         "Other",
 	KeyLangUnknown:    "Unknown",
 
 	KeyModeOff:           "Off",
@@ -82,19 +85,19 @@ var catalogEN = map[Key]string{
 		"• Use /help for full command usage",
 	KeyCmdHelp: "<b>📖 Commands &amp; Permissions</b>\n\n" +
 		"<b>Admin Commands</b>\n" +
-		"/settings or /config — Open settings panel (in DM: pass <code>chat_id</code> to connect, or <code>disconnect</code> to unlink)\n" +
-		"/mode [off|join_request|post_join] — View or switch verification mode (channels support <code>off</code> and <code>join_request</code> only)\n" +
+		"/settings or /config — Open settings panel\n" +
+		"/mode [off|join_request|post_join] — View or switch verification mode\n" +
 		"/status — View settings, cache, and 24h stats\n" +
-		"/check [user_id] — Reply to a user or pass an ID to dry-run scoring\n" +
+		"/check [user_id] — Dry-run user risk scoring\n" +
 		"/cache [stats|clear [user_id]] — View or clear cache\n" +
-		"/setlang [auto|zh-hans|zh-hant|en] — Set bot display language (updates connected chat when linked in DM)\n" +
-		"/setrules &lt;rules|clear&gt; — Set custom rules (takes priority over built-in rules)\n\n" +
+		"/setlang [auto|zh-hans|zh-hant|en] — Set bot display language\n" +
+		"/setrules &lt;rules|clear&gt; — Set custom rules\n\n" +
 		"<b>Required Admin Permissions</b>\n" +
 		"• <code>join_request</code>: Invite Users\n" +
-		"• <code>post_join</code> (groups only): Restrict Members\n" +
-		"• Recommended for groups: Delete Messages",
-	KeyCmdHelpForceCaptcha:        "\n/forcecaptcha [on|off] — Enable or disable Force Web Captcha",
-	KeyCmdHelpSetTTL:              "\n/setttl [duration|default] — Set verification timeout (e.g. <code>30s</code>, <code>2min</code>, <code>5m</code>)",
+		"• <code>post_join</code>: Restrict Members\n" +
+		"• Recommended: Delete Messages",
+	KeyCmdHelpForceCaptcha:        "\n/forcecaptcha [on|off] — Toggle Force Web Captcha",
+	KeyCmdHelpSetTTL:              "\n/setttl [duration|default] — Set verification timeout",
 	KeyCmdModeCurrent:             "Current mode: <b>%s</b>\nOptions: <code>off</code> | <code>join_request</code> | <code>post_join</code> (mutually exclusive)",
 	KeyCmdModeCurrentChannel:      "Current mode: <b>%s</b>\nChannel options: <code>off</code> | <code>join_request</code>\nChannels do not support post_join mode.",
 	KeyCmdModeInvalid:             "Invalid mode. Use: <code>off</code>, <code>join_request</code>, or <code>post_join</code>.",
@@ -126,10 +129,10 @@ var catalogEN = map[Key]string{
 	KeyCmdCacheUsage:      "Usage: <code>/cache stats</code> | <code>/cache clear [user_id]</code>",
 	KeyCmdSetLangInvalid:  "Invalid language.\nUsage: <code>/setlang auto</code> | <code>zh-hans</code> | <code>zh-hant</code> | <code>en</code>",
 	KeyCmdSetLangUpdated:  "✅ Bot display language updated to: <b>%s</b>",
-	KeyCmdSetRulesCur:    "Current custom rules: <i>%s</i>\nUsage: <code>/setrules rules</code> or <code>/setrules clear</code>\nWhen set, these rules take priority over built-in checks.",
+	KeyCmdSetRulesCur:    "Current custom rules: <i>%s</i>\nUsage: <code>/setrules rules</code> or <code>/setrules clear</code>",
 	KeyCmdSetRulesTooLng: "Custom rules must be within 600 characters.",
 	KeyCmdSetRulesClr:    "✅ Custom group rules cleared.",
-	KeyCmdSetRulesSet:    "✅ Custom group rules updated (takes priority over built-in checks):\n<i>%s</i>",
+	KeyCmdSetRulesSet:    "✅ Custom group rules updated:\n<i>%s</i>",
 
 	KeyReportEvalTitle:    "<b>🔍 AI Admission Evaluation Report</b>\n",
 	KeyReportEvalUser:     "User: <b>%s</b> (<code>%d</code>)\n",
@@ -142,7 +145,7 @@ var catalogEN = map[Key]string{
 	KeyReportEvalAvatarIn: " (photo analyzed)",
 	KeyReportEvalVerdict:  "Verdict: <b>%s</b>\n",
 	KeyReportEvalComp:     "Composite risk: <code>%s</code> <b>%.2f</b>\n\n",
-	KeyReportEvalCustomR:  "• Custom rules violation: <code>%s</code> %.2f (conf %.2f)\n",
+	KeyReportEvalCustomR:  "• Custom rules: <b>%s</b> (conf %.2f)\n",
 	KeyReportEvalSpam:     "• Spam risk: <code>%s</code> %.2f (conf %.2f)\n",
 	KeyReportEvalBot:      "• Crawling/Bot risk: <code>%s</code> %.2f (conf %.2f)\n",
 	KeyReportEvalLangMat:  "• Language match: <code>%s</code> %.2f (conf %.2f)\n",

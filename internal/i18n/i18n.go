@@ -46,10 +46,13 @@ const (
 	KeyCacheKeyProfileAware Key = "cache.key.profile_aware"
 
 	// Risk tiers & fallback language names
-	KeyRiskSafe       Key = "risk.safe"
-	KeyRiskSuspicious Key = "risk.suspicious"
-	KeyRiskHigh       Key = "risk.high"
-	KeyLangOther      Key = "lang.other"
+	KeyRiskSafe          Key = "risk.safe"
+	KeyRiskSuspicious    Key = "risk.suspicious"
+	KeyRiskHigh          Key = "risk.high"
+	KeyCustomRuleApprove Key = "custom_rule.approve"
+	KeyCustomRuleReject  Key = "custom_rule.reject"
+	KeyCustomRuleNoMatch Key = "custom_rule.no_match"
+	KeyLangOther         Key = "lang.other"
 	KeyLangUnknown    Key = "lang.unknown"
 
 	// Modes / Actions / Policies / Verdicts

@@ -112,6 +112,17 @@ func formatOverallRisk(loc i18n.Locale, choice string) string {
 	}
 }
 
+func formatCustomRulesChoice(loc i18n.Locale, c domain.CustomRulesChoice) string {
+	switch domain.NormalizeCustomRulesChoice(string(c)) {
+	case domain.CustomRulesApprove:
+		return i18n.T(loc, i18n.KeyCustomRuleApprove)
+	case domain.CustomRulesReject:
+		return i18n.T(loc, i18n.KeyCustomRuleReject)
+	default:
+		return i18n.T(loc, i18n.KeyCustomRuleNoMatch)
+	}
+}
+
 func formatCacheKeyMode(loc i18n.Locale, mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "user_group":
@@ -217,8 +228,8 @@ func FormatEvaluationReportWithFallback(loc i18n.Locale, profile domain.UserProf
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalVerdict), formatVerdictBadge(loc, res.Verdict, webCaptcha))
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalComp), scoreBar(res.CompositeRisk), res.CompositeRisk)
 
-	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled {
-		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalCustomR), scoreBar(res.CustomRulesViolation.Score), res.CustomRulesViolation.Score, res.CustomRulesViolation.Confidence)
+	if res.CustomRules != nil && res.CustomRules.Enabled {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalCustomR), html.EscapeString(formatCustomRulesChoice(loc, res.CustomRules.Choice)), res.CustomRules.Confidence)
 	}
 	if res.Spam.Enabled {
 		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyReportEvalSpam), scoreBar(res.Spam.Score), res.Spam.Score, res.Spam.Confidence)

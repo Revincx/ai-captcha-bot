@@ -83,7 +83,7 @@ The bot self-checks permissions when you switch modes and reports anything missi
 | `/check [user_id]` | Dry-run scoring for a replied-to or specified user |
 | `/cache [stats\|clear [user_id]]` | Show / clear cache |
 | `/setlang [auto\|zh-hans\|zh-hant\|en]` | Set the bot UI language |
-| `/setrules <text\|clear>` | Set / clear custom moderation rules for the group |
+| `/setrules <text\|clear>` | Set / clear custom moderation rules |
 
 The panel covers: mode, threshold presets (lenient / standard / strict) and fine-tuning, scoring dimension toggles, actions (reject action, pending policy, error policy), allowed user languages, cache, verification timeout, and UI language.
 
@@ -101,7 +101,7 @@ See [docs/architecture.md](docs/architecture.md).
 
 ## Prompts
 
-The system prompt, questions and scoring criteria live in [prompts/decisions_prompt.json](prompts/decisions_prompt.json) and are embedded via `//go:embed`. Edit and rebuild to change them; the prompt fingerprint is part of the cache key, so stale cache entries expire automatically. Group custom rules (`/setrules`) take priority over built-in heuristics and cost no extra tokens when unset.
+The system prompt, questions and scoring criteria live in [prompts/decisions_prompt.json](prompts/decisions_prompt.json) and are embedded via `//go:embed`. Edit and rebuild to change them; the prompt fingerprint is part of the cache key, so stale cache entries expire automatically. Group custom rules (`/setrules`) are injected solely into the `custom_rules_decision` question (not the shared state) as a 3-way choice (`approve` / `reject` / `no_match`): matched `approve` or `reject` overrides built-in verdicts (conflicts prioritize `reject`), while `no_match` falls back to built-in rules; unset rules cost no extra tokens.
 
 ## Logging
 

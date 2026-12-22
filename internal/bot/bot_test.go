@@ -185,6 +185,48 @@ func TestFormatEvaluationReport_EscapesHTMLAndHidesProvider(t *testing.T) {
 	}
 }
 
+func TestFormatEvaluationReport_CustomRulesChoices(t *testing.T) {
+	profile := domain.UserProfile{UserID: 101, FirstName: "Alice"}
+	cases := []struct {
+		choice domain.CustomRulesChoice
+		zhHans string
+		zhHant string
+		en     string
+	}{
+		{domain.CustomRulesApprove, "优先放行", "優先放行", "Priority Approve"},
+		{domain.CustomRulesReject, "优先拒绝", "優先拒絕", "Priority Reject"},
+		{domain.CustomRulesNoMatch, "未命中", "未命中", "No match"},
+	}
+	for _, tc := range cases {
+		res := &domain.EvaluationResult{
+			CustomRules: &domain.CustomRulesResult{
+				Enabled:    true,
+				Choice:     tc.choice,
+				Confidence: 0.93,
+			},
+			Verdict:      domain.VerdictApprove,
+			ProviderName: "secret-prov",
+			Model:        "secret-model",
+		}
+		for _, check := range []struct {
+			loc  i18n.Locale
+			want string
+		}{
+			{i18n.LocaleZhHans, tc.zhHans},
+			{i18n.LocaleZhHant, tc.zhHant},
+			{i18n.LocaleEN, tc.en},
+		} {
+			out := FormatEvaluationReport(check.loc, profile, res)
+			if !strings.Contains(out, check.want) || !strings.Contains(out, "0.93") {
+				t.Fatalf("choice=%s locale=%s expected %q and confidence 0.93 in:\n%s", tc.choice, check.loc, check.want, out)
+			}
+			if strings.Contains(out, "secret-prov") || strings.Contains(out, "secret-model") {
+				t.Fatalf("report must not expose provider/model:\n%s", out)
+			}
+		}
+	}
+}
+
 func TestFormatStatusReport_HidesProviderAndLocalizes(t *testing.T) {
 	cfg := domain.GroupConfig{
 		ChatID:           -100123,

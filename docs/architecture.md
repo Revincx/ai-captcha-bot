@@ -54,15 +54,17 @@ A single forward pass to the configured Decisions API model (`gemini` / `openai`
 | `detected_language` | `choice` | `zh/en/ja/ko/ru/es/ar/other/unknown` | Informational + shown in reports |
 | `profile_authenticity_score` | `score` | 5 levels (`0..4`) | `authRisk = 1 - raw / 4` |
 | `avatar_risk` | `noul` | `[0, 1]` | Included when avatar image is attached; high risk boosts composite score & adds reason |
-| `custom_rules_violation_score` | `score` | 5 levels (`0..4`) | Included only when `custom_rules` is non-empty; highest priority over built-in heuristics (`norm = raw / 4`, elevates `composite_risk`) |
+| `custom_rules_decision` | `choice` | `approve/reject/no_match` | Included only when `custom_rules` is non-empty (rules injected solely into this question, keeping shared state unchanged). `approve`/`reject` override built-in verdicts; `no_match` defers to built-in rules |
 | `overall_risk` | `choice` | `safe/suspicious/high_risk` | `suspicious` forces at least `borderline` |
 
 ### Deterministic Policy Verdict
 
-1. If `custom_rules` is set, evaluate `custom_rules_violation_score` first (`composite = max(composite, score)`): hard reject if `>= custom_rules_reject_threshold` (default `0.70`), else escalate to at least `borderline` if `>= borderline_threshold`. Prompt-level `custom_rules_priority_note` also instructs the model to honor explicit exemptions in `custom_rules` over built-in heuristics.
-2. Hard reject if any enabled built-in dimension meets its reject threshold (`spam`, `crawling_bot`, `language_mismatch`) or `composite_risk >= composite_reject_threshold`.
-3. Else borderline if `custom_rules_violation` is borderline, `composite_risk >= borderline_threshold`, or `overall_risk == "suspicious"`.
-4. Else approve.
+1. If upstream safety filters block the input (`ContentBlocked`), reject immediately (`composite_risk = 1.0`).
+2. Compute built-in `composite_risk` from enabled dimensions (`spam`, `crawling_bot`, `language_mismatch`, `profile_authenticity`) plus any `avatar_risk` elevation.
+3. If `custom_rules` is non-empty and `custom_rules_decision` is returned: `approve` immediately approves and `reject` immediately rejects (overriding built-in verdicts while preserving built-in `composite_risk` for reporting/audit). On `no_match` (or unknown value), fall through to step 4.
+4. Hard reject if any enabled built-in dimension meets its reject threshold (`spam`, `crawling_bot`, `language_mismatch`) or `composite_risk >= composite_reject_threshold`.
+5. Else borderline if `composite_risk >= borderline_threshold` or `overall_risk == "suspicious"`.
+6. Else approve.
 
 ## Two-Tier Cache & Deduplication
 

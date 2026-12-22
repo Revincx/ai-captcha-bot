@@ -131,7 +131,6 @@ defaults:
   spam_reject_threshold: 0.75
   crawling_bot_reject_threshold: 0.75
   language_mismatch_threshold: 0.85
-  custom_rules_reject_threshold: 0.70
   composite_reject_threshold: 0.70
   borderline_threshold: 0.45
   # post_join rejection action: kick | ban | mute

@@ -101,7 +101,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 
 ## 提示词
 
-系统提示词、问题与评分标准位于 [prompts/decisions_prompt.json](prompts/decisions_prompt.json)，通过 `//go:embed` 编译进二进制。修改后重新构建即可；提示词指纹会参与缓存键，旧缓存自动失效。群自定义规则（`/setrules`）优先于内置启发式，未设置时无额外 Token 开销。
+系统提示词、问题与评分标准位于 [prompts/decisions_prompt.json](prompts/decisions_prompt.json)，通过 `//go:embed` 编译进二进制。修改后重新构建即可；提示词指纹会参与缓存键，旧缓存自动失效。群自定义规则（`/setrules`）仅注入独立问题 `custom_rules_decision`（不写入共享状态），由 AI 在 `approve` / `reject` / `no_match` 中三选一：命中 `approve` 或 `reject` 时直接优先于内置规则生效（规则冲突时优先 `reject`），`no_match`（未命中）时沿用内置规则判定；未设置时无额外 Token 开销。
 
 ## 日志
 

@@ -185,8 +185,11 @@ func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupCon
 	if res.AvatarRisk != nil && res.AvatarRisk.Enabled {
 		attrs = append(attrs, "avatar_risk", round2(res.AvatarRisk.Score))
 	}
-	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled {
-		attrs = append(attrs, "custom_rules_violation", round2(res.CustomRulesViolation.Score))
+	if res.CustomRules != nil && res.CustomRules.Enabled {
+		attrs = append(attrs,
+			"custom_rules_decision", string(res.CustomRules.Choice),
+			"custom_rules_confidence", round2(res.CustomRules.Confidence),
+		)
 	}
 	if res.ContentBlocked {
 		attrs = append(attrs, "content_blocked", true, "content_blocked_reason", res.ContentBlockedReason)
@@ -208,7 +211,6 @@ func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupCon
 			SpamReject        float64 `json:"spam_reject"`
 			CrawlingBotReject float64 `json:"crawling_bot_reject"`
 			LanguageMismatch  float64 `json:"language_mismatch"`
-			CustomRulesReject float64 `json:"custom_rules_reject"`
 			CompositeReject   float64 `json:"composite_reject"`
 			Borderline        float64 `json:"borderline"`
 			WeightSpam        float64 `json:"weight_spam"`
@@ -219,7 +221,6 @@ func (e *Evaluator) logEvaluationResult(ctx context.Context, cfg domain.GroupCon
 			SpamReject:        cfg.SpamRejectThreshold,
 			CrawlingBotReject: cfg.CrawlingBotRejectThreshold,
 			LanguageMismatch:  cfg.LanguageMismatchThreshold,
-			CustomRulesReject: effectiveCustomRulesRejectThreshold(cfg),
 			CompositeReject:   cfg.CompositeRejectThreshold,
 			Borderline:        cfg.BorderlineThreshold,
 			WeightSpam:        cfg.WeightSpam,
@@ -304,10 +305,21 @@ func mapAnswersToResult(
 			}
 		}
 	}
-	if q, ok := req.Questions[qCustomRulesViolation]; ok {
-		if a, exists := resp.Answers[qCustomRulesViolation]; exists {
-			ds := normalizeScoreAnswer(a, len(q.ScoreCriteria))
-			res.CustomRulesViolation = &ds
+	if _, ok := req.Questions[qCustomRulesDecision]; ok {
+		if a, exists := resp.Answers[qCustomRulesDecision]; exists {
+			cr := &domain.CustomRulesResult{
+				Enabled:    true,
+				Choice:     domain.NormalizeCustomRulesChoice(a.Choice),
+				Confidence: a.Confidence,
+			}
+			if len(a.Probabilities) > 0 {
+				probs := make(map[string]float64, len(a.Probabilities))
+				for k, v := range a.Probabilities {
+					probs[k] = v
+				}
+				cr.Probabilities = probs
+			}
+			res.CustomRules = cr
 		}
 	}
 	if a, exists := resp.Answers[qOverallRisk]; exists {
@@ -378,30 +390,35 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		composite = clamp01(weightedSum / weightTotal)
 	}
 
-	reasons := make([]string, 0, 6)
-	hardReject := false
-	customRulesBorderline := false
-
-	// Custom group rules take highest priority over built-in heuristics when configured.
-	if res.CustomRulesViolation != nil && res.CustomRulesViolation.Enabled && strings.TrimSpace(cfg.CustomRules) != "" {
-		crScore := clamp01(res.CustomRulesViolation.Score)
-		crReject := effectiveCustomRulesRejectThreshold(cfg)
-		crBorderline := cfg.BorderlineThreshold
-		if crBorderline <= 0 {
-			crBorderline = 0.45
-		}
-		if crBorderline >= crReject {
-			crBorderline = math.Max(0.05, crReject-0.15)
-		}
-		composite = math.Max(composite, crScore)
-		if crScore >= crReject {
-			hardReject = true
-			reasons = append(reasons, fmt.Sprintf("custom_rules_violation=%.2f >= %.2f", crScore, crReject))
-		} else if crScore >= crBorderline {
-			customRulesBorderline = true
-			reasons = append(reasons, fmt.Sprintf("custom_rules_violation=%.2f >= %.2f (borderline)", crScore, crBorderline))
+	var avatarReason string
+	if res.AvatarRisk != nil && res.AvatarRisk.Enabled && cfg.EnableAvatarImage {
+		if res.AvatarRisk.Score >= 0.85 {
+			composite = math.Max(composite, clamp01(0.5*composite+0.5*res.AvatarRisk.Score))
+			avatarReason = fmt.Sprintf("avatar_risk=%.2f (high)", res.AvatarRisk.Score)
+		} else if res.AvatarRisk.Score >= 0.65 {
+			composite = math.Max(composite, clamp01(composite+0.10))
+			avatarReason = fmt.Sprintf("avatar_risk=%.2f (elevated)", res.AvatarRisk.Score)
 		}
 	}
+
+	res.CompositeRisk = round2(composite)
+
+	// Custom group rules take highest priority over built-in heuristics when matched.
+	if res.CustomRules != nil && res.CustomRules.Enabled && strings.TrimSpace(cfg.CustomRules) != "" {
+		switch domain.NormalizeCustomRulesChoice(string(res.CustomRules.Choice)) {
+		case domain.CustomRulesApprove:
+			res.Verdict = domain.VerdictApprove
+			res.Reasons = []string{fmt.Sprintf("custom_rules=approve (conf=%.2f)", res.CustomRules.Confidence)}
+			return
+		case domain.CustomRulesReject:
+			res.Verdict = domain.VerdictReject
+			res.Reasons = []string{fmt.Sprintf("custom_rules=reject (conf=%.2f)", res.CustomRules.Confidence)}
+			return
+		}
+	}
+
+	reasons := make([]string, 0, 6)
+	hardReject := false
 
 	if res.Spam.Enabled && cfg.EnableSpam && res.Spam.Score >= cfg.SpamRejectThreshold {
 		hardReject = true
@@ -416,17 +433,9 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		reasons = append(reasons, fmt.Sprintf("language_mismatch=%.2f >= %.2f (detected=%s, allowed=%s)",
 			langRisk, cfg.LanguageMismatchThreshold, res.DetectedLanguage, strings.Join(allowed, ",")))
 	}
-	if res.AvatarRisk != nil && res.AvatarRisk.Enabled && cfg.EnableAvatarImage {
-		if res.AvatarRisk.Score >= 0.85 {
-			composite = math.Max(composite, clamp01(0.5*composite+0.5*res.AvatarRisk.Score))
-			reasons = append(reasons, fmt.Sprintf("avatar_risk=%.2f (high)", res.AvatarRisk.Score))
-		} else if res.AvatarRisk.Score >= 0.65 {
-			composite = math.Max(composite, clamp01(composite+0.10))
-			reasons = append(reasons, fmt.Sprintf("avatar_risk=%.2f (elevated)", res.AvatarRisk.Score))
-		}
+	if avatarReason != "" {
+		reasons = append(reasons, avatarReason)
 	}
-
-	res.CompositeRisk = round2(composite)
 
 	if res.CompositeRisk >= cfg.CompositeRejectThreshold {
 		hardReject = true
@@ -436,7 +445,7 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 	switch {
 	case hardReject:
 		res.Verdict = domain.VerdictReject
-	case customRulesBorderline || res.CompositeRisk >= cfg.BorderlineThreshold || res.OverallRiskChoice == "suspicious":
+	case res.CompositeRisk >= cfg.BorderlineThreshold || res.OverallRiskChoice == "suspicious":
 		res.Verdict = domain.VerdictBorderline
 		if len(reasons) == 0 {
 			reasons = append(reasons, fmt.Sprintf("borderline_risk=%.2f >= %.2f", res.CompositeRisk, cfg.BorderlineThreshold))
@@ -445,13 +454,6 @@ func ApplyPolicy(cfg domain.GroupConfig, res *domain.EvaluationResult) {
 		res.Verdict = domain.VerdictApprove
 	}
 	res.Reasons = reasons
-}
-
-func effectiveCustomRulesRejectThreshold(cfg domain.GroupConfig) float64 {
-	if cfg.CustomRulesRejectThreshold > 0 {
-		return cfg.CustomRulesRejectThreshold
-	}
-	return domain.DefaultCustomRulesRejectThreshold
 }
 
 func computeEffectiveLanguageMatch(res *domain.EvaluationResult, allowed []string) float64 {

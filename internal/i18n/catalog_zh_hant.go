@@ -22,10 +22,13 @@ var catalogZhHant = map[Key]string{
 	KeyCacheKeyUserGroup:    "按使用者和群組",
 	KeyCacheKeyProfileAware: "資料變更後重查",
 
-	KeyRiskSafe:       "安全",
-	KeyRiskSuspicious: "可疑",
-	KeyRiskHigh:       "高風險",
-	KeyLangOther:      "其他語言",
+	KeyRiskSafe:          "安全",
+	KeyRiskSuspicious:    "可疑",
+	KeyRiskHigh:          "高風險",
+	KeyCustomRuleApprove: "優先放行",
+	KeyCustomRuleReject:  "優先拒絕",
+	KeyCustomRuleNoMatch: "未命中",
+	KeyLangOther:         "其他語言",
 	KeyLangUnknown:    "未知",
 
 	KeyModeOff:           "關閉",
@@ -82,19 +85,19 @@ var catalogZhHant = map[Key]string{
 		"• 傳送 /help 查看所有指令說明",
 	KeyCmdHelp: "<b>📖 指令與權限說明</b>\n\n" +
 		"<b>管理員指令</b>\n" +
-		"/settings 或 /config — 開啟設定面板（私聊中支援帶 <code>chat_id</code> 連線群組/頻道，或帶 <code>disconnect</code> 中斷連線）\n" +
-		"/mode [off|join_request|post_join] — 查看或切換驗證方式（頻道僅支援 <code>off</code> 和 <code>join_request</code>）\n" +
+		"/settings 或 /config — 開啟設定面板\n" +
+		"/mode [off|join_request|post_join] — 查看或切換驗證方式\n" +
 		"/status — 查看設定、快取和近 24 小時統計\n" +
-		"/check [使用者ID] — 回覆某人訊息或輸入使用者ID，試測一下風險評分\n" +
+		"/check [使用者ID] — 試測使用者風險評分\n" +
 		"/cache [stats|clear [使用者ID]] — 查看或清空快取\n" +
-		"/setlang [auto|zh-hans|zh-hant|en] — 設定機器人介面語言（私聊已連線時修改目標對話語言）\n" +
-		"/setrules &lt;規則內容|clear&gt; — 設定自訂審核規則（優先於預設規則）\n\n" +
+		"/setlang [auto|zh-hans|zh-hant|en] — 設定機器人介面語言\n" +
+		"/setrules &lt;規則內容|clear&gt; — 設定自訂審核規則\n\n" +
 		"<b>需要的管理員權限</b>\n" +
 		"• 審批入群/頻道申請：需要「邀請使用者」權限\n" +
 		"• 群組入群後驗證：需要「封鎖/限制使用者」權限\n" +
-		"• 群組場景建議開啟「刪除訊息」權限",
-	KeyCmdHelpForceCaptcha:        "\n/forcecaptcha [on|off] — 開啟或關閉強制網頁人機驗證",
-	KeyCmdHelpSetTTL:              "\n/setttl [時長|default] — 設定驗證逾時時間（如 <code>30s</code>、<code>2min</code>、<code>5m</code>）",
+		"• 建議開啟「刪除訊息」權限",
+	KeyCmdHelpForceCaptcha:        "\n/forcecaptcha [on|off] — 開關強制網頁人機驗證",
+	KeyCmdHelpSetTTL:              "\n/setttl [時長|default] — 設定驗證逾時時間",
 	KeyCmdModeCurrent:             "目前驗證方式: <b>%s</b>\n可選: <code>off</code> 關閉 | <code>join_request</code> 審批入群申請 | <code>post_join</code> 入群後驗證\n同一時間只能開一種。",
 	KeyCmdModeCurrentChannel:      "目前驗證方式: <b>%s</b>\n頻道可選: <code>off</code> 關閉 | <code>join_request</code> 審批加入申請\n頻道不支援入群後驗證。",
 	KeyCmdModeInvalid:             "參數不對，請填寫: <code>off</code>、<code>join_request</code> 或 <code>post_join</code>。",
@@ -126,10 +129,10 @@ var catalogZhHant = map[Key]string{
 	KeyCmdCacheUsage:      "用法: <code>/cache stats</code> | <code>/cache clear [使用者ID]</code>",
 	KeyCmdSetLangInvalid:  "不支援這個語言參數。\n用法: <code>/setlang auto</code> | <code>zh-hans</code> | <code>zh-hant</code> | <code>en</code>",
 	KeyCmdSetLangUpdated:  "✅ 介面語言已改為: <b>%s</b>",
-	KeyCmdSetRulesCur:    "目前自訂規則: <i>%s</i>\n用法: <code>/setrules 規則內容</code> 或 <code>/setrules clear</code> 清除\n設定後將優先於預設規則生效。",
+	KeyCmdSetRulesCur:    "目前自訂規則: <i>%s</i>\n用法: <code>/setrules 規則內容</code> 或 <code>/setrules clear</code>",
 	KeyCmdSetRulesTooLng: "規則內容請控制在 600 字以內。",
 	KeyCmdSetRulesClr:    "✅ 已清除本群自訂規則。",
-	KeyCmdSetRulesSet:    "✅ 已更新本群自訂規則（優先於預設規則生效）:\n<i>%s</i>",
+	KeyCmdSetRulesSet:    "✅ 已更新本群自訂規則:\n<i>%s</i>",
 
 	KeyReportEvalTitle:    "<b>🔍 入群檢查報告</b>\n",
 	KeyReportEvalUser:     "使用者: <b>%s</b>（<code>%d</code>）\n",
@@ -142,7 +145,7 @@ var catalogZhHant = map[Key]string{
 	KeyReportEvalAvatarIn: "，已分析頭像",
 	KeyReportEvalVerdict:  "結論: <b>%s</b>\n",
 	KeyReportEvalComp:     "綜合風險: <code>%s</code> <b>%.2f</b>\n\n",
-	KeyReportEvalCustomR:  "• 群規違背風險: <code>%s</code> %.2f（可信度 %.2f）\n",
+	KeyReportEvalCustomR:  "• 自訂規則: <b>%s</b>（可信度 %.2f）\n",
 	KeyReportEvalSpam:     "• 廣告/騷擾風險: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalBot:      "• 機器人/採集風險: <code>%s</code> %.2f（可信度 %.2f）\n",
 	KeyReportEvalLangMat:  "• 語言符合度: <code>%s</code> %.2f（可信度 %.2f）\n",

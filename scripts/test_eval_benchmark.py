@@ -676,12 +676,13 @@ def test_single_record_json_file_input(
         assert "Verdict: APPROVE" in single_out
         assert "match=PASS" in single_out
 
-        # Ensure avatar image, avatar_risk, and custom_rules_violation_score questions were sent
+        # Ensure avatar image, avatar_risk, and custom_rules_decision questions were sent
         assert isinstance(seen_requests[0]["input"], list)
         assert seen_requests[0]["input"][1]["type"] == "image"
         assert "avatar_risk" in seen_requests[0]["questions"]
-        assert "custom_rules_violation_score" in seen_requests[0]["questions"]
-        assert "PRIORITY RULE" in seen_requests[0]["input"][0]["text"]
+        assert "custom_rules_decision" in seen_requests[0]["questions"]
+        assert seen_requests[0]["questions"]["custom_rules_decision"]["type"] == "choice"
+        assert "custom_rules" not in seen_requests[0]["input"][0]["text"]
 
         # Ensure CLI flags overrode file's group_config and are reflected in meta
         single_report = json.loads(single_report_path.read_text(encoding="utf-8"))
@@ -721,7 +722,7 @@ def test_single_record_json_file_input(
         assert "base64 omitted" in flat_report["results"][0]["profile"]["avatar_base64"]
 
 
-def test_custom_rules_priority_and_violation_policy(
+def test_custom_rules_priority_and_decision_policy(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -729,71 +730,106 @@ def test_custom_rules_priority_and_violation_policy(
     prompt_cfg = eb.load_prompt_config(REPO_ROOT / "prompts" / "decisions_prompt.json")
     profile = {"user_id": 1001, "first_name": "Bob", "bio": "Independent consultant"}
 
-    # Without custom_rules -> no priority note, no custom_rules_violation_score
+    # Without custom_rules -> no custom_rules_decision
     cfg_no_rules = eb.GroupConfig(custom_rules="")
     req_no = eb.build_decision_request(prompt_cfg, cfg_no_rules, profile, "gemini-decision-2")
-    assert "PRIORITY RULE" not in req_no.input_parts[0].text
-    assert "custom_rules_violation_score" not in req_no.questions
+    assert "custom_rules_decision" not in req_no.questions
 
-    # With custom_rules -> priority note injected + custom_rules_violation_score included
-    rule_text = "No consulting promotions; crypto developers are allowed."
+    # With custom_rules -> shared input stays identical; only custom_rules_decision carries rules
+    rule_text = "Priority approve: crypto developers. Priority reject: consulting promotions."
     cfg_rules = eb.GroupConfig(custom_rules=rule_text)
     req_yes = eb.build_decision_request(prompt_cfg, cfg_rules, profile, "gemini-decision-2")
-    assert "PRIORITY RULE" in req_yes.input_parts[0].text
-    assert "custom_rules_violation_score" in req_yes.questions
-    assert rule_text in req_yes.questions["custom_rules_violation_score"].instructions
+    assert req_yes.input_parts[0].text == req_no.input_parts[0].text
+    assert "custom_rules_decision" in req_yes.questions
+    cr_q = req_yes.questions["custom_rules_decision"]
+    assert cr_q.type == "choice"
+    assert rule_text in cr_q.instructions
+    assert set(cr_q.choice_criteria.keys()) == {"approve", "reject", "no_match"}
 
-    # High custom_rules_violation overrides benign built-in scores
-    r_high = eb.EvaluationResult(
+    # approve overrides high-risk built-in scores
+    r_approve = eb.EvaluationResult(
+        spam=eb.DimensionScore(enabled=True, score=0.95),
+        crawling_bot=eb.DimensionScore(enabled=True, score=0.90),
+        profile_authenticity=eb.DimensionScore(enabled=True, score=0.10),
+        avatar_risk=eb.DimensionScore(enabled=True, score=0.95),
+        custom_rules=eb.CustomRulesResult(enabled=True, choice="approve", confidence=0.95),
+        overall_risk_choice="high_risk",
+    )
+    eb.apply_policy(cfg_rules, r_approve)
+    assert r_approve.verdict == "approve"
+    assert r_approve.composite_risk >= 0.80
+    assert r_approve.reasons == ["custom_rules=approve (conf=0.95)"]
+
+    # reject overrides benign built-in scores
+    r_reject = eb.EvaluationResult(
         spam=eb.DimensionScore(enabled=True, score=0.05),
         crawling_bot=eb.DimensionScore(enabled=True, score=0.05),
         profile_authenticity=eb.DimensionScore(enabled=True, score=0.95),
-        custom_rules_violation=eb.DimensionScore(enabled=True, score=0.75),
+        custom_rules=eb.CustomRulesResult(enabled=True, choice="reject", confidence=0.91),
         overall_risk_choice="safe",
     )
-    eb.apply_policy(cfg_rules, r_high)
-    assert r_high.verdict == "reject"
-    assert r_high.composite_risk >= 0.75
-    assert r_high.reasons[0].startswith("custom_rules_violation=0.75 >= 0.70")
+    eb.apply_policy(cfg_rules, r_reject)
+    assert r_reject.verdict == "reject"
+    assert r_reject.composite_risk <= 0.15
+    assert r_reject.reasons == ["custom_rules=reject (conf=0.91)"]
 
-    # Moderate custom_rules_violation triggers borderline despite benign built-in scores
-    r_mid = eb.EvaluationResult(
+    # no_match falls back to built-in rules (benign -> approve, borderline -> borderline, spam -> reject)
+    r_benign = eb.EvaluationResult(
         spam=eb.DimensionScore(enabled=True, score=0.05),
         crawling_bot=eb.DimensionScore(enabled=True, score=0.05),
         profile_authenticity=eb.DimensionScore(enabled=True, score=0.95),
-        custom_rules_violation=eb.DimensionScore(enabled=True, score=0.50),
+        custom_rules=eb.CustomRulesResult(enabled=True, choice="no_match", confidence=0.88),
         overall_risk_choice="safe",
     )
-    eb.apply_policy(cfg_rules, r_mid)
-    assert r_mid.verdict == "borderline"
-    assert r_mid.composite_risk >= 0.50
+    eb.apply_policy(cfg_rules, r_benign)
+    assert r_benign.verdict == "approve"
 
-    # Non-exempt spammer still rejected when custom_rules_violation is low
+    r_border = eb.EvaluationResult(
+        spam=eb.DimensionScore(enabled=True, score=0.10),
+        crawling_bot=eb.DimensionScore(enabled=True, score=0.10),
+        profile_authenticity=eb.DimensionScore(enabled=True, score=0.80),
+        custom_rules=eb.CustomRulesResult(enabled=True, choice="no_match", confidence=0.70),
+        overall_risk_choice="suspicious",
+    )
+    eb.apply_policy(cfg_rules, r_border)
+    assert r_border.verdict == "borderline"
+
     r_spam = eb.EvaluationResult(
         spam=eb.DimensionScore(enabled=True, score=0.90),
         crawling_bot=eb.DimensionScore(enabled=True, score=0.10),
         profile_authenticity=eb.DimensionScore(enabled=True, score=0.20),
-        custom_rules_violation=eb.DimensionScore(enabled=True, score=0.05),
+        custom_rules=eb.CustomRulesResult(enabled=True, choice="no_match", confidence=0.82),
         overall_risk_choice="high_risk",
     )
     eb.apply_policy(cfg_rules, r_spam)
     assert r_spam.verdict == "reject"
 
-    # End-to-end CLI metric check with is_custom_rules_violation ground truth
+    # End-to-end CLI metric check with 3-way custom_rules_decision ground truth
     def cr_handler(path: str, hdrs: Dict[str, str], body: Dict[str, Any], idx: int) -> Tuple[int, Dict[str, Any]]:
         txt = body["input"]
         start = txt.index("<untrusted_telegram_user_profile>\n") + len("<untrusted_telegram_user_profile>\n")
         end = txt.rindex("\n</untrusted_telegram_user_profile>")
         uid = int(json.loads(txt[start:end])["user_id"])
-        cr_raw = 3.5 if uid == 10 else 0.2
+        if uid == 10:
+            # Exempted crypto dev with high built-in spam score -> approve override
+            cr_choice, spam_raw, overall = "approve", 3.6, "high_risk"
+        elif uid == 11:
+            # Consulting promoter with clean built-in scores -> reject override
+            cr_choice, spam_raw, overall = "reject", 0.2, "safe"
+        elif uid == 12:
+            # Unmatched benign user -> no_match -> approve
+            cr_choice, spam_raw, overall = "no_match", 0.2, "safe"
+        else:
+            # Unmatched spammer -> no_match -> reject
+            cr_choice, spam_raw, overall = "no_match", 3.8, "high_risk"
         return 200, {
             "model": "gemini-decision-2",
             "answers": {
-                "spam_score": {"type": "score", "score": 0.2, "confidence": 0.9},
+                "spam_score": {"type": "score", "score": spam_raw, "confidence": 0.9},
                 "crawling_bot_score": {"type": "score", "score": 0.2, "confidence": 0.9},
-                "profile_authenticity_score": {"type": "score", "score": 3.6, "confidence": 0.9},
-                "custom_rules_violation_score": {"type": "score", "score": cr_raw, "confidence": 0.92},
-                "overall_risk": {"type": "choice", "choice": "high_risk" if uid == 10 else "safe", "confidence": 0.9},
+                "profile_authenticity_score": {"type": "score", "score": 3.6 if uid in (11, 12) else 0.8, "confidence": 0.9},
+                "custom_rules_decision": {"type": "choice", "choice": cr_choice, "confidence": 0.92},
+                "overall_risk": {"type": "choice", "choice": overall, "confidence": 0.9},
             },
             "usage": {"total_input_tokens": 120, "total_output_tokens": 0},
         }
@@ -805,14 +841,24 @@ def test_custom_rules_priority_and_violation_policy(
             "group_config": {"custom_rules": rule_text},
             "samples": [
                 {
-                    "id": "violator",
-                    "profile": {"user_id": 10, "first_name": "ConsultPro", "bio": "DM for consulting"},
-                    "expected": {"is_spam": False, "is_crawling_bot": False, "is_custom_rules_violation": True, "verdict": "reject"},
+                    "id": "exempt_dev",
+                    "profile": {"user_id": 10, "first_name": "Dev", "bio": "Crypto Rust dev"},
+                    "expected": {"custom_rules_decision": "approve", "verdict": "approve"},
                 },
                 {
-                    "id": "compliant",
-                    "profile": {"user_id": 11, "first_name": "Dev", "bio": "Crypto Rust dev"},
-                    "expected": {"is_spam": False, "is_crawling_bot": False, "is_custom_rules_violation": False, "verdict": "approve"},
+                    "id": "violator",
+                    "profile": {"user_id": 11, "first_name": "ConsultPro", "bio": "DM for consulting"},
+                    "expected": {"is_spam": False, "is_crawling_bot": False, "custom_rules_decision": "reject", "verdict": "reject"},
+                },
+                {
+                    "id": "unmatched_ok",
+                    "profile": {"user_id": 12, "first_name": "Alice", "bio": "Linux engineer"},
+                    "expected": {"is_spam": False, "is_crawling_bot": False, "custom_rules_decision": "no_match", "verdict": "approve"},
+                },
+                {
+                    "id": "unmatched_spam",
+                    "profile": {"user_id": 13, "first_name": "Spam", "bio": "Buy cheap followers"},
+                    "expected": {"is_spam": True, "is_crawling_bot": False, "custom_rules_decision": "no_match", "verdict": "reject"},
                 },
             ],
         }),
@@ -831,7 +877,8 @@ def test_custom_rules_priority_and_violation_policy(
         assert rc == 0
         out = capsys.readouterr().out
         assert "RULE" in out
-        assert "Custom Rules Violation" in out
+        assert "Custom Rules (3-class)" in out
         rep = json.loads(rep_file.read_text(encoding="utf-8"))
-        assert rep["summary"]["custom_rules_violation_detection"]["accuracy"] == pytest.approx(1.0)
+        assert rep["summary"]["custom_rules_decision_exact"]["accuracy"] == pytest.approx(1.0)
         assert rep["summary"]["verdict_exact"]["accuracy"] == pytest.approx(1.0)
+        assert rep["summary"]["malicious_strict"]["accuracy"] == pytest.approx(1.0)

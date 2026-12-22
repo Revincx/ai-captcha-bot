@@ -334,21 +334,21 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 
 func (s *Service) registerCommands(ctx context.Context) {
 	enCmds := []telego.BotCommand{
-		{Command: "settings", Description: "Open settings panel (DM: /settings <chat_id> to connect)"},
-		{Command: "mode", Description: "Switch mode (off/join_request/post_join; channels: off/join_request)"},
+		{Command: "settings", Description: "Open settings panel"},
+		{Command: "mode", Description: "Switch verification mode"},
 	}
 	if s.isWebCaptchaEnabled() {
 		enCmds = append(enCmds,
-			telego.BotCommand{Command: "forcecaptcha", Description: "Force Web Captcha for all joins (on/off)"},
-			telego.BotCommand{Command: "setttl", Description: "Set verification timeout (e.g. 30s, 2min, 5m)"},
+			telego.BotCommand{Command: "forcecaptcha", Description: "Toggle Force Web Captcha"},
+			telego.BotCommand{Command: "setttl", Description: "Set verification timeout"},
 		)
 	}
 	enCmds = append(enCmds,
 		telego.BotCommand{Command: "status", Description: "View chat settings and stats"},
 		telego.BotCommand{Command: "check", Description: "Dry-run user risk evaluation"},
 		telego.BotCommand{Command: "cache", Description: "View or clear evaluation cache"},
-		telego.BotCommand{Command: "setlang", Description: "Set bot display language (auto/zh-hans/zh-hant/en)"},
-		telego.BotCommand{Command: "setrules", Description: "Set custom review rules (highest priority)"},
+		telego.BotCommand{Command: "setlang", Description: "Set bot display language"},
+		telego.BotCommand{Command: "setrules", Description: "Set custom rules"},
 		telego.BotCommand{Command: "help", Description: "Show help and permissions"},
 	)
 	if err := s.bot.SetMyCommands(ctx, &telego.SetMyCommandsParams{Commands: enCmds}); err != nil {
@@ -358,18 +358,18 @@ func (s *Service) registerCommands(ctx context.Context) {
 	}
 
 	zhCmds := []telego.BotCommand{
-		{Command: "settings", Description: "打开设置面板（私聊可带 chat_id 连接群组/频道）"},
+		{Command: "settings", Description: "打开设置面板"},
 		{Command: "mode", Description: "切换验证方式"},
 	}
 	if s.isWebCaptchaEnabled() {
 		zhCmds = append(zhCmds,
 			telego.BotCommand{Command: "forcecaptcha", Description: "开关强制网页人机验证"},
-			telego.BotCommand{Command: "setttl", Description: "设置验证超时时间（如 30s、2min）"},
+			telego.BotCommand{Command: "setttl", Description: "设置验证超时时间"},
 		)
 	}
 	zhCmds = append(zhCmds,
 		telego.BotCommand{Command: "status", Description: "查看当前设置和统计"},
-		telego.BotCommand{Command: "check", Description: "测试某个用户的风险评分"},
+		telego.BotCommand{Command: "check", Description: "测试用户风险评分"},
 		telego.BotCommand{Command: "cache", Description: "查看或清空缓存"},
 		telego.BotCommand{Command: "setlang", Description: "设置界面语言"},
 		telego.BotCommand{Command: "setrules", Description: "设置自定义审核规则"},

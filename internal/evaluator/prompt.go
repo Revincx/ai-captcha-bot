@@ -15,9 +15,9 @@ const (
 	qLanguageMatchScore = "language_match_score"
 	qDetectedLanguage   = "detected_language"
 	qAuthenticityScore  = "profile_authenticity_score"
-	qAvatarRisk           = "avatar_risk"
-	qCustomRulesViolation = "custom_rules_violation_score"
-	qOverallRisk          = "overall_risk"
+	qAvatarRisk          = "avatar_risk"
+	qCustomRulesDecision = "custom_rules_decision"
+	qOverallRisk         = "overall_risk"
 )
 
 type untrustedProfilePayload struct {
@@ -46,7 +46,6 @@ type groupContextPayload struct {
 	ChatTitle        string   `json:"chat_title,omitempty"`
 	ChatDescription  string   `json:"chat_description,omitempty"`
 	AllowedLanguages []string `json:"allowed_languages,omitempty"`
-	CustomRules      string   `json:"custom_rules,omitempty"`
 }
 
 // BuildDecisionRequest constructs a prompt-injection-safe multimodal DecisionRequest
@@ -66,8 +65,8 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 		ChatTitle:        strings.TrimSpace(profile.ChatTitle),
 		ChatDescription:  firstNonEmpty(strings.TrimSpace(groupCfg.GroupDescription), strings.TrimSpace(profile.ChatDescription)),
 		AllowedLanguages: domain.NormalizeLanguages(groupCfg.AllowedLanguages),
-		CustomRules:      strings.TrimSpace(groupCfg.CustomRules),
 	}
+	customRules := strings.TrimSpace(groupCfg.CustomRules)
 	gCtxJSON, _ := json.MarshalIndent(gCtx, "", "  ")
 
 	hasAvatar := profile.Avatar != nil && len(profile.Avatar.Bytes) > 0 && groupCfg.EnableAvatarImage
@@ -117,10 +116,6 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 	sb.WriteString("\n\n<" + groupTag + ">\n")
 	sb.Write(gCtxJSON)
 	sb.WriteString("\n</" + groupTag + ">")
-	if gCtx.CustomRules != "" {
-		sb.WriteString("\n\n")
-		sb.WriteString(string(promptCfg.InputTemplate.CustomRulesPriorityNote))
-	}
 	sb.WriteString("\n\n<" + profileTag + ">\n")
 	sb.Write(uJSON)
 	sb.WriteString("\n</" + profileTag + ">\n")
@@ -206,12 +201,12 @@ func BuildDecisionRequestWithPrompts(promptCfg *PromptConfig, groupCfg domain.Gr
 		}
 	}
 
-	if gCtx.CustomRules != "" {
-		q := promptCfg.Questions[qCustomRulesViolation]
-		questions[qCustomRulesViolation] = provider.QuestionSpec{
-			Type:          q.Type,
-			Instructions:  strings.ReplaceAll(string(q.Instructions), "{{custom_rules}}", gCtx.CustomRules),
-			ScoreCriteria: cloneStringSlice(q.ScoreCriteria),
+	if customRules != "" {
+		q := promptCfg.Questions[qCustomRulesDecision]
+		questions[qCustomRulesDecision] = provider.QuestionSpec{
+			Type:           q.Type,
+			Instructions:   strings.ReplaceAll(string(q.Instructions), "{{custom_rules}}", customRules),
+			ChoiceCriteria: cloneStringMap(q.ChoiceCriteria),
 		}
 	}
 

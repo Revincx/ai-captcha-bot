@@ -641,19 +641,21 @@ func TestParsePromptConfig_ValidationErrors(t *testing.T) {
 			},
 		},
 		{
-			name: "missing custom_rules_priority_note",
+			name: "missing custom_rules_decision question",
 			mutate: func(doc map[string]any) []byte {
-				tmpl := doc["input_template"].(map[string]any)
-				tmpl["custom_rules_priority_note"] = ""
+				qs := doc["questions"].(map[string]any)
+				delete(qs, "custom_rules_decision")
 				b, _ := json.Marshal(doc)
 				return b
 			},
 		},
 		{
-			name: "missing custom_rules_violation_score question",
+			name: "missing custom_rules_decision choice key",
 			mutate: func(doc map[string]any) []byte {
 				qs := doc["questions"].(map[string]any)
-				delete(qs, "custom_rules_violation_score")
+				cr := qs["custom_rules_decision"].(map[string]any)
+				criteria := cr["criteria"].(map[string]any)
+				delete(criteria, "no_match")
 				b, _ := json.Marshal(doc)
 				return b
 			},
@@ -662,7 +664,7 @@ func TestParsePromptConfig_ValidationErrors(t *testing.T) {
 			name: "missing custom_rules placeholder",
 			mutate: func(doc map[string]any) []byte {
 				qs := doc["questions"].(map[string]any)
-				cr := qs["custom_rules_violation_score"].(map[string]any)
+				cr := qs["custom_rules_decision"].(map[string]any)
 				cr["instructions"] = "No placeholder here"
 				b, _ := json.Marshal(doc)
 				return b
@@ -743,31 +745,37 @@ func TestBuildDecisionRequest_CustomRulesPriorityAndQuestion(t *testing.T) {
 	})
 	profile := domain.UserProfile{UserID: 1001, FirstName: "Bob", Bio: "Crypto dev"}
 
-	// Without custom_rules: neither priority note nor custom_rules_violation_score is sent.
+	// Without custom_rules: custom_rules_decision is omitted.
 	reqNoRules := BuildDecisionRequest(baseCfg, profile, "gemini-decision-2")
-	if strings.Contains(reqNoRules.Input[0].Text, "PRIORITY RULE") {
-		t.Fatalf("did not expect PRIORITY RULE when custom_rules is empty")
-	}
-	if _, ok := reqNoRules.Questions[qCustomRulesViolation]; ok {
-		t.Fatalf("did not expect custom_rules_violation_score when custom_rules is empty")
+	if _, ok := reqNoRules.Questions[qCustomRulesDecision]; ok {
+		t.Fatalf("did not expect custom_rules_decision when custom_rules is empty")
 	}
 
-	// With custom_rules: priority note is injected and custom_rules_violation_score includes exact rules.
+	// With custom_rules: shared state input stays identical; only custom_rules_decision carries rules.
 	withRules := baseCfg
-	withRules.CustomRules = "Allow Web3/Crypto developers; ban any account without a username."
+	withRules.CustomRules = "Allow Web3/Crypto developers; reject anyone promoting consulting services."
 	reqWithRules := BuildDecisionRequest(withRules, profile, "gemini-decision-2")
-	if !strings.Contains(reqWithRules.Input[0].Text, "PRIORITY RULE") {
-		t.Fatalf("expected PRIORITY RULE in prompt when custom_rules is set")
+	if reqWithRules.Input[0].Text != reqNoRules.Input[0].Text {
+		t.Fatalf("expected shared input text to remain unchanged when custom_rules is set:\ngot:\n%s\nwant:\n%s",
+			reqWithRules.Input[0].Text, reqNoRules.Input[0].Text)
 	}
-	crQ, ok := reqWithRules.Questions[qCustomRulesViolation]
+	crQ, ok := reqWithRules.Questions[qCustomRulesDecision]
 	if !ok {
-		t.Fatalf("expected custom_rules_violation_score question when custom_rules is set")
+		t.Fatalf("expected custom_rules_decision question when custom_rules is set")
+	}
+	if crQ.Type != provider.QuestionChoice {
+		t.Fatalf("expected QuestionChoice, got %q", crQ.Type)
 	}
 	if !strings.Contains(crQ.Instructions, withRules.CustomRules) {
 		t.Fatalf("expected custom_rules text in question instructions, got: %s", crQ.Instructions)
 	}
-	if len(crQ.ScoreCriteria) != 5 {
-		t.Fatalf("expected 5 score criteria levels, got %d", len(crQ.ScoreCriteria))
+	for _, key := range []string{"approve", "reject", "no_match"} {
+		if strings.TrimSpace(crQ.ChoiceCriteria[key]) == "" {
+			t.Fatalf("expected non-empty choice criterion for %q, got %+v", key, crQ.ChoiceCriteria)
+		}
+	}
+	if len(crQ.ChoiceCriteria) != 3 {
+		t.Fatalf("expected exactly 3 choice criteria, got %d (%+v)", len(crQ.ChoiceCriteria), crQ.ChoiceCriteria)
 	}
 }
 
@@ -776,84 +784,280 @@ func TestApplyPolicy_CustomRulesPrecedence(t *testing.T) {
 		Mode:                       domain.ModeJoinRequest,
 		EnableSpam:                 true,
 		EnableCrawlingBot:          true,
+		EnableLanguage:             true,
 		EnableAuthenticity:         true,
-		WeightSpam:                 0.50,
+		EnableAvatarImage:          true,
+		WeightSpam:                 0.45,
 		WeightCrawlingBot:          0.35,
-		WeightAuthenticity:         0.15,
+		WeightLanguage:             0.10,
+		WeightAuthenticity:         0.10,
 		SpamRejectThreshold:        0.75,
 		CrawlingBotRejectThreshold: 0.75,
-		CustomRulesRejectThreshold: 0.70,
+		LanguageMismatchThreshold:  0.85,
 		CompositeRejectThreshold:   0.70,
 		BorderlineThreshold:        0.45,
+		AllowedLanguages:           []string{"zh", "en"},
 	})
-	cfg.CustomRules = "Reject anyone promoting consulting services."
+	cfg.CustomRules = "Priority approve: verified open-source maintainers. Priority reject: anyone promoting consulting services."
 
-	t.Run("high custom rules violation overrides benign built-in scores", func(t *testing.T) {
+	t.Run("approve overrides high-risk built-in scores", func(t *testing.T) {
 		res := &domain.EvaluationResult{
-			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.05},
-			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.05},
-			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.95},
-			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.75},
-			OverallRiskChoice:    "safe",
+			Spam:                domain.DimensionScore{Enabled: true, Score: 0.95},
+			CrawlingBot:         domain.DimensionScore{Enabled: true, Score: 0.90},
+			LanguageMatch:       domain.DimensionScore{Enabled: true, Score: 0.05},
+			DetectedLanguage:    "ru",
+			ProfileAuthenticity: domain.DimensionScore{Enabled: true, Score: 0.10},
+			AvatarRisk:          &domain.DimensionScore{Enabled: true, Score: 0.95},
+			CustomRules: &domain.CustomRulesResult{
+				Enabled:    true,
+				Choice:     domain.CustomRulesApprove,
+				Confidence: 0.95,
+			},
+			OverallRiskChoice: "high_risk",
+		}
+		ApplyPolicy(cfg, res)
+		if res.Verdict != domain.VerdictApprove {
+			t.Fatalf("expected approve override, got %s (reasons=%v)", res.Verdict, res.Reasons)
+		}
+		if res.CompositeRisk < 0.80 {
+			t.Fatalf("expected built-in composite risk preserved >= 0.80, got %.2f", res.CompositeRisk)
+		}
+		if len(res.Reasons) != 1 || res.Reasons[0] != "custom_rules=approve (conf=0.95)" {
+			t.Fatalf("unexpected reasons: %v", res.Reasons)
+		}
+	})
+
+	t.Run("reject overrides benign built-in scores", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:                domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:         domain.DimensionScore{Enabled: true, Score: 0.05},
+			LanguageMatch:       domain.DimensionScore{Enabled: true, Score: 0.95},
+			ProfileAuthenticity: domain.DimensionScore{Enabled: true, Score: 0.95},
+			CustomRules: &domain.CustomRulesResult{
+				Enabled:    true,
+				Choice:     domain.CustomRulesReject,
+				Confidence: 0.91,
+			},
+			OverallRiskChoice: "safe",
 		}
 		ApplyPolicy(cfg, res)
 		if res.Verdict != domain.VerdictReject {
-			t.Fatalf("expected reject, got %s (reasons=%v)", res.Verdict, res.Reasons)
+			t.Fatalf("expected reject override, got %s (reasons=%v)", res.Verdict, res.Reasons)
 		}
-		if res.CompositeRisk < 0.75 {
-			t.Fatalf("expected composite risk >= 0.75, got %.2f", res.CompositeRisk)
+		if res.CompositeRisk > 0.15 {
+			t.Fatalf("expected benign built-in composite risk preserved <= 0.15, got %.2f", res.CompositeRisk)
 		}
-		if len(res.Reasons) == 0 || !strings.HasPrefix(res.Reasons[0], "custom_rules_violation=0.75 >= 0.70") {
-			t.Fatalf("expected custom_rules_violation as first reason, got %v", res.Reasons)
-		}
-	})
-
-	t.Run("moderate custom rules violation triggers borderline despite benign built-in scores", func(t *testing.T) {
-		res := &domain.EvaluationResult{
-			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.05},
-			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.05},
-			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.95},
-			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.50},
-			OverallRiskChoice:    "safe",
-		}
-		ApplyPolicy(cfg, res)
-		if res.Verdict != domain.VerdictBorderline {
-			t.Fatalf("expected borderline, got %s (reasons=%v)", res.Verdict, res.Reasons)
-		}
-		if res.CompositeRisk < 0.50 {
-			t.Fatalf("expected composite risk >= 0.50, got %.2f", res.CompositeRisk)
+		if len(res.Reasons) != 1 || res.Reasons[0] != "custom_rules=reject (conf=0.91)" {
+			t.Fatalf("unexpected reasons: %v", res.Reasons)
 		}
 	})
 
-	t.Run("non-exempt spammer still rejected when custom rules violation is low", func(t *testing.T) {
+	t.Run("no_match falls back to built-in rules", func(t *testing.T) {
+		benign := &domain.EvaluationResult{
+			Spam:                domain.DimensionScore{Enabled: true, Score: 0.05},
+			CrawlingBot:         domain.DimensionScore{Enabled: true, Score: 0.05},
+			LanguageMatch:       domain.DimensionScore{Enabled: true, Score: 0.95},
+			ProfileAuthenticity: domain.DimensionScore{Enabled: true, Score: 0.95},
+			CustomRules:         &domain.CustomRulesResult{Enabled: true, Choice: domain.CustomRulesNoMatch, Confidence: 0.88},
+			OverallRiskChoice:   "safe",
+		}
+		ApplyPolicy(cfg, benign)
+		if benign.Verdict != domain.VerdictApprove {
+			t.Fatalf("expected approve for benign no_match, got %s (reasons=%v)", benign.Verdict, benign.Reasons)
+		}
+		for _, r := range benign.Reasons {
+			if strings.HasPrefix(r, "custom_rules=") {
+				t.Fatalf("did not expect custom_rules reason for no_match, got %v", benign.Reasons)
+			}
+		}
+
+		suspicious := &domain.EvaluationResult{
+			Spam:                domain.DimensionScore{Enabled: true, Score: 0.10},
+			CrawlingBot:         domain.DimensionScore{Enabled: true, Score: 0.10},
+			LanguageMatch:       domain.DimensionScore{Enabled: true, Score: 0.90},
+			ProfileAuthenticity: domain.DimensionScore{Enabled: true, Score: 0.80},
+			CustomRules:         &domain.CustomRulesResult{Enabled: true, Choice: domain.CustomRulesNoMatch, Confidence: 0.70},
+			OverallRiskChoice:   "suspicious",
+		}
+		ApplyPolicy(cfg, suspicious)
+		if suspicious.Verdict != domain.VerdictBorderline {
+			t.Fatalf("expected borderline for suspicious no_match, got %s", suspicious.Verdict)
+		}
+
+		spammer := &domain.EvaluationResult{
+			Spam:                domain.DimensionScore{Enabled: true, Score: 0.90},
+			CrawlingBot:         domain.DimensionScore{Enabled: true, Score: 0.10},
+			LanguageMatch:       domain.DimensionScore{Enabled: true, Score: 0.90},
+			ProfileAuthenticity: domain.DimensionScore{Enabled: true, Score: 0.20},
+			CustomRules:         &domain.CustomRulesResult{Enabled: true, Choice: domain.CustomRulesNoMatch, Confidence: 0.82},
+			OverallRiskChoice:   "high_risk",
+		}
+		ApplyPolicy(cfg, spammer)
+		if spammer.Verdict != domain.VerdictReject {
+			t.Fatalf("expected reject via spam_score for no_match, got %s", spammer.Verdict)
+		}
+	})
+
+	t.Run("unknown or empty choice falls back safely to built-in rules", func(t *testing.T) {
 		res := &domain.EvaluationResult{
-			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.90},
-			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.10},
-			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.20},
-			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.05},
-			OverallRiskChoice:    "high_risk",
+			Spam:                domain.DimensionScore{Enabled: true, Score: 0.90},
+			CrawlingBot:         domain.DimensionScore{Enabled: true, Score: 0.10},
+			ProfileAuthenticity: domain.DimensionScore{Enabled: true, Score: 0.20},
+			CustomRules:         &domain.CustomRulesResult{Enabled: true, Choice: domain.CustomRulesChoice("unexpected_value"), Confidence: 0.99},
+			OverallRiskChoice:   "high_risk",
 		}
 		ApplyPolicy(cfg, res)
 		if res.Verdict != domain.VerdictReject {
-			t.Fatalf("expected reject via spam_score, got %s", res.Verdict)
+			t.Fatalf("expected fallback to built-in reject, got %s", res.Verdict)
 		}
 	})
 
-	t.Run("legacy zero CustomRulesRejectThreshold falls back to default 0.70", func(t *testing.T) {
-		legacyCfg := cfg
-		legacyCfg.CustomRulesRejectThreshold = 0
+	t.Run("empty cfg.CustomRules ignores res.CustomRules", func(t *testing.T) {
+		noRulesCfg := cfg
+		noRulesCfg.CustomRules = ""
 		res := &domain.EvaluationResult{
-			Spam:                 domain.DimensionScore{Enabled: true, Score: 0.05},
-			CrawlingBot:          domain.DimensionScore{Enabled: true, Score: 0.05},
-			ProfileAuthenticity:  domain.DimensionScore{Enabled: true, Score: 0.95},
-			CustomRulesViolation: &domain.DimensionScore{Enabled: true, Score: 0.72},
-			OverallRiskChoice:    "safe",
+			Spam:                domain.DimensionScore{Enabled: true, Score: 0.90},
+			CrawlingBot:         domain.DimensionScore{Enabled: true, Score: 0.10},
+			ProfileAuthenticity: domain.DimensionScore{Enabled: true, Score: 0.20},
+			CustomRules:         &domain.CustomRulesResult{Enabled: true, Choice: domain.CustomRulesApprove, Confidence: 0.99},
+			OverallRiskChoice:   "high_risk",
 		}
-		ApplyPolicy(legacyCfg, res)
+		ApplyPolicy(noRulesCfg, res)
 		if res.Verdict != domain.VerdictReject {
-			t.Fatalf("expected reject with default 0.70 threshold, got %s", res.Verdict)
+			t.Fatalf("expected reject when cfg.CustomRules is empty, got %s", res.Verdict)
 		}
 	})
+}
+
+func TestEvaluator_CustomRulesAllProvidersEndToEnd(t *testing.T) {
+	geminiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("gemini decode req: %v", err)
+		}
+		qs := body["questions"].(map[string]any)
+		if q, ok := qs["custom_rules_decision"].(map[string]any); !ok || q["type"] != "choice" {
+			t.Errorf("gemini missing choice custom_rules_decision: %+v", qs["custom_rules_decision"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "gemini-decision-2",
+			"answers": {
+				"spam_score": {"type": "score", "score": 3.8, "confidence": 0.95},
+				"detected_language": {"type": "choice", "choice": "en", "confidence": 0.96},
+				"custom_rules_decision": {"type": "choice", "choice": "approve", "confidence": 0.94, "probabilities": {"approve": 0.94, "reject": 0.02, "no_match": 0.04}},
+				"overall_risk": {"type": "choice", "choice": "high_risk", "confidence": 0.92}
+			},
+			"usage": {"total_input_tokens": 110, "total_output_tokens": 0}
+		}`))
+	}))
+	defer geminiSrv.Close()
+
+	openAISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("openai decode req: %v", err)
+		}
+		found := false
+		for _, item := range body["questions"].([]any) {
+			qm := item.(map[string]any)
+			if qm["name"] == "custom_rules_decision" && qm["type"] == "choice" {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("openai missing choice custom_rules_decision")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "gpt-6-luna",
+			"answers": [
+				{"type": "choice", "name": "custom_rules_decision", "choice": "reject", "confidence": 0.91, "probabilities": [{"value": "approve", "probability": 0.03}, {"value": "reject", "probability": 0.91}, {"value": "no_match", "probability": 0.06}]},
+				{"type": "choice", "name": "detected_language", "choice": "en", "confidence": 0.96},
+				{"type": "choice", "name": "overall_risk", "choice": "safe", "confidence": 0.92},
+				{"type": "score", "name": "spam_score", "score": 0.2, "confidence": 0.9}
+			],
+			"usage": {"input_tokens": 100, "output_tokens": 0, "total_tokens": 100}
+		}`))
+	}))
+	defer openAISrv.Close()
+
+	jevSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("jev decode req: %v", err)
+		}
+		qs := body["questions"].(map[string]any)
+		if q, ok := qs["custom_rules_decision"].(map[string]any); !ok || q["type"] != "choice" {
+			t.Errorf("jev missing choice custom_rules_decision: %+v", qs["custom_rules_decision"])
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"model": "jev-1.16.0",
+			"answers": {
+				"spam_score": {"type": "score", "score": 3.4, "confidence": 0.89},
+				"detected_language": {"type": "choice", "choice": "zh", "confidence": 0.95},
+				"custom_rules_decision": {"type": "choice", "choice": "no_match", "confidence": 0.87, "probabilities": {"approve": 0.05, "reject": 0.08, "no_match": 0.87}},
+				"overall_risk": {"type": "choice", "choice": "high_risk", "confidence": 0.91}
+			},
+			"usage": {"input_tokens": 95, "output_tokens": 0}
+		}`))
+	}))
+	defer jevSrv.Close()
+
+	gCfg := domain.DefaultGroupConfig(-10098, domain.GroupDefaults{
+		Mode:                     domain.ModeJoinRequest,
+		EnableSpam:               true,
+		WeightSpam:               1.0,
+		SpamRejectThreshold:      0.75,
+		CompositeRejectThreshold: 0.70,
+		BorderlineThreshold:      0.45,
+	})
+	gCfg.CustomRules = "Allow verified devs; reject consulting promos."
+	profile := domain.UserProfile{UserID: 98, FirstName: "Alice"}
+
+	cases := []struct {
+		name        string
+		pType       string
+		model       string
+		url         string
+		wantChoice  domain.CustomRulesChoice
+		wantVerdict domain.Verdict
+		wantReason  string
+	}{
+		{"gemini_approve_override", config.ProviderGemini, "gemini-decision-2", geminiSrv.URL, domain.CustomRulesApprove, domain.VerdictApprove, "custom_rules=approve (conf=0.94)"},
+		{"openai_reject_override", config.ProviderOpenAI, "gpt-6-luna", openAISrv.URL, domain.CustomRulesReject, domain.VerdictReject, "custom_rules=reject (conf=0.91)"},
+		{"jev_no_match_fallback", config.ProviderJev, "jev-1.16.0", jevSrv.URL, domain.CustomRulesNoMatch, domain.VerdictReject, "spam_score=0.85 >= 0.75"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, err := provider.NewRegistry(context.Background(), config.AIConfig{
+				DefaultProvider: "p",
+				Timeout:         5 * time.Second,
+				Providers: map[string]config.ProviderConfig{
+					"p": {Type: tc.pType, Model: tc.model, APIKey: "k", BaseURL: tc.url},
+				},
+			}, http.DefaultClient, slog.Default())
+			if err != nil {
+				t.Fatalf("NewRegistry: %v", err)
+			}
+			ev := New(reg, nil, false, 5*time.Second, slog.Default())
+			res, err := ev.Evaluate(context.Background(), gCfg, profile, true)
+			if err != nil {
+				t.Fatalf("Evaluate: %v", err)
+			}
+			if res.CustomRules == nil || !res.CustomRules.Enabled || res.CustomRules.Choice != tc.wantChoice {
+				t.Fatalf("unexpected CustomRules: %+v (want %s)", res.CustomRules, tc.wantChoice)
+			}
+			if res.Verdict != tc.wantVerdict {
+				t.Fatalf("expected verdict %s, got %s (reasons=%v)", tc.wantVerdict, res.Verdict, res.Reasons)
+			}
+			if len(res.Reasons) == 0 || res.Reasons[0] != tc.wantReason {
+				t.Fatalf("expected first reason %q, got %v", tc.wantReason, res.Reasons)
+			}
+		})
+	}
 }
 
 func TestEvaluator_OpenAIAndJevEndToEnd(t *testing.T) {
