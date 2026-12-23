@@ -1389,10 +1389,11 @@ func TestReconcilePendingFromChatMember(t *testing.T) {
 		t.Fatalf("expected channel join_request reconciled to approved, got ok=%v p=%+v", ok, p)
 	}
 
-	// 3. post_join: bot's own restrict update is ignored; admin manual unmute -> approved; ban -> rejected; leave -> closed
+	// 3. post_join: bot's own restrict update is ignored; admin manual unmute -> approved (keep service msg);
+	//    admin manual ban -> rejected (delete join + leave service msgs); user self-leave -> closed (delete join + leave service msgs).
 	_ = st.Pending.Upsert(ctx, store.PendingVerification{
 		ID: makePendingID(-1003, 3003, domain.ModePostJoin), ChatID: -1003, UserID: 3003,
-		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec3", MessageID: 913,
+		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec3", MessageID: 913, ServiceMessageID: 613,
 	})
 	// Bot's own update must be ignored.
 	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
@@ -1404,7 +1405,8 @@ func TestReconcilePendingFromChatMember(t *testing.T) {
 	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec3"); !ok || p.Status != store.PendingStatusActive {
 		t.Fatalf("bot self update must be ignored, got ok=%v p=%+v", ok, p)
 	}
-	// Admin manual unmute -> approved.
+	// Admin manual unmute -> approved (prompt 913 deleted, join service msg 613 kept).
+	mockTG.resetCalls()
 	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
 		Chat:          telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
 		From:          telego.User{ID: 42, FirstName: "Admin"},
@@ -1414,12 +1416,17 @@ func TestReconcilePendingFromChatMember(t *testing.T) {
 	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec3"); !ok || p.Status != store.PendingStatusApproved {
 		t.Fatalf("expected post_join manual unmute -> approved, got ok=%v p=%+v", ok, p)
 	}
+	delIDs := deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	if !containsInt(delIDs, 913) || containsInt(delIDs, 613) {
+		t.Fatalf("expected only prompt 913 deleted on manual unmute (keep service msg 613), got %v", delIDs)
+	}
 
-	// Admin manual ban -> rejected.
+	// Admin manual ban -> rejected (prompt 914, join service msg 614, and admin's left_chat_member 624 all deleted).
 	_ = st.Pending.Upsert(ctx, store.PendingVerification{
 		ID: makePendingID(-1003, 3004, domain.ModePostJoin), ChatID: -1003, UserID: 3004,
-		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec4", MessageID: 914,
+		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec4", MessageID: 914, ServiceMessageID: 614,
 	})
+	mockTG.resetCalls()
 	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
 		Chat:          telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
 		From:          telego.User{ID: 42, FirstName: "Admin"},
@@ -1429,11 +1436,31 @@ func TestReconcilePendingFromChatMember(t *testing.T) {
 	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec4"); !ok || p.Status != store.PendingStatusRejected {
 		t.Fatalf("expected post_join manual ban -> rejected, got ok=%v p=%+v", ok, p)
 	}
+	svc.cleanupRejectedLeftChatMemberMessage(ctx, telego.Message{
+		MessageID:      624,
+		Chat:           telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
+		From:           &telego.User{ID: 42, FirstName: "Admin"},
+		LeftChatMember: &telego.User{ID: 3004, FirstName: "BannedUser"},
+	})
+	delIDs = deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	for _, want := range []int{914, 614, 624} {
+		if !containsInt(delIDs, want) {
+			t.Fatalf("expected message %d deleted on admin manual ban, got %v", want, delIDs)
+		}
+	}
 
-	// User self-leave -> closed.
+	// User self-leave -> closed (prompt 915, join service msg 615, and user's left_chat_member 625 all deleted,
+	// even if left_chat_member arrives before chat_member).
 	_ = st.Pending.Upsert(ctx, store.PendingVerification{
 		ID: makePendingID(-1003, 3005, domain.ModePostJoin), ChatID: -1003, UserID: 3005,
-		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec5", MessageID: 915,
+		Mode: domain.ModePostJoin, Status: store.PendingStatusActive, ExternalRef: "wc:rec5", MessageID: 915, ServiceMessageID: 615,
+	})
+	mockTG.resetCalls()
+	svc.cleanupRejectedLeftChatMemberMessage(ctx, telego.Message{
+		MessageID:      625,
+		Chat:           telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
+		From:           &telego.User{ID: 3005, FirstName: "User"},
+		LeftChatMember: &telego.User{ID: 3005, FirstName: "User"},
 	})
 	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
 		Chat:          telego.Chat{ID: -1003, Type: telego.ChatTypeSupergroup},
@@ -1443,6 +1470,12 @@ func TestReconcilePendingFromChatMember(t *testing.T) {
 	})
 	if p, ok, _ := st.Pending.GetByExternalRef(ctx, "wc:rec5"); !ok || p.Status != store.PendingStatusClosed {
 		t.Fatalf("expected post_join leave -> closed, got ok=%v p=%+v", ok, p)
+	}
+	delIDs = deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	for _, want := range []int{915, 615, 625} {
+		if !containsInt(delIDs, want) {
+			t.Fatalf("expected message %d deleted on unverified user leave, got %v", want, delIDs)
+		}
 	}
 }
 

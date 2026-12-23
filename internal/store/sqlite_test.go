@@ -170,6 +170,32 @@ func TestPendingRepo_QueryIDExternalRefTransitionExpiry(t *testing.T) {
 	if err != nil || ok {
 		t.Fatalf("second TransitionStatus should fail CAS: ok=%v err=%v", ok, err)
 	}
+
+	// SetServiceMessageIDIfEmpty backfills active records with service_message_id == 0 only once.
+	err = s.Pending.Upsert(ctx, PendingVerification{
+		ID:          "-1002:8:post_join",
+		ChatID:      -1002,
+		UserID:      8,
+		Mode:        domain.ModePostJoin,
+		Reason:      "borderline",
+		Status:      PendingStatusActive,
+		ExternalRef: "wc:hash2",
+	})
+	if err != nil {
+		t.Fatalf("Upsert active post_join: %v", err)
+	}
+	updated, err := s.Pending.SetServiceMessageIDIfEmpty(ctx, "-1002:8:post_join", 888)
+	if err != nil || !updated {
+		t.Fatalf("first SetServiceMessageIDIfEmpty: updated=%v err=%v", updated, err)
+	}
+	updated, err = s.Pending.SetServiceMessageIDIfEmpty(ctx, "-1002:8:post_join", 999)
+	if err != nil || updated {
+		t.Fatalf("second SetServiceMessageIDIfEmpty must not overwrite existing id: updated=%v err=%v", updated, err)
+	}
+	got2, found, err := s.Pending.GetActive(ctx, -1002, 8)
+	if err != nil || !found || got2.ServiceMessageID != 888 {
+		t.Fatalf("expected ServiceMessageID=888, got found=%v p=%+v err=%v", found, got2, err)
+	}
 }
 
 func TestSQLiteStore_MigratesLegacyPendingTable(t *testing.T) {

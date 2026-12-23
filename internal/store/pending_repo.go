@@ -219,6 +219,30 @@ func (r *PendingRepo) UpdateStatus(ctx context.Context, id, status, externalRef 
 	return err
 }
 
+// SetServiceMessageIDIfEmpty backfills service_message_id on an active or evaluating
+// pending verification when the Telegram join service message arrives after the record
+// was initially persisted.
+func (r *PendingRepo) SetServiceMessageIDIfEmpty(ctx context.Context, id string, serviceMessageID int) (bool, error) {
+	if id == "" || serviceMessageID <= 0 {
+		return false, nil
+	}
+	res, err := r.db.ExecContext(
+		ctx,
+		`UPDATE pending_verifications
+		 SET service_message_id = ?, updated_at = ?
+		 WHERE id = ? AND status IN (?, ?) AND service_message_id = 0`,
+		serviceMessageID, time.Now().UTC().Unix(), id, PendingStatusActive, PendingStatusEvaluating,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (r *PendingRepo) CountActiveByGroup(ctx context.Context, chatID int64) (int, error) {
 	var n int
 	err := r.db.QueryRowContext(

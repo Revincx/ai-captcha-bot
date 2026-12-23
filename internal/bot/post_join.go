@@ -21,8 +21,9 @@ import (
 
 const (
 	defaultJoinServiceMsgWait = 800 * time.Millisecond
-	joinServiceMsgTTL         = 2 * time.Minute
-	rejectedPostJoinTTL       = 30 * time.Second
+	joinServiceMsgTTL         = 10 * time.Minute
+	postJoinCleanupWindowTTL  = 60 * time.Second
+	lateJoinDateSkewSec       = 10
 )
 
 type chatUserKey struct {
@@ -36,27 +37,193 @@ type joinServiceMsgEntry struct {
 	waitCh    chan struct{}
 }
 
-// postJoinMsgTracker correlates incoming join service messages (new_chat_members) with
-// chat_member join updates and tracks recently rejected post_join users so bot-generated
-// removal service messages (left_chat_member) can also be cleaned up without leaving traces.
-// Its zero value is ready for immediate use.
-type postJoinMsgTracker struct {
-	mu             sync.Mutex
-	joins          map[chatUserKey]*joinServiceMsgEntry
-	rejected       map[chatUserKey]time.Time
-	manualResolved map[chatUserKey]time.Time
+type inFlightPostJoinEntry struct {
+	token        uint64
+	joinDate     int64
+	promptMsgID  int
+	serviceMsgID int
+	resolved     bool
+	expiresAt    time.Time
 }
 
-func (t *postJoinMsgTracker) RecordJoin(chatID, userID int64, msgID int) {
-	if msgID <= 0 {
+type lateJoinCleanupEntry struct {
+	joinRefUnix int64
+	expiresAt   time.Time
+}
+
+// postJoinMsgTracker correlates incoming join service messages (new_chat_members) with
+// chat_member join updates, tracks in-flight post_join verifications, and ensures
+// residual join/leave service messages are cleaned up whenever verification ends without approval.
+// Its zero value is ready for immediate use.
+type postJoinMsgTracker struct {
+	mu              sync.Mutex
+	nextToken       uint64
+	joins           map[chatUserKey]*joinServiceMsgEntry
+	inFlight        map[chatUserKey]*inFlightPostJoinEntry
+	lateJoinCleanup map[chatUserKey]lateJoinCleanupEntry
+	rejected        map[chatUserKey]time.Time
+	manualResolved  map[chatUserKey]time.Time
+}
+
+func (t *postJoinMsgTracker) BeginInFlight(chatID, userID int64, joinDate int64) uint64 {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.inFlight == nil {
+		t.inFlight = make(map[chatUserKey]*inFlightPostJoinEntry)
+	}
+	now := time.Now()
+	if len(t.inFlight) > 256 {
+		for k, e := range t.inFlight {
+			if now.After(e.expiresAt) {
+				delete(t.inFlight, k)
+			}
+		}
+	}
+	t.nextToken++
+	token := t.nextToken
+	key := chatUserKey{chatID: chatID, userID: userID}
+	if prev, ok := t.lateJoinCleanup[key]; ok {
+		if joinDate > 0 && prev.joinRefUnix > 0 && joinDate > prev.joinRefUnix {
+			delete(t.lateJoinCleanup, key)
+		}
+	}
+	t.inFlight[key] = &inFlightPostJoinEntry{
+		token:     token,
+		joinDate:  joinDate,
+		expiresAt: now.Add(joinServiceMsgTTL),
+	}
+	return token
+}
+
+func (t *postJoinMsgTracker) EndInFlight(chatID, userID int64, token uint64) {
+	if token == 0 {
 		return
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	if cur, ok := t.inFlight[key]; ok && cur.token == token {
+		delete(t.inFlight, key)
+	}
+}
+
+func (t *postJoinMsgTracker) SetInFlightServiceMsg(chatID, userID int64, token uint64, serviceMsgID int) {
+	if token == 0 || serviceMsgID <= 0 {
+		return
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	if cur, ok := t.inFlight[key]; ok && cur.token == token {
+		cur.serviceMsgID = serviceMsgID
+	}
+}
+
+// SetInFlightPrompt records promptMsgID for the active in-flight verification.
+// Returns true if the verification was already resolved externally (e.g. admin action or user departure).
+func (t *postJoinMsgTracker) SetInFlightPrompt(chatID, userID int64, token uint64, promptMsgID int) (alreadyResolved bool) {
+	if token == 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	cur, ok := t.inFlight[key]
+	if !ok || cur.token != token {
+		return false
+	}
+	if cur.resolved {
+		return true
+	}
+	if promptMsgID > 0 {
+		cur.promptMsgID = promptMsgID
+	}
+	return false
+}
+
+func (t *postJoinMsgTracker) HasActiveInFlight(chatID, userID int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	cur, ok := t.inFlight[key]
+	return ok && !cur.resolved && time.Now().Before(cur.expiresAt)
+}
+
+// ResolveInFlight marks an active in-flight verification as externally resolved and returns
+// its tracked prompt/service message IDs so callers can clean them up immediately.
+func (t *postJoinMsgTracker) ResolveInFlight(chatID, userID int64) (promptMsgID, serviceMsgID int, joinDate int64, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	cur, found := t.inFlight[key]
+	now := time.Now()
+	if !found || cur.resolved || now.After(cur.expiresAt) {
+		return 0, 0, 0, false
+	}
+	cur.resolved = true
+	if t.manualResolved == nil {
+		t.manualResolved = make(map[chatUserKey]time.Time)
+	}
+	t.manualResolved[key] = now.Add(joinServiceMsgTTL)
+
+	serviceMsgID = cur.serviceMsgID
+	cur.serviceMsgID = 0
+	if serviceMsgID <= 0 {
+		if entry, jOK := t.joins[key]; jOK && entry.messageID > 0 {
+			if now.Before(entry.expiresAt) {
+				serviceMsgID = entry.messageID
+			}
+			delete(t.joins, key)
+		}
+	}
+	promptMsgID = cur.promptMsgID
+	cur.promptMsgID = 0
+	return promptMsgID, serviceMsgID, cur.joinDate, true
+}
+
+func (t *postJoinMsgTracker) RecordJoin(chatID, userID int64, msgID int) {
+	_ = t.RecordOrDeleteLateJoin(chatID, userID, msgID, 0)
+}
+
+func lateJoinMatches(entry lateJoinCleanupEntry, msgDate int64, now time.Time) bool {
+	if !now.Before(entry.expiresAt) {
+		return false
+	}
+	if msgDate == 0 || entry.joinRefUnix == 0 {
+		return true
+	}
+	return msgDate <= entry.joinRefUnix+lateJoinDateSkewSec
+}
+
+// RecordOrDeleteLateJoin records an incoming new_chat_members service message.
+// If the user's post_join verification already ended without approval before the join service
+// message arrived, it consumes the pending cleanup expectation and returns deleteNow=true.
+func (t *postJoinMsgTracker) RecordOrDeleteLateJoin(chatID, userID int64, msgID int, msgDate int64) (deleteNow bool) {
+	if msgID <= 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	key := chatUserKey{chatID: chatID, userID: userID}
+
+	if pendingDel, ok := t.lateJoinCleanup[key]; ok {
+		if lateJoinMatches(pendingDel, msgDate, now) {
+			delete(t.lateJoinCleanup, key)
+			return true
+		}
+		if !now.Before(pendingDel.expiresAt) {
+			delete(t.lateJoinCleanup, key)
+		}
+	}
+
+	if inf, ok := t.inFlight[key]; ok && !inf.resolved && now.Before(inf.expiresAt) && inf.serviceMsgID == 0 {
+		inf.serviceMsgID = msgID
+	}
+
 	if t.joins == nil {
 		t.joins = make(map[chatUserKey]*joinServiceMsgEntry)
 	}
-	now := time.Now()
 	if len(t.joins) > 256 {
 		for k, e := range t.joins {
 			if e.waitCh == nil && now.After(e.expiresAt) {
@@ -64,18 +231,52 @@ func (t *postJoinMsgTracker) RecordJoin(chatID, userID int64, msgID int) {
 			}
 		}
 	}
-	key := chatUserKey{chatID: chatID, userID: userID}
 	if existing, ok := t.joins[key]; ok && existing.waitCh != nil && existing.messageID == 0 {
 		existing.messageID = msgID
 		existing.expiresAt = now.Add(joinServiceMsgTTL)
 		close(existing.waitCh)
 		existing.waitCh = nil
-		return
+		return false
 	}
 	t.joins[key] = &joinServiceMsgEntry{
 		messageID: msgID,
 		expiresAt: now.Add(joinServiceMsgTTL),
 	}
+	return false
+}
+
+func (t *postJoinMsgTracker) ConsumeLateJoinDelete(chatID, userID int64, msgDate int64) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	pendingDel, ok := t.lateJoinCleanup[key]
+	if !ok {
+		return false
+	}
+	if lateJoinMatches(pendingDel, msgDate, now) {
+		delete(t.lateJoinCleanup, key)
+		delete(t.joins, key)
+		return true
+	}
+	if !now.Before(pendingDel.expiresAt) {
+		delete(t.lateJoinCleanup, key)
+	}
+	return false
+}
+
+func (t *postJoinMsgTracker) PeekJoin(chatID, userID int64) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	if entry, ok := t.joins[key]; ok && entry.messageID > 0 && now.Before(entry.expiresAt) {
+		return entry.messageID
+	}
+	if inf, ok := t.inFlight[key]; ok && inf.serviceMsgID > 0 && now.Before(inf.expiresAt) {
+		return inf.serviceMsgID
+	}
+	return 0
 }
 
 func (t *postJoinMsgTracker) WaitJoin(ctx context.Context, chatID, userID int64, timeout time.Duration) int {
@@ -128,17 +329,58 @@ func (t *postJoinMsgTracker) WaitJoin(ctx context.Context, chatID, userID int64,
 func (t *postJoinMsgTracker) ConsumeJoin(chatID, userID int64) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := time.Now()
 	key := chatUserKey{chatID: chatID, userID: userID}
-	entry, ok := t.joins[key]
-	if !ok || entry.messageID <= 0 {
-		return 0
+	if entry, ok := t.joins[key]; ok && entry.messageID > 0 {
+		msgID := entry.messageID
+		delete(t.joins, key)
+		if now.Before(entry.expiresAt) {
+			return msgID
+		}
 	}
-	msgID := entry.messageID
-	delete(t.joins, key)
-	if time.Now().After(entry.expiresAt) {
-		return 0
+	if inf, ok := t.inFlight[key]; ok && inf.serviceMsgID > 0 && now.Before(inf.expiresAt) {
+		msgID := inf.serviceMsgID
+		inf.serviceMsgID = 0
+		return msgID
 	}
-	return msgID
+	return 0
+}
+
+// ConsumeJoinOrExpectLateDelete atomically returns any tracked join service message ID,
+// or—if the join service message has not arrived yet—arms late-arrival deletion so
+// RecordOrDeleteLateJoin deletes it immediately upon arrival.
+func (t *postJoinMsgTracker) ConsumeJoinOrExpectLateDelete(chatID, userID int64, joinRefUnix int64) int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := time.Now()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	if entry, ok := t.joins[key]; ok && entry.messageID > 0 {
+		msgID := entry.messageID
+		delete(t.joins, key)
+		if now.Before(entry.expiresAt) {
+			return msgID
+		}
+	}
+	if inf, ok := t.inFlight[key]; ok && inf.serviceMsgID > 0 && now.Before(inf.expiresAt) {
+		msgID := inf.serviceMsgID
+		inf.serviceMsgID = 0
+		return msgID
+	}
+	if t.lateJoinCleanup == nil {
+		t.lateJoinCleanup = make(map[chatUserKey]lateJoinCleanupEntry)
+	}
+	if len(t.lateJoinCleanup) > 256 {
+		for k, e := range t.lateJoinCleanup {
+			if now.After(e.expiresAt) {
+				delete(t.lateJoinCleanup, k)
+			}
+		}
+	}
+	t.lateJoinCleanup[key] = lateJoinCleanupEntry{
+		joinRefUnix: joinRefUnix,
+		expiresAt:   now.Add(postJoinCleanupWindowTTL),
+	}
+	return 0
 }
 
 func (t *postJoinMsgTracker) RecordRejection(chatID, userID int64) {
@@ -155,7 +397,7 @@ func (t *postJoinMsgTracker) RecordRejection(chatID, userID int64) {
 			}
 		}
 	}
-	t.rejected[chatUserKey{chatID: chatID, userID: userID}] = now.Add(rejectedPostJoinTTL)
+	t.rejected[chatUserKey{chatID: chatID, userID: userID}] = now.Add(postJoinCleanupWindowTTL)
 }
 
 func (t *postJoinMsgTracker) ConsumeRejection(chatID, userID int64) bool {
@@ -168,6 +410,15 @@ func (t *postJoinMsgTracker) ConsumeRejection(chatID, userID int64) bool {
 	}
 	delete(t.rejected, key)
 	return time.Now().Before(exp)
+}
+
+func (t *postJoinMsgTracker) ClearOnApproval(chatID, userID int64) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	key := chatUserKey{chatID: chatID, userID: userID}
+	delete(t.joins, key)
+	delete(t.lateJoinCleanup, key)
+	delete(t.rejected, key)
 }
 
 func (t *postJoinMsgTracker) RecordManualResolution(chatID, userID int64) {
@@ -310,12 +561,14 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 				return nil
 			}
 			if member.MemberStatus() == telego.MemberStatusBanned {
-				s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "admin_btn_already_banned", pending.ExternalRef, false, store.AuditEventAdminManual, &query.From, targetU.Username, userDisplayName(targetU), false)
+				s.joinMsgTracker.RecordRejection(chatID, targetUserID)
+				s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "admin_btn_already_banned", pending.ExternalRef, true, store.AuditEventAdminManual, &query.From, targetU.Username, userDisplayName(targetU), false)
 				_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastAlreadyHandled)))
 				return nil
 			}
 			if member.MemberStatus() == telego.MemberStatusLeft {
-				s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "admin_btn_user_left", pending.ExternalRef, false, store.AuditEventAdminManual, &query.From, targetU.Username, userDisplayName(targetU), false)
+				s.joinMsgTracker.RecordRejection(chatID, targetUserID)
+				s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "admin_btn_user_left", pending.ExternalRef, true, store.AuditEventAdminManual, &query.From, targetU.Username, userDisplayName(targetU), false)
 				_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastUserLeft)))
 				return nil
 			}
@@ -369,11 +622,27 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 		return nil
 	}
 	if member.MemberStatus() == telego.MemberStatusLeft {
-		s.deleteGroupMessage(ctx, chatID, promptMsgID, "stale_post_join_prompt")
+		inFlightPrompt, serviceMsgID, joinDate, _ := s.joinMsgTracker.ResolveInFlight(chatID, targetUserID)
+		if promptMsgID <= 0 {
+			promptMsgID = inFlightPrompt
+		}
+		s.joinMsgTracker.RecordRejection(chatID, targetUserID)
+		s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, targetUserID, promptMsgID, serviceMsgID, joinDate)
 		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastUserLeft)))
 		return nil
 	}
-	if isUnrestrictedChatMember(member) || member.MemberStatus() == telego.MemberStatusBanned {
+	if member.MemberStatus() == telego.MemberStatusBanned {
+		inFlightPrompt, serviceMsgID, joinDate, _ := s.joinMsgTracker.ResolveInFlight(chatID, targetUserID)
+		if promptMsgID <= 0 {
+			promptMsgID = inFlightPrompt
+		}
+		s.joinMsgTracker.RecordRejection(chatID, targetUserID)
+		s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, targetUserID, promptMsgID, serviceMsgID, joinDate)
+		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastAlreadyHandled)))
+		return nil
+	}
+	if isUnrestrictedChatMember(member) {
+		s.joinMsgTracker.ClearOnApproval(chatID, targetUserID)
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "stale_post_join_prompt")
 		_ = s.bot.AnswerCallbackQuery(ctx, tu.CallbackQuery(query.ID).WithText(i18n.T(loc, i18n.KeyPostJoinToastAlreadyHandled)))
 		return nil
@@ -393,7 +662,14 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 			return nil
 		}
 		s.rateLimiter.Reset(chatID, targetUserID)
-		s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
+		inFlightPrompt, _, _, resolved := s.joinMsgTracker.ResolveInFlight(chatID, targetUserID)
+		if !resolved {
+			s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
+		}
+		s.joinMsgTracker.ClearOnApproval(chatID, targetUserID)
+		if promptMsgID <= 0 {
+			promptMsgID = inFlightPrompt
+		}
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		s.recordAudit(ctx, groupCfg, store.AuditEntry{
 			EventType:     store.AuditEventAdminManual,
@@ -432,8 +708,14 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 	if s.isRateLimitEnabled(groupCfg) {
 		s.rateLimiter.RecordRejection(chatID, targetUserID)
 	}
-	s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
-	s.cleanupPostJoinRejectionMessages(ctx, chatID, targetUserID, promptMsgID, 0)
+	inFlightPrompt, serviceMsgID, joinDate, resolved := s.joinMsgTracker.ResolveInFlight(chatID, targetUserID)
+	if !resolved {
+		s.joinMsgTracker.RecordManualResolution(chatID, targetUserID)
+	}
+	if promptMsgID <= 0 {
+		promptMsgID = inFlightPrompt
+	}
+	s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, targetUserID, promptMsgID, serviceMsgID, joinDate)
 	s.recordAudit(ctx, groupCfg, store.AuditEntry{
 		EventType:     store.AuditEventAdminManual,
 		ChatID:        chatID,
@@ -453,20 +735,50 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 	return nil
 }
 
-func (s *Service) handleNewChatMembersMessage(_ *th.Context, msg telego.Message) error {
-	s.recordNewChatMembersMessage(msg)
+func (s *Service) handleNewChatMembersMessage(ctx *th.Context, msg telego.Message) error {
+	s.recordNewChatMembersMessageWithContext(ctx, msg)
 	return nil
 }
 
 func (s *Service) recordNewChatMembersMessage(msg telego.Message) {
+	s.recordNewChatMembersMessageWithContext(context.Background(), msg)
+}
+
+func (s *Service) recordNewChatMembersMessageWithContext(ctx context.Context, msg telego.Message) {
 	if msg.MessageID <= 0 || msg.Chat.Type == telego.ChatTypePrivate || msg.Chat.Type == telego.ChatTypeChannel || len(msg.NewChatMembers) == 0 {
 		return
 	}
+	deleted := false
 	for _, member := range msg.NewChatMembers {
 		if member.ID == 0 || member.ID == s.botID || member.IsBot {
 			continue
 		}
-		s.joinMsgTracker.RecordJoin(msg.Chat.ID, member.ID, msg.MessageID)
+		if s.joinMsgTracker.RecordOrDeleteLateJoin(msg.Chat.ID, member.ID, msg.MessageID, msg.Date) {
+			if !deleted {
+				s.deleteGroupMessage(ctx, msg.Chat.ID, msg.MessageID, "late_join_service_message")
+				deleted = true
+			}
+			continue
+		}
+		if s.store != nil && s.store.Pending != nil {
+			pendingID := makePendingID(msg.Chat.ID, member.ID, domain.ModePostJoin)
+			unlock := s.lockPending(pendingID)
+			updated, err := s.store.Pending.SetServiceMessageIDIfEmpty(ctx, pendingID, msg.MessageID)
+			if err != nil {
+				s.logger.DebugContext(ctx, "backfill post_join service_message_id failed",
+					"chat_id", msg.Chat.ID,
+					"user_id", member.ID,
+					"message_id", msg.MessageID,
+					"err", err,
+				)
+			} else if !updated && s.joinMsgTracker.ConsumeLateJoinDelete(msg.Chat.ID, member.ID, msg.Date) {
+				if !deleted {
+					s.deleteGroupMessage(ctx, msg.Chat.ID, msg.MessageID, "late_join_service_message")
+					deleted = true
+				}
+			}
+			unlock()
+		}
 	}
 }
 
@@ -476,13 +788,21 @@ func (s *Service) handleLeftChatMemberMessage(ctx *th.Context, msg telego.Messag
 }
 
 func (s *Service) cleanupRejectedLeftChatMemberMessage(ctx context.Context, msg telego.Message) {
-	if s.bot == nil || msg.MessageID <= 0 || msg.LeftChatMember == nil || msg.From == nil {
+	if s.bot == nil || msg.MessageID <= 0 || msg.LeftChatMember == nil {
 		return
 	}
-	if s.botID == 0 || msg.From.ID != s.botID {
+	leftUserID := msg.LeftChatMember.ID
+	if leftUserID == 0 || leftUserID == s.botID || msg.LeftChatMember.IsBot {
 		return
 	}
-	if !s.joinMsgTracker.ConsumeRejection(msg.Chat.ID, msg.LeftChatMember.ID) {
+	shouldDelete := s.joinMsgTracker.ConsumeRejection(msg.Chat.ID, leftUserID) ||
+		s.joinMsgTracker.HasActiveInFlight(msg.Chat.ID, leftUserID)
+	if !shouldDelete && s.store != nil && s.store.Pending != nil {
+		if pending, found, err := s.store.Pending.GetActiveOrEvaluating(ctx, msg.Chat.ID, leftUserID); err == nil && found && pending.Mode == domain.ModePostJoin {
+			shouldDelete = true
+		}
+	}
+	if !shouldDelete {
 		return
 	}
 	s.deleteGroupMessage(ctx, msg.Chat.ID, msg.MessageID, "left_chat_member_service_message")
@@ -510,7 +830,11 @@ func (s *Service) reconcilePendingFromChatMember(ctx context.Context, update tel
 	}
 
 	pending, found, err := s.store.Pending.GetActiveOrEvaluating(ctx, update.Chat.ID, user.ID)
-	if err != nil || !found {
+	if err != nil {
+		return
+	}
+	if !found {
+		s.reconcileInFlightPostJoinFromChatMember(ctx, update)
 		return
 	}
 
@@ -523,6 +847,7 @@ func (s *Service) reconcilePendingFromChatMember(ctx context.Context, update tel
 	}
 
 	var targetStatus, verdict, action string
+	deleteServiceMsg := false
 	switch pending.Mode {
 	case domain.ModeJoinRequest:
 		if isActiveChatMember(update.NewChatMember) {
@@ -546,10 +871,14 @@ func (s *Service) reconcilePendingFromChatMember(ctx context.Context, update tel
 			targetStatus = store.PendingStatusRejected
 			verdict = string(domain.VerdictReject)
 			action = "admin_manual_ban"
+			deleteServiceMsg = true
+			s.joinMsgTracker.RecordRejection(update.Chat.ID, user.ID)
 		} else if update.NewChatMember.MemberStatus() == telego.MemberStatusLeft {
 			targetStatus = store.PendingStatusClosed
 			verdict = "closed"
 			action = "member_left_pending"
+			deleteServiceMsg = true
+			s.joinMsgTracker.RecordRejection(update.Chat.ID, user.ID)
 		}
 	}
 
@@ -571,7 +900,37 @@ func (s *Service) reconcilePendingFromChatMember(ctx context.Context, update tel
 	} else {
 		actor = &update.From
 	}
-	s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, pending.Status, targetStatus, verdict, action, pending.ExternalRef, false, eventType, actor, user.Username, userDisplayName(user), false)
+	s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, pending.Status, targetStatus, verdict, action, pending.ExternalRef, deleteServiceMsg, eventType, actor, user.Username, userDisplayName(user), false)
+}
+
+func (s *Service) reconcileInFlightPostJoinFromChatMember(ctx context.Context, update telego.ChatMemberUpdated) {
+	if update.NewChatMember == nil || isNewMemberJoin(update) {
+		return
+	}
+	user := update.NewChatMember.MemberUser()
+	if !s.joinMsgTracker.HasActiveInFlight(update.Chat.ID, user.ID) {
+		return
+	}
+	if isUnrestrictedChatMember(update.NewChatMember) {
+		promptMsgID, _, _, ok := s.joinMsgTracker.ResolveInFlight(update.Chat.ID, user.ID)
+		if !ok {
+			return
+		}
+		s.rateLimiter.Reset(update.Chat.ID, user.ID)
+		s.joinMsgTracker.ClearOnApproval(update.Chat.ID, user.ID)
+		s.deleteGroupMessage(ctx, update.Chat.ID, promptMsgID, "verifying_prompt")
+		return
+	}
+	status := update.NewChatMember.MemberStatus()
+	if status != telego.MemberStatusBanned && status != telego.MemberStatusLeft {
+		return
+	}
+	promptMsgID, serviceMsgID, joinDate, ok := s.joinMsgTracker.ResolveInFlight(update.Chat.ID, user.ID)
+	if !ok {
+		return
+	}
+	s.joinMsgTracker.RecordRejection(update.Chat.ID, user.ID)
+	s.cleanupPostJoinRejectionMessagesAt(ctx, update.Chat.ID, user.ID, promptMsgID, serviceMsgID, joinDate)
 }
 
 func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatMemberUpdated) error {
@@ -611,6 +970,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 
 	// Skip when an administrator explicitly adds a member into the group.
 	if update.From.ID != user.ID && s.isGroupAdmin(ctx, chatID, update.From.ID, 0) {
+		s.joinMsgTracker.ClearOnApproval(chatID, user.ID)
 		s.recordAudit(ctx, groupCfg, store.AuditEntry{
 			EventType:     store.AuditEventAdminManual,
 			ChatID:        chatID,
@@ -661,7 +1021,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 			if _, err := s.applyPostJoinFailAction(ctx, chatID, user.ID, domain.FailActionKick); err != nil {
 				s.logger.WarnContext(ctx, "fast kick on rate-limited post_join failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 			}
-			s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, 0)
+			s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, user.ID, 0, 0, update.Date)
 			s.logger.InfoContext(ctx, "post_join rate limited",
 				"chat_id", chatID,
 				"user_id", user.ID,
@@ -700,6 +1060,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 		if cachedRes, hit := s.evaluator.LookupCached(ctx, groupCfg, baseProfile); hit {
 			switch cachedRes.Verdict {
 			case domain.VerdictApprove:
+				s.joinMsgTracker.ClearOnApproval(chatID, user.ID)
 				s.recordAudit(ctx, groupCfg, store.AuditEntry{
 					EventType:     store.AuditEventVerification,
 					ChatID:        chatID,
@@ -738,7 +1099,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 				if err != nil {
 					s.logger.WarnContext(ctx, "apply cached post_join fail action failed", "chat_id", chatID, "user_id", user.ID, "action", groupCfg.FailAction, "err", err)
 				}
-				s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, serviceMsgID)
+				s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, user.ID, 0, serviceMsgID, update.Date)
 				s.recordAudit(ctx, groupCfg, store.AuditEntry{
 					EventType:     store.AuditEventVerification,
 					ChatID:        chatID,
@@ -770,6 +1131,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 			case domain.VerdictBorderline:
 				switch groupCfg.BorderlineAction {
 				case domain.BorderlineApprove:
+					s.joinMsgTracker.ClearOnApproval(chatID, user.ID)
 					s.recordAudit(ctx, groupCfg, store.AuditEntry{
 						EventType:     store.AuditEventVerification,
 						ChatID:        chatID,
@@ -808,7 +1170,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 					if err != nil {
 						s.logger.WarnContext(ctx, "apply cached post_join borderline fail action failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 					}
-					s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, serviceMsgID)
+					s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, user.ID, 0, serviceMsgID, update.Date)
 					s.recordAudit(ctx, groupCfg, store.AuditEntry{
 						EventType:     store.AuditEventVerification,
 						ChatID:        chatID,
@@ -833,7 +1195,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 						s.logger.WarnContext(ctx, "pre-restrict new member (cached borderline) failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 					}
 					serviceMsgID := s.waitPostJoinServiceMessage(ctx, chatID, user.ID)
-					s.handlePostJoinBorderline(ctx, groupCfg, user, baseProfile, cachedRes, 0, serviceMsgID)
+					s.handlePostJoinBorderline(ctx, groupCfg, user, baseProfile, cachedRes, 0, serviceMsgID, update.Date)
 					return nil
 				}
 			}
@@ -847,7 +1209,11 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 		s.logger.DebugContext(ctx, "new member pre-restricted during evaluation", "chat_id", chatID, "user_id", user.ID)
 	}
 
+	inFlightToken := s.joinMsgTracker.BeginInFlight(chatID, user.ID, update.Date)
+	defer s.joinMsgTracker.EndInFlight(chatID, user.ID, inFlightToken)
+
 	serviceMsgID := s.waitPostJoinServiceMessage(ctx, chatID, user.ID)
+	s.joinMsgTracker.SetInFlightServiceMsg(chatID, user.ID, inFlightToken, serviceMsgID)
 
 	// When AI evaluation is disabled (globally or via per-group ForceCaptcha), route directly to Web Captcha.
 	if !s.shouldUseAI(groupCfg) {
@@ -924,7 +1290,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 		s.rateLimiter.RecordRejection(chatID, user.ID)
 		s.joinMsgTracker.RecordRejection(chatID, user.ID)
 		_, kickErr := s.applyPostJoinFailAction(ctx, chatID, user.ID, domain.FailActionKick)
-		s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, 0, serviceMsgID)
+		s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, user.ID, 0, serviceMsgID, update.Date)
 		s.recordAudit(ctx, groupCfg, store.AuditEntry{
 			EventType: store.AuditEventRateLimit,
 			ChatID:    chatID,
@@ -944,10 +1310,19 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 
 	// Notify the newly muted member immediately by replying to the join service message and mentioning them.
 	promptMsgID := s.sendPostJoinVerifyingMessage(ctx, groupCfg, user, serviceMsgID)
+	if s.joinMsgTracker.SetInFlightPrompt(chatID, user.ID, inFlightToken, promptMsgID) {
+		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
+		s.logger.InfoContext(ctx, "skipping post_join AI evaluation: already resolved externally",
+			"chat_id", chatID,
+			"user_id", user.ID,
+		)
+		return nil
+	}
 
 	profile := s.collectUserProfile(ctx, chatID, user, nil, "post_join", groupCfg.EnableAvatarImage)
 	evalRes, evalErr := s.evaluator.Evaluate(ctx, groupCfg, profile, false)
 	if s.joinMsgTracker.ConsumeManualResolution(chatID, user.ID) {
+		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		s.logger.InfoContext(ctx, "skipping post_join AI verdict: already manually resolved by admin",
 			"chat_id", chatID,
 			"user_id", user.ID,
@@ -958,7 +1333,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 		serviceMsgID = s.joinMsgTracker.ConsumeJoin(chatID, user.ID)
 	}
 	if evalErr != nil {
-		return s.handlePostJoinError(ctx, groupCfg, user, profile, evalErr, promptMsgID, serviceMsgID)
+		return s.handlePostJoinError(ctx, groupCfg, user, profile, evalErr, promptMsgID, serviceMsgID, update.Date)
 	}
 
 	switch evalRes.Verdict {
@@ -968,6 +1343,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 			actionFailed = true
 			s.logger.WarnContext(ctx, "restore member permissions failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 		}
+		s.joinMsgTracker.ClearOnApproval(chatID, user.ID)
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		s.recordAudit(ctx, groupCfg, store.AuditEntry{
 			EventType:     store.AuditEventVerification,
@@ -1010,7 +1386,7 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 		if err != nil {
 			s.logger.WarnContext(ctx, "apply post_join fail action failed", "chat_id", chatID, "user_id", user.ID, "action", groupCfg.FailAction, "err", err)
 		}
-		s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, promptMsgID, serviceMsgID)
+		s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, user.ID, promptMsgID, serviceMsgID, update.Date)
 		s.recordAudit(ctx, groupCfg, store.AuditEntry{
 			EventType:     store.AuditEventVerification,
 			ChatID:        chatID,
@@ -1041,12 +1417,12 @@ func (s *Service) processPostJoinMember(ctx context.Context, update telego.ChatM
 			"reasons", evalRes.Reasons,
 		)
 	case domain.VerdictBorderline:
-		s.handlePostJoinBorderline(ctx, groupCfg, user, profile, evalRes, promptMsgID, serviceMsgID)
+		s.handlePostJoinBorderline(ctx, groupCfg, user, profile, evalRes, promptMsgID, serviceMsgID, update.Date)
 	}
 	return nil
 }
 
-func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.GroupConfig, user telego.User, profile domain.UserProfile, evalRes *domain.EvaluationResult, promptMsgID, serviceMsgID int) {
+func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.GroupConfig, user telego.User, profile domain.UserProfile, evalRes *domain.EvaluationResult, promptMsgID, serviceMsgID int, joinDate int64) {
 	chatID := groupCfg.ChatID
 	action := "keep_pending_muted"
 	actionFailed := false
@@ -1057,6 +1433,7 @@ func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.
 			actionFailed = true
 			s.logger.Warn("unrestrict (borderline) failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 		}
+		s.joinMsgTracker.ClearOnApproval(chatID, user.ID)
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		action = "unrestrict"
 	case domain.BorderlineReject:
@@ -1071,7 +1448,7 @@ func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.
 			actionFailed = true
 			s.logger.Warn("fail action (borderline) failed", "chat_id", chatID, "user_id", user.ID, "err", err)
 		}
-		s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, promptMsgID, serviceMsgID)
+		s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, user.ID, promptMsgID, serviceMsgID, joinDate)
 		action = act
 	default:
 		// Keep muted/restricted and invoke pluggable FallbackHandler hook (e.g. Mini App CAPTCHA).
@@ -1122,7 +1499,7 @@ func (s *Service) handlePostJoinBorderline(ctx context.Context, groupCfg domain.
 	)
 }
 
-func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.GroupConfig, user telego.User, profile domain.UserProfile, evalErr error, promptMsgID, serviceMsgID int) error {
+func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.GroupConfig, user telego.User, profile domain.UserProfile, evalErr error, promptMsgID, serviceMsgID int, joinDate int64) error {
 	chatID := groupCfg.ChatID
 	reason := FallbackReasonAPIError
 	if errors.Is(evalErr, context.DeadlineExceeded) {
@@ -1137,6 +1514,7 @@ func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.Group
 		if err := s.restoreMemberPermissions(ctx, chatID, user.ID); err != nil {
 			actionFailed = true
 		}
+		s.joinMsgTracker.ClearOnApproval(chatID, user.ID)
 		s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
 		action = "fail_open_unrestrict"
 	case domain.ErrorPolicyFailClosed:
@@ -1150,7 +1528,7 @@ func (s *Service) handlePostJoinError(ctx context.Context, groupCfg domain.Group
 		if err != nil {
 			actionFailed = true
 		}
-		s.cleanupPostJoinRejectionMessages(ctx, chatID, user.ID, promptMsgID, serviceMsgID)
+		s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, user.ID, promptMsgID, serviceMsgID, joinDate)
 		action = "fail_closed_" + act
 	default:
 		_ = s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
@@ -1247,7 +1625,16 @@ func (s *Service) deleteGroupMessage(ctx context.Context, chatID int64, messageI
 		ChatID:    tu.ID(chatID),
 		MessageID: messageID,
 	}); err != nil {
-		s.logger.DebugContext(ctx, "delete post_join message failed",
+		_, upperDesc, _ := telegramErrInfo(err)
+		if strings.Contains(upperDesc, "MESSAGE TO DELETE NOT FOUND") {
+			s.logger.DebugContext(ctx, "delete post_join message skipped (already deleted)",
+				"chat_id", chatID,
+				"message_id", messageID,
+				"kind", kind,
+			)
+			return
+		}
+		s.logger.WarnContext(ctx, "delete post_join message failed",
 			"chat_id", chatID,
 			"message_id", messageID,
 			"kind", kind,
@@ -1257,11 +1644,24 @@ func (s *Service) deleteGroupMessage(ctx context.Context, chatID int64, messageI
 }
 
 func (s *Service) cleanupPostJoinRejectionMessages(ctx context.Context, chatID, userID int64, promptMsgID, serviceMsgID int) {
-	if serviceMsgID <= 0 {
-		serviceMsgID = s.joinMsgTracker.ConsumeJoin(chatID, userID)
-	}
+	s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, userID, promptMsgID, serviceMsgID, 0)
+}
+
+func (s *Service) cleanupPostJoinRejectionMessagesAt(ctx context.Context, chatID, userID int64, promptMsgID, serviceMsgID int, joinRefUnix int64) {
 	s.deleteGroupMessage(ctx, chatID, promptMsgID, "verifying_prompt")
-	s.deleteGroupMessage(ctx, chatID, serviceMsgID, "join_service_message")
+	if serviceMsgID > 0 {
+		s.deleteGroupMessage(ctx, chatID, serviceMsgID, "join_service_message")
+		if extra := s.joinMsgTracker.ConsumeJoin(chatID, userID); extra > 0 && extra != serviceMsgID {
+			s.deleteGroupMessage(ctx, chatID, extra, "join_service_message")
+		}
+		return
+	}
+	if joinRefUnix <= 0 {
+		joinRefUnix = time.Now().Unix()
+	}
+	if tracked := s.joinMsgTracker.ConsumeJoinOrExpectLateDelete(chatID, userID, joinRefUnix); tracked > 0 {
+		s.deleteGroupMessage(ctx, chatID, tracked, "join_service_message")
+	}
 }
 
 // isNewMemberJoin reports true iff update transitions a user from outside the group into membership.

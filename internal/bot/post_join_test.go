@@ -346,7 +346,7 @@ func TestPostJoin_VerifyingReply_RejectDeletesBothMessagesAndLeavesNoTrace(t *te
 	}
 }
 
-func TestPostJoin_WebCaptchaApproveKeepsServiceMessage_AndKeepPendingTimeoutKeepsServiceMessage(t *testing.T) {
+func TestPostJoin_WebCaptchaApproveKeepsServiceMessage_AndKeepPendingTimeoutDeletesServiceMessage(t *testing.T) {
 	ctx := context.Background()
 	mockTG := newMockTelegramAPI(t)
 	aiSrv := newMockAIDecisionsServer(t, func() string { return "borderline" })
@@ -374,7 +374,13 @@ func TestPostJoin_WebCaptchaApproveKeepsServiceMessage_AndKeepPendingTimeoutKeep
 		t.Fatalf("expected only prompt 777 deleted on Web Captcha approve (keep 520), got %v", delIDs)
 	}
 
-	// Case B: ExpirePending with on_timeout=keep_pending -> prompt deleted, join service message kept.
+	// Case B: ExpirePending with on_timeout=keep_pending (member still restricted) -> BOTH prompt and join service message deleted.
+	mockTG.setHandler(func(method string, _ map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			return http.StatusOK, `{"ok":true,"result":{"status":"restricted","is_member":true,"can_send_messages":false,"user":{"id":105,"first_name":"Muted"}}}`, true
+		}
+		return 0, "", false
+	})
 	svc.cfg.WebCaptcha.OnTimeout = config.WebCaptchaOnTimeoutKeepPending
 	pB := store.PendingVerification{
 		ID:               "-1001:105:post_join",
@@ -393,8 +399,8 @@ func TestPostJoin_WebCaptchaApproveKeepsServiceMessage_AndKeepPendingTimeoutKeep
 		t.Fatalf("ExpirePending keep_pending: %v", err)
 	}
 	delIDs = deletedMessageIDs(mockTG.findCalls("deleteMessage"))
-	if !containsInt(delIDs, 778) || containsInt(delIDs, 521) {
-		t.Fatalf("expected prompt 778 deleted and service message 521 kept on keep_pending timeout, got %v", delIDs)
+	if !containsInt(delIDs, 778) || !containsInt(delIDs, 521) {
+		t.Fatalf("expected BOTH prompt 778 and service message 521 deleted on keep_pending timeout, got %v", delIDs)
 	}
 }
 
@@ -1139,5 +1145,262 @@ func TestPostJoin_PerGroupRateLimitDisabled(t *testing.T) {
 	}
 	if aiCalls.Load() != 1 {
 		t.Fatalf("expected cache pre-check to keep AI calls at 1, got %d", aiCalls.Load())
+	}
+}
+
+func TestPostJoin_LateJoinServiceMessage_BackfillAndImmediateDelete(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Late new_chat_members arriving AFTER direct Web Captcha persisted pending with ServiceMessageID=0
+	//    is backfilled into SQLite and deleted when ExpirePending runs even if in-memory tracker is cleared.
+	mockTG1 := newMockTelegramAPI(t)
+	svc1, st1, _ := setupPostJoinService(t, mockTG1, nil, true)
+	svc1.joinServiceMsgWait = 20 * time.Millisecond
+
+	user1 := telego.User{ID: 9001, FirstName: "LatePending"}
+	if err := svc1.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user1)); err != nil {
+		t.Fatalf("processPostJoinMember direct captcha: %v", err)
+	}
+	p1, ok, _ := st1.Pending.GetActive(ctx, -1001, user1.ID)
+	if !ok || p1.ServiceMessageID != 0 {
+		t.Fatalf("expected initial pending with ServiceMessageID=0, got ok=%v p=%+v", ok, p1)
+	}
+
+	// Late join service message arrives after WaitJoin timed out.
+	svc1.recordNewChatMembersMessageWithContext(ctx, telego.Message{
+		MessageID:      9501,
+		Date:           time.Now().Unix(),
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		NewChatMembers: []telego.User{user1},
+	})
+	p1, ok, _ = st1.Pending.GetActive(ctx, -1001, user1.ID)
+	if !ok || p1.ServiceMessageID != 9501 {
+		t.Fatalf("expected SQLite ServiceMessageID backfilled to 9501, got ok=%v p=%+v", ok, p1)
+	}
+
+	// Simulate process restart / expired in-memory tracker: SQLite still knows 9501.
+	svc1.joinMsgTracker = postJoinMsgTracker{}
+	mockTG1.resetCalls()
+	if err := svc1.ExpirePending(ctx, *p1); err != nil {
+		t.Fatalf("ExpirePending: %v", err)
+	}
+	delIDs := deletedMessageIDs(mockTG1.findCalls("deleteMessage"))
+	if !containsInt(delIDs, p1.MessageID) || !containsInt(delIDs, 9501) {
+		t.Fatalf("expected prompt %d and backfilled join service msg 9501 deleted on expiry, got %v", p1.MessageID, delIDs)
+	}
+
+	// 2. Late new_chat_members arriving AFTER AI reject already completed is deleted immediately on arrival.
+	mockTG2 := newMockTelegramAPI(t)
+	aiReject := newMockAIDecisionsServer(t, func() string { return "reject" })
+	svc2, _, _ := setupPostJoinService(t, mockTG2, aiReject, true)
+	svc2.joinServiceMsgWait = 20 * time.Millisecond
+
+	user2 := telego.User{ID: 9002, FirstName: "LateReject"}
+	joinTS := time.Now().Unix()
+	upd2 := makePostJoinUpdate(-1001, user2)
+	upd2.Date = joinTS
+	if err := svc2.processPostJoinMember(ctx, upd2); err != nil {
+		t.Fatalf("processPostJoinMember reject: %v", err)
+	}
+	mockTG2.resetCalls()
+	svc2.recordNewChatMembersMessageWithContext(ctx, telego.Message{
+		MessageID:      9502,
+		Date:           joinTS,
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		NewChatMembers: []telego.User{user2},
+	})
+	delIDs = deletedMessageIDs(mockTG2.findCalls("deleteMessage"))
+	if !containsInt(delIDs, 9502) {
+		t.Fatalf("expected late join service msg 9502 deleted immediately after reject, got %v", delIDs)
+	}
+
+	// 3. Rejoin later by user2 that gets approved must NOT have its new join service msg deleted.
+	mockTG2.resetCalls()
+	svc2.recordNewChatMembersMessageWithContext(ctx, telego.Message{
+		MessageID:      9503,
+		Date:           joinTS + 30,
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		NewChatMembers: []telego.User{user2},
+	})
+	if len(mockTG2.findCalls("deleteMessage")) != 0 {
+		t.Fatalf("subsequent rejoin message 9503 must not be deleted prematurely, got %v", deletedMessageIDs(mockTG2.findCalls("deleteMessage")))
+	}
+}
+
+func TestPostJoin_InFlightDepartureAndAdminReject_CleanAllServiceMessages(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. User leaves on their own while AI evaluation is in flight:
+	//    verifying prompt, join service msg, and user's left_chat_member are all deleted, and delayed AI verdict is skipped.
+	mockTG := newMockTelegramAPI(t)
+	aiGate := make(chan struct{})
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-aiGate
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gemini-decision-2",
+			"answers": map[string]any{
+				"spam_score":   map[string]any{"type": "score", "score": 2.2, "confidence": 0.9},
+				"overall_risk": map[string]any{"type": "choice", "choice": "suspicious", "confidence": 0.9},
+			},
+		})
+	}))
+	defer aiSrv.Close()
+
+	svc, st, _ := setupPostJoinService(t, mockTG, aiSrv, true)
+	user := telego.User{ID: 9101, FirstName: "EarlyLeaver"}
+	svc.recordNewChatMembersMessageWithContext(ctx, telego.Message{
+		MessageID:      9601,
+		Date:           time.Now().Unix(),
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		NewChatMembers: []telego.User{user},
+	})
+
+	evalDone := make(chan error, 1)
+	go func() {
+		evalDone <- svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user))
+	}()
+	deadline := time.Now().Add(3 * time.Second)
+	for len(mockTG.findCalls("sendMessage")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(mockTG.findCalls("sendMessage")) == 0 {
+		t.Fatal("timed out waiting for verifying prompt")
+	}
+
+	// Simulate left_chat_member arriving BEFORE chat_member while AI is still in flight.
+	svc.cleanupRejectedLeftChatMemberMessage(ctx, telego.Message{
+		MessageID:      9602,
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		From:           &user,
+		LeftChatMember: &user,
+	})
+	// Then chat_member reports user left.
+	svc.reconcilePendingFromChatMember(ctx, telego.ChatMemberUpdated{
+		Chat:          telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		From:          user,
+		OldChatMember: &telego.ChatMemberRestricted{Status: telego.MemberStatusRestricted, IsMember: true, User: user},
+		NewChatMember: &telego.ChatMemberLeft{Status: telego.MemberStatusLeft, User: user},
+	})
+
+	close(aiGate)
+	if err := <-evalDone; err != nil {
+		t.Fatalf("processPostJoinMember: %v", err)
+	}
+
+	delIDs := deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	for _, want := range []int{777, 9601, 9602} {
+		if !containsInt(delIDs, want) {
+			t.Fatalf("expected message %d deleted on in-flight leave, got %v", want, delIDs)
+		}
+	}
+	if _, ok, _ := st.Pending.GetActive(ctx, -1001, user.ID); ok {
+		t.Fatal("must not create pending record after user left during AI evaluation")
+	}
+
+	// 2. Admin clicks reject button during in-flight AI evaluation -> deletes BOTH prompt and join service msg (9701).
+	mockTG2 := newMockTelegramAPI(t)
+	adminID := int64(42)
+	mockTG2.setHandler(func(method string, body map[string]any) (int, string, bool) {
+		if method == "getChatMember" {
+			uid := int64(body["user_id"].(float64))
+			if uid == adminID {
+				return http.StatusOK, `{"ok":true,"result":{"status":"administrator","user":{"id":42,"first_name":"Admin"}}}`, true
+			}
+			return http.StatusOK, `{"ok":true,"result":{"status":"restricted","is_member":true,"can_send_messages":false,"user":{"id":9102,"first_name":"InFlightReject"}}}`, true
+		}
+		return 0, "", false
+	})
+	aiGate2 := make(chan struct{})
+	aiSrv2 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		<-aiGate2
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"model": "gemini-decision-2",
+			"answers": map[string]any{
+				"spam_score":   map[string]any{"type": "score", "score": 0.1, "confidence": 0.9},
+				"overall_risk": map[string]any{"type": "choice", "choice": "safe", "confidence": 0.9},
+			},
+		})
+	}))
+	defer aiSrv2.Close()
+
+	svc2, _, _ := setupPostJoinService(t, mockTG2, aiSrv2, true)
+	user2 := telego.User{ID: 9102, FirstName: "InFlightReject"}
+	svc2.recordNewChatMembersMessageWithContext(ctx, telego.Message{
+		MessageID:      9701,
+		Date:           time.Now().Unix(),
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		NewChatMembers: []telego.User{user2},
+	})
+	evalDone2 := make(chan error, 1)
+	go func() {
+		evalDone2 <- svc2.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user2))
+	}()
+	deadline = time.Now().Add(3 * time.Second)
+	for len(mockTG2.findCalls("sendMessage")) == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	ch := make(chan telego.Update, 1)
+	ch <- telego.Update{
+		UpdateID: 1,
+		CallbackQuery: &telego.CallbackQuery{
+			ID:   "cb_inf_rej",
+			From: telego.User{ID: adminID, FirstName: "Admin"},
+			Data: encodePostJoinAdminCB(false, -1001, user2.ID),
+			Message: &telego.Message{
+				MessageID: 777,
+				Chat:      telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+			},
+		},
+	}
+	close(ch)
+	h, _ := th.NewBotHandler(svc2.bot, ch)
+	cbDone := make(chan struct{})
+	h.Use(func(c *th.Context, u telego.Update) error {
+		defer close(cbDone)
+		return c.Next(u)
+	})
+	svc2.registerHandlers(h)
+	_ = h.Start()
+	<-cbDone
+	close(aiGate2)
+	if err := <-evalDone2; err != nil {
+		t.Fatalf("processPostJoinMember 2: %v", err)
+	}
+
+	delIDs = deletedMessageIDs(mockTG2.findCalls("deleteMessage"))
+	if !containsInt(delIDs, 777) || !containsInt(delIDs, 9701) {
+		t.Fatalf("expected prompt 777 and join service msg 9701 deleted on in-flight admin reject, got %v", delIDs)
+	}
+}
+
+func TestPostJoin_ApprovedMemberLaterLeave_PreservesBothServiceMessages(t *testing.T) {
+	ctx := context.Background()
+	mockTG := newMockTelegramAPI(t)
+	aiSrv := newMockAIDecisionsServer(t, func() string { return "approve" })
+	svc, _, _ := setupPostJoinService(t, mockTG, aiSrv, true)
+
+	user := telego.User{ID: 9201, FirstName: "LegitMember"}
+	svc.recordNewChatMembersMessageWithContext(ctx, telego.Message{
+		MessageID:      9801,
+		Date:           time.Now().Unix(),
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		NewChatMembers: []telego.User{user},
+	})
+	if err := svc.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user)); err != nil {
+		t.Fatalf("processPostJoinMember: %v", err)
+	}
+	mockTG.resetCalls()
+
+	// Approved member leaves later: left_chat_member must NOT be deleted.
+	svc.cleanupRejectedLeftChatMemberMessage(ctx, telego.Message{
+		MessageID:      9802,
+		Chat:           telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		From:           &user,
+		LeftChatMember: &user,
+	})
+	if len(mockTG.findCalls("deleteMessage")) != 0 {
+		t.Fatalf("approved member's later left_chat_member must NOT be deleted, got %v", deletedMessageIDs(mockTG.findCalls("deleteMessage")))
 	}
 }

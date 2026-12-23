@@ -614,11 +614,13 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyApproved, State: "approved", Terminal: true}
 				}
 				if member.MemberStatus() == telego.MemberStatusBanned {
-					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "already_banned_rejected", externalRef, false)
+					s.joinMsgTracker.RecordRejection(chatID, userID)
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "already_banned_rejected", externalRef, true)
 					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyRejected, State: "rejected", Terminal: true}
 				}
 				if member.MemberStatus() == telego.MemberStatusLeft {
-					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, false)
+					s.joinMsgTracker.RecordRejection(chatID, userID)
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, true)
 					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeUserNotInChat, State: "handled", Terminal: true}
 				}
 			}
@@ -653,11 +655,13 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		case domain.ModePostJoin:
 			if member, ok := s.getChatMemberBestEffort(ctx, chatID, userID); ok {
 				if member.MemberStatus() == telego.MemberStatusBanned {
-					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "already_banned_rejected", externalRef, false)
+					s.joinMsgTracker.RecordRejection(chatID, userID)
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusRejected, string(domain.VerdictReject), "already_banned_rejected", externalRef, true)
 					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeAlreadyRejected, State: "rejected", Terminal: true}
 				}
 				if member.MemberStatus() == telego.MemberStatusLeft {
-					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, false)
+					s.joinMsgTracker.RecordRejection(chatID, userID)
+					s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, true)
 					return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeUserNotInChat, State: "handled", Terminal: true}
 				}
 			}
@@ -847,7 +851,10 @@ func (s *Service) classifyTelegramResolveError(
 
 	// 3. User is no longer a participant in post_join mode.
 	if strings.Contains(upperDesc, "USER_NOT_PARTICIPANT") {
-		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, false)
+		if pending.Mode == domain.ModePostJoin {
+			s.joinMsgTracker.RecordRejection(pending.ChatID, pending.UserID)
+		}
+		s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, store.PendingStatusClosed, "closed", "user_not_in_chat", externalRef, pending.Mode == domain.ModePostJoin)
 		return &webcaptcha.ResolveError{Code: webcaptcha.ResolveCodeUserNotInChat, State: "handled", Terminal: true, Err: apiCallErr}
 	}
 
@@ -961,6 +968,23 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 			}); err != nil {
 				s.logger.WarnContext(ctx, "guard bot queue on timeout failed", "id", cur.ID, "err", err)
 			}
+		} else if cur.Mode == domain.ModePostJoin {
+			if member, ok := s.getChatMemberBestEffort(ctx, cur.ChatID, cur.UserID); ok {
+				if isUnrestrictedChatMember(member) {
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusApproved, string(domain.VerdictApprove), "timeout_already_approved", cur.ExternalRef, false)
+					return nil
+				}
+				if member.MemberStatus() == telego.MemberStatusBanned {
+					s.joinMsgTracker.RecordRejection(cur.ChatID, cur.UserID)
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusRejected, string(domain.VerdictReject), "timeout_already_banned", cur.ExternalRef, true)
+					return nil
+				}
+				if member.MemberStatus() == telego.MemberStatusLeft {
+					s.joinMsgTracker.RecordRejection(cur.ChatID, cur.UserID)
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusClosed, "closed", "timeout_already_left", cur.ExternalRef, true)
+					return nil
+				}
+			}
 		}
 	default: // reject (never permanently ban)
 		if s.isRateLimitEnabled(groupCfg) {
@@ -994,11 +1018,13 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 					return nil
 				}
 				if member.MemberStatus() == telego.MemberStatusBanned {
-					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusRejected, string(domain.VerdictReject), "timeout_already_banned", cur.ExternalRef, false)
+					s.joinMsgTracker.RecordRejection(cur.ChatID, cur.UserID)
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusRejected, string(domain.VerdictReject), "timeout_already_banned", cur.ExternalRef, true)
 					return nil
 				}
 				if member.MemberStatus() == telego.MemberStatusLeft {
-					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusClosed, "closed", "timeout_already_left", cur.ExternalRef, false)
+					s.joinMsgTracker.RecordRejection(cur.ChatID, cur.UserID)
+					s.finalizePendingRecord(ctx, cur, groupCfg, cur.Status, store.PendingStatusClosed, "closed", "timeout_already_left", cur.ExternalRef, true)
 					return nil
 				}
 			}
@@ -1023,7 +1049,8 @@ func (s *Service) ExpirePending(ctx context.Context, p store.PendingVerification
 		return nil
 	}
 
-	s.cleanupPromptMessage(ctx, *cur, groupCfg, store.PendingStatusExpired, onTimeout != config.WebCaptchaOnTimeoutKeepPending)
+	// For post_join, any non-approved timeout (including keep_pending) cleans up residual service messages.
+	s.cleanupPromptMessage(ctx, *cur, groupCfg, store.PendingStatusExpired, cur.Mode == domain.ModePostJoin)
 
 	s.recordAudit(ctx, groupCfg, store.AuditEntry{
 		EventType: store.AuditEventPendingResolved,
@@ -1061,13 +1088,20 @@ func (s *Service) cleanupPromptMessage(ctx context.Context, p store.PendingVerif
 			s.deleteGroupMessage(ctx, p.ChatID, p.MessageID, "pending_prompt")
 		}
 		if deleteServiceMsg {
-			serviceMsgID := p.ServiceMessageID
-			if serviceMsgID <= 0 {
-				serviceMsgID = s.joinMsgTracker.ConsumeJoin(p.ChatID, p.UserID)
+			joinRefUnix := int64(0)
+			if !p.CreatedAt.IsZero() {
+				joinRefUnix = p.CreatedAt.Unix()
 			}
-			if serviceMsgID > 0 {
+			if p.ServiceMessageID > 0 {
+				s.deleteGroupMessage(ctx, p.ChatID, p.ServiceMessageID, "join_service_message")
+				if extra := s.joinMsgTracker.ConsumeJoin(p.ChatID, p.UserID); extra > 0 && extra != p.ServiceMessageID {
+					s.deleteGroupMessage(ctx, p.ChatID, extra, "join_service_message")
+				}
+			} else if serviceMsgID := s.joinMsgTracker.ConsumeJoinOrExpectLateDelete(p.ChatID, p.UserID, joinRefUnix); serviceMsgID > 0 {
 				s.deleteGroupMessage(ctx, p.ChatID, serviceMsgID, "join_service_message")
 			}
+		} else if finalStatus == store.PendingStatusApproved {
+			s.joinMsgTracker.ClearOnApproval(p.ChatID, p.UserID)
 		}
 	case domain.ModeJoinRequest:
 		if p.MessageID <= 0 || p.UserChatID == 0 {
@@ -1206,6 +1240,11 @@ func (s *Service) recordPendingAndInvokeFallbackLocked(ctx context.Context, req 
 			}
 		}
 	}
+	if req.Mode == domain.ModePostJoin && pending.ServiceMessageID <= 0 {
+		if lateID := s.joinMsgTracker.PeekJoin(req.ChatID, req.UserID); lateID > 0 {
+			pending.ServiceMessageID = lateID
+		}
+	}
 	err := s.store.Pending.Upsert(ctx, pending)
 	if err == nil {
 		s.logger.InfoContext(ctx, "verification held pending",
@@ -1280,6 +1319,10 @@ func (s *Service) tempBanRateLimitedUser(
 			action = "rate_limit_decline"
 		}
 	case domain.ModePostJoin:
+		inFlightPrompt, inFlightServiceMsgID, joinDate, _ := s.joinMsgTracker.ResolveInFlight(chatID, userID)
+		if serviceMsgID <= 0 {
+			serviceMsgID = inFlightServiceMsgID
+		}
 		s.joinMsgTracker.RecordRejection(chatID, userID)
 		if canTempBan {
 			if err := s.bot.BanChatMember(ctx, &telego.BanChatMemberParams{
@@ -1308,7 +1351,7 @@ func (s *Service) tempBanRateLimitedUser(
 			}
 			action = "rate_limit_kick"
 		}
-		s.cleanupPostJoinRejectionMessages(ctx, chatID, userID, 0, serviceMsgID)
+		s.cleanupPostJoinRejectionMessagesAt(ctx, chatID, userID, inFlightPrompt, serviceMsgID, joinDate)
 	default:
 		action = "rate_limit_block"
 	}
