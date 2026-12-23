@@ -735,6 +735,31 @@ func (s *Service) handlePostJoinAdminCallback(ctx *th.Context, query telego.Call
 	return nil
 }
 
+func isJoinServiceMessage(msg telego.Message) bool {
+	return len(msg.NewChatMembers) > 0 || (msg.CommunityChatJoined != nil && msg.From != nil && msg.From.ID != 0)
+}
+
+func joinServiceMessageUsers(msg telego.Message) []telego.User {
+	if len(msg.NewChatMembers) > 0 {
+		if msg.CommunityChatJoined == nil || msg.From == nil || msg.From.ID == 0 {
+			return msg.NewChatMembers
+		}
+		for _, m := range msg.NewChatMembers {
+			if m.ID == msg.From.ID {
+				return msg.NewChatMembers
+			}
+		}
+		out := make([]telego.User, 0, len(msg.NewChatMembers)+1)
+		out = append(out, msg.NewChatMembers...)
+		out = append(out, *msg.From)
+		return out
+	}
+	if msg.CommunityChatJoined != nil && msg.From != nil && msg.From.ID != 0 {
+		return []telego.User{*msg.From}
+	}
+	return nil
+}
+
 func (s *Service) handleNewChatMembersMessage(ctx *th.Context, msg telego.Message) error {
 	s.recordNewChatMembersMessageWithContext(ctx, msg)
 	return nil
@@ -745,11 +770,12 @@ func (s *Service) recordNewChatMembersMessage(msg telego.Message) {
 }
 
 func (s *Service) recordNewChatMembersMessageWithContext(ctx context.Context, msg telego.Message) {
-	if msg.MessageID <= 0 || msg.Chat.Type == telego.ChatTypePrivate || msg.Chat.Type == telego.ChatTypeChannel || len(msg.NewChatMembers) == 0 {
+	members := joinServiceMessageUsers(msg)
+	if msg.MessageID <= 0 || msg.Chat.Type == telego.ChatTypePrivate || msg.Chat.Type == telego.ChatTypeChannel || len(members) == 0 {
 		return
 	}
 	deleted := false
-	for _, member := range msg.NewChatMembers {
+	for _, member := range members {
 		if member.ID == 0 || member.ID == s.botID || member.IsBot {
 			continue
 		}

@@ -1404,3 +1404,96 @@ func TestPostJoin_ApprovedMemberLaterLeave_PreservesBothServiceMessages(t *testi
 		t.Fatalf("approved member's later left_chat_member must NOT be deleted, got %v", deletedMessageIDs(mockTG.findCalls("deleteMessage")))
 	}
 }
+
+func TestPostJoin_CommunityChatJoinedServiceMessage_DispatchedAndDeletedOnRejectOrTimeout(t *testing.T) {
+	ctx := context.Background()
+
+	// 1. Dispatched through BotHandler (testing predicate + handler): community_chat_joined (without new_chat_members)
+	//    is replied to during verification and deleted on AI reject.
+	mockTG := newMockTelegramAPI(t)
+	aiReject := newMockAIDecisionsServer(t, func() string { return "reject" })
+	svc, _, _ := setupPostJoinService(t, mockTG, aiReject, true)
+
+	user := telego.User{ID: 8958632763, FirstName: "CommunityJoiner"}
+	joinTS := time.Now().Unix()
+
+	ch := make(chan telego.Update, 1)
+	ch <- telego.Update{
+		UpdateID: 1,
+		Message: &telego.Message{
+			MessageID: 98334,
+			Date:      joinTS,
+			Chat:      telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+			From:      &user,
+			CommunityChatJoined: &telego.CommunityChatJoined{
+				Community: telego.Community{ID: 1091552826634},
+			},
+		},
+	}
+	close(ch)
+	h, err := th.NewBotHandler(svc.bot, ch)
+	if err != nil {
+		t.Fatalf("NewBotHandler: %v", err)
+	}
+	msgDone := make(chan struct{})
+	h.Use(func(c *th.Context, u telego.Update) error {
+		defer close(msgDone)
+		return c.Next(u)
+	})
+	svc.registerHandlers(h)
+	if err := h.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-msgDone
+
+	upd := makePostJoinUpdate(-1001, user)
+	upd.Date = joinTS
+	if err := svc.processPostJoinMember(ctx, upd); err != nil {
+		t.Fatalf("processPostJoinMember: %v", err)
+	}
+
+	sends := mockTG.findCalls("sendMessage")
+	if len(sends) != 1 {
+		t.Fatalf("expected 1 verifying sendMessage, got %d", len(sends))
+	}
+	rp, _ := sends[0].body["reply_parameters"].(map[string]any)
+	if rp == nil || int(rp["message_id"].(float64)) != 98334 {
+		t.Fatalf("expected verifying prompt to reply to community_chat_joined message 98334, got %+v", rp)
+	}
+
+	delIDs := deletedMessageIDs(mockTG.findCalls("deleteMessage"))
+	if !containsInt(delIDs, 777) || !containsInt(delIDs, 98334) {
+		t.Fatalf("expected both prompt 777 and community_chat_joined service msg 98334 deleted on reject, got %v", delIDs)
+	}
+
+	// 2. Late community_chat_joined arriving after direct Web Captcha persisted pending is backfilled and deleted on timeout.
+	mockTG2 := newMockTelegramAPI(t)
+	svc2, st2, _ := setupPostJoinService(t, mockTG2, nil, true)
+	svc2.joinServiceMsgWait = 20 * time.Millisecond
+
+	user2 := telego.User{ID: 8958632764, FirstName: "LateCommunityJoiner"}
+	if err := svc2.processPostJoinMember(ctx, makePostJoinUpdate(-1001, user2)); err != nil {
+		t.Fatalf("processPostJoinMember direct captcha: %v", err)
+	}
+	svc2.recordNewChatMembersMessageWithContext(ctx, telego.Message{
+		MessageID: 98335,
+		Date:      time.Now().Unix(),
+		Chat:      telego.Chat{ID: -1001, Type: telego.ChatTypeSupergroup},
+		From:      &user2,
+		CommunityChatJoined: &telego.CommunityChatJoined{
+			Community: telego.Community{ID: 1091552826634},
+		},
+	})
+	p2, ok, _ := st2.Pending.GetActive(ctx, -1001, user2.ID)
+	if !ok || p2.ServiceMessageID != 98335 {
+		t.Fatalf("expected backfilled ServiceMessageID=98335, got ok=%v p=%+v", ok, p2)
+	}
+	mockTG2.resetCalls()
+	if err := svc2.ExpirePending(ctx, *p2); err != nil {
+		t.Fatalf("ExpirePending: %v", err)
+	}
+	delIDs = deletedMessageIDs(mockTG2.findCalls("deleteMessage"))
+	if !containsInt(delIDs, p2.MessageID) || !containsInt(delIDs, 98335) {
+		t.Fatalf("expected prompt %d and community_chat_joined service msg 98335 deleted on expiry, got %v", p2.MessageID, delIDs)
+	}
+}

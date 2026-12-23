@@ -349,7 +349,7 @@ func (s *Service) registerHandlers(bh *th.BotHandler) {
 	bh.HandleChatMember(s.handleChatMember)
 	bh.HandleMyChatMember(s.handleMyChatMember)
 	bh.HandleMessage(s.handleNewChatMembersMessage, func(_ context.Context, update telego.Update) bool {
-		return update.Message != nil && len(update.Message.NewChatMembers) > 0
+		return update.Message != nil && isJoinServiceMessage(*update.Message)
 	})
 	bh.HandleMessage(s.handleLeftChatMemberMessage, func(_ context.Context, update telego.Update) bool {
 		return update.Message != nil && update.Message.LeftChatMember != nil
