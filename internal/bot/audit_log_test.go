@@ -357,6 +357,7 @@ func TestFormatAuditLogMessage_CollapsibleScoresAndRedaction(t *testing.T) {
 	}, false)
 
 	for _, want := range []string{
+		"原因: 广告/骚扰 0.91 ≥ 0.75\n",
 		"<blockquote expandable>",
 		"</blockquote>",
 		"综合风险: 0.86",
@@ -375,13 +376,16 @@ func TestFormatAuditLogMessage_CollapsibleScoresAndRedaction(t *testing.T) {
 			t.Errorf("expected audit message to contain %q, got:\n%s", want, msg)
 		}
 	}
+	if strings.Index(msg, "原因:") > strings.Index(msg, "<blockquote expandable>") {
+		t.Errorf("expected rejection reason to appear before collapsible score block:\n%s", msg)
+	}
 	for _, forbidden := range []string{"gemini-secret", "gemini-decision-2", "321", "456", "spam_score>=0.75", "0.98", "█"} {
 		if strings.Contains(msg, forbidden) {
 			t.Errorf("audit message leaked forbidden detail %q:\n%s", forbidden, msg)
 		}
 	}
 
-	// Content-blocked results must omit empty collapsible score block.
+	// Content-blocked results must omit empty collapsible score block and show direct reason without duplicating on action.
 	cbMsg := FormatAuditLogMessage(i18n.LocaleZhHans, store.AuditEntry{
 		EventID:   eventID,
 		EventType: store.AuditEventVerification,
@@ -395,9 +399,276 @@ func TestFormatAuditLogMessage_CollapsibleScoresAndRedaction(t *testing.T) {
 	if strings.Contains(cbMsg, "<blockquote expandable>") {
 		t.Errorf("content-blocked audit message must not contain score block:\n%s", cbMsg)
 	}
-	if !strings.Contains(cbMsg, "内容安全拦截") || !strings.Contains(cbMsg, eventID) {
-		t.Errorf("expected content-blocked marker and UUID in:\n%s", cbMsg)
+	if !strings.Contains(cbMsg, "原因: 触发内容安全拦截\n") || !strings.Contains(cbMsg, eventID) {
+		t.Errorf("expected content-blocked reason and UUID in:\n%s", cbMsg)
 	}
+	if strings.Contains(cbMsg, "拒绝入群申请（内容安全拦截）") {
+		t.Errorf("content-blocked marker should not duplicate on action line when reason line is present:\n%s", cbMsg)
+	}
+}
+
+func TestFormatAuditLogMessage_DirectRejectionReasons(t *testing.T) {
+	eventID := store.NewAuditEventID()
+
+	t.Run("multiple_builtin_metrics_zh_hans", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			Spam:             domain.DimensionScore{Enabled: true, Score: 0.91},
+			CrawlingBot:      domain.DimensionScore{Enabled: true, Score: 0.88},
+			LanguageMatch:    domain.DimensionScore{Enabled: true, Score: 0.08},
+			DetectedLanguage: "ru",
+			AvatarRisk:       &domain.DimensionScore{Enabled: true, Score: 0.90},
+			CompositeRisk:    0.89,
+			Verdict:          domain.VerdictReject,
+			Reasons: []string{
+				"spam_score=0.91 >= 0.75",
+				"crawling_bot_score=0.88 >= 0.75",
+				"language_mismatch=0.92 >= 0.80 (detected=ru, allowed=zh,en)",
+				"avatar_risk=0.90 (high)",
+				"composite_risk=0.89 >= 0.75",
+			},
+		}
+		msg := FormatAuditLogMessage(i18n.LocaleZhHans, store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    10,
+			Verdict:   string(domain.VerdictReject),
+			Action:    "decline",
+			Result:    res,
+		}, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+
+		wantReason := "原因: 广告/骚扰 0.91 ≥ 0.75；机器人/采集 0.88 ≥ 0.75；语言不匹配（检测为俄语，允许中文/英文，0.92 ≥ 0.80）；头像异常风险高（0.90）；综合风险 0.89 ≥ 0.75\n"
+		if !strings.Contains(msg, wantReason) {
+			t.Fatalf("expected reason line %q, got:\n%s", wantReason, msg)
+		}
+		if strings.Index(msg, wantReason) > strings.Index(msg, "<blockquote expandable>") {
+			t.Fatalf("reason line must appear before score block:\n%s", msg)
+		}
+		for _, raw := range []string{"spam_score=", "crawling_bot_score=", "language_mismatch=", "avatar_risk=", "composite_risk="} {
+			if strings.Contains(msg, raw) {
+				t.Fatalf("raw internal reason key %q leaked into audit message:\n%s", raw, msg)
+			}
+		}
+	})
+
+	t.Run("multiple_builtin_metrics_en_and_zh_hant", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			LanguageMatch:    domain.DimensionScore{Enabled: true, Score: 0.05},
+			DetectedLanguage: "ru",
+			AvatarRisk:       &domain.DimensionScore{Enabled: true, Score: 0.72},
+			CompositeRisk:    0.78,
+			Verdict:          domain.VerdictReject,
+			Reasons: []string{
+				"language_mismatch=0.95 >= 0.80 (detected=ru, allowed=en,ja)",
+				"avatar_risk=0.72 (elevated)",
+				"composite_risk=0.78 >= 0.75",
+			},
+		}
+		entry := store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    11,
+			Verdict:   string(domain.VerdictReject),
+			Action:    "kick",
+			Result:    res,
+		}
+		enMsg := FormatAuditLogMessage(i18n.LocaleEN, entry, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		wantEN := "Reason: Language mismatch (detected Russian, allowed English/Japanese, 0.95 ≥ 0.80); Elevated avatar risk (0.72); Composite risk 0.78 ≥ 0.75\n"
+		if !strings.Contains(enMsg, wantEN) {
+			t.Fatalf("expected EN reason %q, got:\n%s", wantEN, enMsg)
+		}
+
+		hantMsg := FormatAuditLogMessage(i18n.LocaleZhHant, entry, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		wantHant := "原因: 語言不符（偵測為俄語，允許英文/日語，0.95 ≥ 0.80）；頭像異常風險偏高（0.72）；綜合風險 0.78 ≥ 0.75\n"
+		if !strings.Contains(hantMsg, wantHant) {
+			t.Fatalf("expected zh-hant reason %q, got:\n%s", wantHant, hantMsg)
+		}
+	})
+
+	t.Run("custom_rules_reject_hides_confidence", func(t *testing.T) {
+		res := &domain.EvaluationResult{
+			CustomRules:   &domain.CustomRulesResult{Enabled: true, Choice: domain.CustomRulesReject, Confidence: 0.94},
+			CompositeRisk: 0.25,
+			Verdict:       domain.VerdictReject,
+			Reasons:       []string{"custom_rules=reject (conf=0.94)"},
+		}
+		msg := FormatAuditLogMessage(i18n.LocaleZhHans, store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    12,
+			Verdict:   string(domain.VerdictReject),
+			Action:    "ban",
+			Result:    res,
+		}, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		if !strings.Contains(msg, "原因: 命中自定义规则（优先拒绝）\n") {
+			t.Fatalf("expected custom rules reject reason, got:\n%s", msg)
+		}
+		if strings.Contains(msg, "0.94") || strings.Contains(msg, "conf=") || strings.Contains(msg, "custom_rules=") {
+			t.Fatalf("custom rules confidence/key leaked:\n%s", msg)
+		}
+	})
+
+	t.Run("borderline_rejected_by_policy", func(t *testing.T) {
+		// Borderline above threshold
+		msg1 := FormatAuditLogMessage(i18n.LocaleZhHans, store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    13,
+			Verdict:   string(domain.VerdictBorderline),
+			Action:    "decline",
+			Result: &domain.EvaluationResult{
+				CompositeRisk: 0.58,
+				Verdict:       domain.VerdictBorderline,
+				Reasons:       []string{"borderline_risk=0.58 >= 0.50"},
+			},
+		}, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		if !strings.Contains(msg1, "原因: 综合风险偏高 0.58 ≥ 0.50（待定策略拒绝）\n") {
+			t.Fatalf("expected borderline threshold reason, got:\n%s", msg1)
+		}
+
+		// Borderline triggered by suspicious overall_risk with composite < threshold
+		msg2 := FormatAuditLogMessage(i18n.LocaleZhHans, store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    14,
+			Verdict:   string(domain.VerdictBorderline),
+			Action:    "kick",
+			Result: &domain.EvaluationResult{
+				CompositeRisk:     0.32,
+				OverallRiskChoice: "suspicious",
+				Verdict:           domain.VerdictBorderline,
+				Reasons:           []string{"borderline_risk=0.32 >= 0.50"},
+			},
+		}, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		if !strings.Contains(msg2, "原因: 综合风险判定为可疑（待定策略拒绝）\n") {
+			t.Fatalf("expected suspicious borderline reason, got:\n%s", msg2)
+		}
+		if strings.Contains(msg2, "0.32 ≥ 0.50") {
+			t.Fatalf("must not render false inequality 0.32 >= 0.50:\n%s", msg2)
+		}
+
+		// Borderline with elevated avatar only in Reasons
+		msg3 := FormatAuditLogMessage(i18n.LocaleZhHans, store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    15,
+			Verdict:   string(domain.VerdictBorderline),
+			Action:    "mute",
+			Result: &domain.EvaluationResult{
+				AvatarRisk:    &domain.DimensionScore{Enabled: true, Score: 0.70},
+				CompositeRisk: 0.55,
+				Verdict:       domain.VerdictBorderline,
+				Reasons:       []string{"avatar_risk=0.70 (elevated)"},
+			},
+		}, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		if !strings.Contains(msg3, "原因: 头像异常风险偏高（0.70）；待定策略拒绝\n") {
+			t.Fatalf("expected avatar + borderline policy reason, got:\n%s", msg3)
+		}
+	})
+
+	t.Run("fail_closed_timeout_and_api_error", func(t *testing.T) {
+		timeoutMsg := FormatAuditLogMessage(i18n.LocaleZhHans, store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    16,
+			Verdict:   string(FallbackReasonTimeout),
+			Action:    "fail_closed_decline",
+		}, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		if !strings.Contains(timeoutMsg, "原因: 验证评估超时（按异常拦截策略拒绝）\n") {
+			t.Fatalf("expected timeout fail-closed reason, got:\n%s", timeoutMsg)
+		}
+
+		errMsg := FormatAuditLogMessage(i18n.LocaleEN, store.AuditEntry{
+			EventID:   eventID,
+			EventType: store.AuditEventVerification,
+			ChatID:    -1001,
+			UserID:    17,
+			Verdict:   string(FallbackReasonAPIError),
+			Action:    "fail_closed_kick",
+		}, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, false)
+		if !strings.Contains(errMsg, "Reason: Evaluation error (fail-closed)\n") {
+			t.Fatalf("expected api error fail-closed reason, got:\n%s", errMsg)
+		}
+	})
+
+	t.Run("non_rejection_and_non_verification_events_omit_reason_line", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			entry store.AuditEntry
+		}{
+			{
+				name: "approved_with_custom_rules",
+				entry: store.AuditEntry{
+					EventID:   eventID,
+					EventType: store.AuditEventVerification,
+					ChatID:    -1001,
+					UserID:    20,
+					Verdict:   string(domain.VerdictApprove),
+					Action:    "approve",
+					Result: &domain.EvaluationResult{
+						CompositeRisk: 0.15,
+						Verdict:       domain.VerdictApprove,
+						Reasons:       []string{"custom_rules=approve (conf=0.95)"},
+					},
+				},
+			},
+			{
+				name: "borderline_routed_to_web_captcha",
+				entry: store.AuditEntry{
+					EventID:   eventID,
+					EventType: store.AuditEventVerification,
+					ChatID:    -1001,
+					UserID:    21,
+					Verdict:   string(domain.VerdictBorderline),
+					Action:    "keep_pending",
+					Result: &domain.EvaluationResult{
+						CompositeRisk: 0.56,
+						Verdict:       domain.VerdictBorderline,
+						Reasons:       []string{"borderline_risk=0.56 >= 0.50"},
+					},
+				},
+			},
+			{
+				name: "pending_resolved_captcha_reject_does_not_reuse_ai_borderline_reason",
+				entry: store.AuditEntry{
+					EventID:   eventID,
+					EventType: store.AuditEventPendingResolved,
+					ChatID:    -1001,
+					UserID:    22,
+					Verdict:   string(domain.VerdictReject),
+					Action:    "decline_pending",
+					Result: &domain.EvaluationResult{
+						CompositeRisk: 0.56,
+						Verdict:       domain.VerdictBorderline,
+						Reasons:       []string{"borderline_risk=0.56 >= 0.50"},
+					},
+				},
+			},
+			{
+				name: "fail_open_timeout",
+				entry: store.AuditEntry{
+					EventID:   eventID,
+					EventType: store.AuditEventVerification,
+					ChatID:    -1001,
+					UserID:    23,
+					Verdict:   string(FallbackReasonTimeout),
+					Action:    "fail_open_approve",
+				},
+			},
+		}
+		for _, tc := range cases {
+			msg := FormatAuditLogMessage(i18n.LocaleZhHans, tc.entry, auditEventMeta{ChatTitle: "G", UserDisplayName: "U"}, true)
+			if strings.Contains(msg, "原因:") {
+				t.Errorf("%s: unexpected reason line in:\n%s", tc.name, msg)
+			}
+		}
+	})
 }
 
 func TestSetLogChannelCommand_AndNoMenuButton(t *testing.T) {
@@ -559,8 +830,11 @@ func TestAuditLogPush_EventsScopeAndExclusions(t *testing.T) {
 	if len(msgs) != 1 {
 		t.Fatalf("expected 1 audit push for AI reject, got %d (%v)", len(msgs), msgs)
 	}
-	if !strings.Contains(msgs[0], "<blockquote expandable>") || !strings.Contains(msgs[0], "事件编号:") {
-		t.Fatalf("missing score block or event id:\n%s", msgs[0])
+	if !strings.Contains(msgs[0], "原因: 广告/骚扰 0.95 ≥ 0.75") || !strings.Contains(msgs[0], "<blockquote expandable>") || !strings.Contains(msgs[0], "事件编号:") {
+		t.Fatalf("missing direct rejection reason, score block, or event id:\n%s", msgs[0])
+	}
+	if strings.Index(msgs[0], "原因:") > strings.Index(msgs[0], "<blockquote expandable>") {
+		t.Fatalf("expected direct rejection reason outside score block:\n%s", msgs[0])
 	}
 	if strings.Contains(msgs[0], "gemini") || strings.Contains(msgs[0], "gemini-decision-2") {
 		t.Fatalf("audit push leaked provider/model:\n%s", msgs[0])

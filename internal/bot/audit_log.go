@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"html"
 	"log/slog"
+	"math"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -238,17 +240,22 @@ func FormatAuditLogMessage(loc i18n.Locale, entry store.AuditEntry, meta auditEv
 		fmt.Fprintf(&sb, i18n.T(loc, fieldKey), formatAuditParty(entry.UserID, meta.UserDisplayName, entry.Username))
 	}
 
+	reasonText := formatAuditRejectionReason(loc, entry)
+
 	actionText := formatAuditActionText(loc, entry, meta, webCaptcha)
-	if entry.FromCache && entry.EventType == store.AuditEventVerification {
+	if entry.FromCache && (entry.EventType == "" || entry.EventType == store.AuditEventVerification) {
 		actionText += i18n.T(loc, i18n.KeyAuditSuffixCached)
 	}
-	if entry.Result != nil && entry.Result.ContentBlocked {
+	if entry.Result != nil && entry.Result.ContentBlocked && reasonText == "" {
 		actionText += i18n.T(loc, i18n.KeyAuditSuffixContentBlock)
 	}
 	if meta.ActionFailed {
 		actionText += i18n.T(loc, i18n.KeyAuditSuffixFailed)
 	}
 	fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyAuditFieldAction), html.EscapeString(actionText))
+	if reasonText != "" {
+		fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyAuditFieldReason), html.EscapeString(reasonText))
+	}
 
 	if entry.Result != nil && !entry.Result.ContentBlocked {
 		if scoreBlock := formatAuditScoreBlock(loc, entry.Result); scoreBlock != "" {
@@ -433,6 +440,273 @@ func formatAuditScoreBlock(loc i18n.Locale, res *domain.EvaluationResult) string
 		lines = append(lines, i18n.T(loc, i18n.KeyAuditScoreCustomRules, html.EscapeString(formatCustomRulesChoice(loc, res.CustomRules.Choice))))
 	}
 	return strings.Join(lines, "\n")
+}
+
+func isAuditVerificationRejection(entry store.AuditEntry) bool {
+	if entry.EventType != "" && entry.EventType != store.AuditEventVerification {
+		return false
+	}
+	switch entry.Verdict {
+	case string(domain.VerdictReject):
+		return true
+	case string(domain.VerdictBorderline):
+		switch entry.Action {
+		case "decline", "guard_decline", "kick", "ban", "mute":
+			return true
+		}
+	case string(FallbackReasonTimeout), string(FallbackReasonAPIError):
+		switch entry.Action {
+		case "fail_closed_decline", "guard_fail_closed_decline",
+			"fail_closed_kick", "fail_closed_ban", "fail_closed_mute":
+			return true
+		}
+	}
+	return false
+}
+
+// formatAuditRejectionReason formats the direct localized rejection reason(s) for
+// rejected verification events so admins can see which metric triggered rejection
+// without expanding the collapsed score block or exposing raw internal reason keys.
+func formatAuditRejectionReason(loc i18n.Locale, entry store.AuditEntry) string {
+	if !isAuditVerificationRejection(entry) {
+		return ""
+	}
+	switch entry.Verdict {
+	case string(FallbackReasonTimeout):
+		return i18n.T(loc, i18n.KeyAuditReasonTimeout)
+	case string(FallbackReasonAPIError):
+		return i18n.T(loc, i18n.KeyAuditReasonAPIError)
+	}
+	res := entry.Result
+	if res == nil {
+		return ""
+	}
+	if res.ContentBlocked {
+		return i18n.T(loc, i18n.KeyAuditReasonContentBlock)
+	}
+
+	parts := make([]string, 0, len(res.Reasons)+1)
+	seen := make(map[string]struct{}, len(res.Reasons)+1)
+	addPart := func(s string) {
+		if s == "" {
+			return
+		}
+		if _, dup := seen[s]; dup {
+			return
+		}
+		seen[s] = struct{}{}
+		parts = append(parts, s)
+	}
+
+	hasBorderlineReason := false
+	for _, raw := range res.Reasons {
+		formatted, isBorderline := formatSingleAuditReason(loc, strings.TrimSpace(raw), res)
+		if formatted != "" {
+			addPart(formatted)
+			if isBorderline {
+				hasBorderlineReason = true
+			}
+		}
+	}
+
+	if entry.Verdict == string(domain.VerdictBorderline) && !hasBorderlineReason {
+		if res.OverallRiskChoice == "suspicious" {
+			addPart(i18n.T(loc, i18n.KeyAuditReasonSuspicious))
+		} else {
+			addPart(i18n.T(loc, i18n.KeyAuditReasonBorderPolicy))
+		}
+	}
+
+	if len(parts) == 0 && res.CustomRules != nil && res.CustomRules.Enabled &&
+		domain.NormalizeCustomRulesChoice(string(res.CustomRules.Choice)) == domain.CustomRulesReject {
+		addPart(i18n.T(loc, i18n.KeyAuditReasonCustomRules))
+	}
+
+	if len(parts) == 0 {
+		return ""
+	}
+	return strings.Join(parts, i18n.T(loc, i18n.KeyAuditReasonSep))
+}
+
+func formatSingleAuditReason(loc i18n.Locale, raw string, res *domain.EvaluationResult) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	switch {
+	case strings.HasPrefix(raw, "input_blocked_by_safety_filter="):
+		return i18n.T(loc, i18n.KeyAuditReasonContentBlock), false
+	case strings.HasPrefix(raw, "custom_rules=reject"):
+		return i18n.T(loc, i18n.KeyAuditReasonCustomRules), false
+	case strings.HasPrefix(raw, "spam_score"):
+		score, hasScore, thr, ok := parseAuditScoreThreshold("spam_score", raw)
+		if !ok {
+			return "", false
+		}
+		if !hasScore && res != nil && res.Spam.Enabled {
+			score, hasScore = res.Spam.Score, true
+		}
+		if hasScore {
+			return i18n.T(loc, i18n.KeyAuditReasonSpam, score, thr), false
+		}
+		return i18n.T(loc, i18n.KeyAuditReasonSpamThr, thr), false
+	case strings.HasPrefix(raw, "crawling_bot_score"):
+		score, hasScore, thr, ok := parseAuditScoreThreshold("crawling_bot_score", raw)
+		if !ok {
+			return "", false
+		}
+		if !hasScore && res != nil && res.CrawlingBot.Enabled {
+			score, hasScore = res.CrawlingBot.Score, true
+		}
+		if hasScore {
+			return i18n.T(loc, i18n.KeyAuditReasonBot, score, thr), false
+		}
+		return i18n.T(loc, i18n.KeyAuditReasonBotThr, thr), false
+	case strings.HasPrefix(raw, "language_mismatch"):
+		mainPart, metaPart := splitAuditReasonMeta(raw)
+		score, hasScore, thr, ok := parseAuditScoreThreshold("language_mismatch", mainPart)
+		if !ok {
+			return "", false
+		}
+		if !hasScore && res != nil && res.LanguageMatch.Enabled {
+			score = 1.0 - res.LanguageMatch.Score
+			if score < 0 {
+				score = 0
+			} else if score > 1 {
+				score = 1
+			}
+			hasScore = true
+		}
+		if !hasScore {
+			return "", false
+		}
+		detected, allowed := parseAuditLanguageMeta(metaPart)
+		if detected == "" && res != nil {
+			detected = strings.TrimSpace(res.DetectedLanguage)
+		}
+		var detectedLabel string
+		if detected != "" {
+			detectedLabel = i18n.LanguageDisplayName(loc, detected)
+		}
+		var allowedLabels []string
+		for _, code := range allowed {
+			allowedLabels = append(allowedLabels, i18n.LanguageDisplayName(loc, code))
+		}
+		allowedText := strings.Join(allowedLabels, "/")
+		switch {
+		case detectedLabel != "" && allowedText != "":
+			return i18n.T(loc, i18n.KeyAuditReasonLangFull, detectedLabel, allowedText, score, thr), false
+		case detectedLabel != "":
+			return i18n.T(loc, i18n.KeyAuditReasonLangDetected, detectedLabel, score, thr), false
+		default:
+			return i18n.T(loc, i18n.KeyAuditReasonLang, score, thr), false
+		}
+	case strings.HasPrefix(raw, "avatar_risk="):
+		mainPart, metaPart := splitAuditReasonMeta(raw)
+		valStr := strings.TrimSpace(strings.TrimPrefix(mainPart, "avatar_risk="))
+		score, ok := parseFiniteFloat(valStr)
+		if !ok {
+			return "", false
+		}
+		if strings.EqualFold(strings.TrimSpace(metaPart), "high") {
+			return i18n.T(loc, i18n.KeyAuditReasonAvatarHigh, score), false
+		}
+		return i18n.T(loc, i18n.KeyAuditReasonAvatarElev, score), false
+	case strings.HasPrefix(raw, "composite_risk"):
+		score, hasScore, thr, ok := parseAuditScoreThreshold("composite_risk", raw)
+		if !ok {
+			return "", false
+		}
+		if !hasScore && res != nil {
+			score, hasScore = res.CompositeRisk, true
+		}
+		if hasScore {
+			return i18n.T(loc, i18n.KeyAuditReasonComposite, score, thr), false
+		}
+		return i18n.T(loc, i18n.KeyAuditReasonCompositeThr, thr), false
+	case strings.HasPrefix(raw, "borderline_risk"):
+		score, hasScore, thr, ok := parseAuditScoreThreshold("borderline_risk", raw)
+		if !ok {
+			return "", false
+		}
+		if !hasScore && res != nil {
+			score, hasScore = res.CompositeRisk, true
+		}
+		if hasScore && score < thr && res != nil && res.OverallRiskChoice == "suspicious" {
+			return i18n.T(loc, i18n.KeyAuditReasonSuspicious), true
+		}
+		if hasScore {
+			return i18n.T(loc, i18n.KeyAuditReasonBorderline, score, thr), true
+		}
+		return i18n.T(loc, i18n.KeyAuditReasonBorderPolicy), true
+	default:
+		return "", false
+	}
+}
+
+func splitAuditReasonMeta(raw string) (mainPart, metaPart string) {
+	idx := strings.Index(raw, "(")
+	if idx < 0 {
+		return strings.TrimSpace(raw), ""
+	}
+	mainPart = strings.TrimSpace(raw[:idx])
+	metaPart = strings.TrimSpace(raw[idx+1:])
+	metaPart = strings.TrimSuffix(metaPart, ")")
+	return mainPart, strings.TrimSpace(metaPart)
+}
+
+func parseAuditScoreThreshold(prefix, raw string) (score float64, hasScore bool, threshold float64, ok bool) {
+	rest := strings.TrimSpace(strings.TrimPrefix(raw, prefix))
+	left, right, found := strings.Cut(rest, ">=")
+	if !found {
+		return 0, false, 0, false
+	}
+	thr, validThr := parseFiniteFloat(strings.TrimSpace(right))
+	if !validThr {
+		return 0, false, 0, false
+	}
+	left = strings.TrimSpace(left)
+	if left == "" {
+		return 0, false, thr, true
+	}
+	if !strings.HasPrefix(left, "=") {
+		return 0, false, 0, false
+	}
+	val, validVal := parseFiniteFloat(strings.TrimSpace(strings.TrimPrefix(left, "=")))
+	if !validVal {
+		return 0, false, 0, false
+	}
+	return val, true, thr, true
+}
+
+func parseAuditLanguageMeta(meta string) (detected string, allowed []string) {
+	if meta == "" {
+		return "", nil
+	}
+	work := meta
+	if idx := strings.Index(work, "allowed="); idx >= 0 {
+		allowedPart := strings.TrimSpace(work[idx+len("allowed="):])
+		work = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(work[:idx]), ","))
+		for _, item := range strings.Split(allowedPart, ",") {
+			code := strings.TrimSpace(item)
+			if code != "" {
+				allowed = append(allowed, code)
+			}
+		}
+	}
+	if idx := strings.Index(work, "detected="); idx >= 0 {
+		detected = strings.TrimSpace(work[idx+len("detected="):])
+		detected = strings.TrimSuffix(detected, ",")
+		detected = strings.TrimSpace(detected)
+	}
+	return detected, allowed
+}
+
+func parseFiniteFloat(s string) (float64, bool) {
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, false
+	}
+	return v, true
 }
 
 func formatAuditTargetSummary(cfg domain.GroupConfig) string {

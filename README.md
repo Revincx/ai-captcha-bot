@@ -118,7 +118,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 
 通过 `log.level`（`debug` / `info` / `warn` / `error`）与 `log.format`（`text` / `json`）配置。`info` 输出事件、AI 耗时与 Token、评估结论和管理变更；`debug` 额外输出完整请求 / 响应 JSON、用户资料、评分明细与缓存命中。密钥、Token、请求头与图片字节均自动脱敏。
 
-每个群组或频道也可通过 `/setlogchannel <chat_id|@username>` 单独绑定审计日志目标聊天（未设置则不推送；`/setlogchannel clear` 清空；绑定时要求操作人同时是目标聊天管理员且机器人具有发消息/发布消息权限）。推送内容精简，不包含 Provider、模型、Token、耗时或数据库数字主键，AI 评分默认使用 Telegram 可折叠引用块 `<blockquote expandable>` 展示，并附带 `audit_logs.event_id`（UUIDv7）。推送范围覆盖成员验证结果、人机验证终态/超时、限流拦截（临时封禁与 AI 评估超限）以及管理员手动操作（`post_join` 审核按钮、原生审批/封禁/解禁与手动拉人跳过验证）。
+每个群组或频道也可通过 `/setlogchannel <chat_id|@username>` 单独绑定审计日志目标聊天（未设置则不推送；`/setlogchannel clear` 清空；绑定时要求操作人同时是目标聊天管理员且机器人具有发消息/发布消息权限）。推送内容精简，不包含 Provider、模型、Token、耗时或数据库数字主键，验证被拒绝时会直接展示触发拦截的原因与指标，AI 评分默认使用 Telegram 可折叠引用块 `<blockquote expandable>` 展示，并附带 `audit_logs.event_id`（UUIDv7）。推送范围覆盖成员验证结果、人机验证终态/超时、限流拦截（临时封禁与 AI 评估超限）以及管理员手动操作（`post_join` 审核按钮、原生审批/封禁/解禁与手动拉人跳过验证）。
 
 ## 离线评测
 
