@@ -48,7 +48,9 @@ func (m VerificationMode) Label() string {
 	}
 }
 
-// FailAction defines how rejected users are handled in post_join mode.
+// FailAction defines how rejected users are handled:
+// in post_join mode it applies kick/ban/mute; in join_request mode, FailActionBan
+// additionally bans the user after declining the join request (never on error/timeout).
 type FailAction string
 
 const (

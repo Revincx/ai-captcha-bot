@@ -60,10 +60,11 @@ var catalogZhHans = map[Key]string{
 	KeyPermFetchFailedChannel: "无法查看机器人权限，请确认机器人还在频道里。",
 	KeyPermNotAdmin:           "机器人还不是群管理员，请先将它设为管理员。",
 	KeyPermNotAdminChannel:    "机器人还不是频道管理员，请先将它设为管理员。",
-	KeyPermNeedInvite:         "使用「审批入群申请」模式时，请给机器人开启「邀请用户」权限。",
-	KeyPermNeedInviteChannel:  "审批频道加入申请时，请给机器人开启「邀请用户」权限。",
-	KeyPermNeedRestrict:       "使用「入群后验证」模式时，请给机器人开启「封禁/限制用户」权限。",
-	KeyPermSuggestDelete:      "建议同时开启「删除消息」权限，方便清理命令提示。",
+	KeyPermNeedInvite:          "使用「审批入群申请」模式时，请给机器人开启「邀请用户」权限。",
+	KeyPermNeedInviteChannel:   "审批频道加入申请时，请给机器人开启「邀请用户」权限。",
+	KeyPermNeedRestrict:        "使用「入群后验证」模式时，请给机器人开启「封禁/限制用户」权限。",
+	KeyPermNeedRestrictJoinBan: "审批模式选择「封禁」时，请给机器人开启「封禁/限制用户」权限。",
+	KeyPermSuggestDelete:       "建议同时开启「删除消息」权限，方便清理命令提示。",
 
 	KeyChatTypeChannel:       "频道",
 	KeyChatTypeGroup:         "群组",
@@ -252,7 +253,7 @@ var catalogZhHans = map[Key]string{
 	KeyMenuDimAuth:   "资料可信度",
 	KeyMenuDimAvatar: "头像图片检查",
 	KeyMenuActText: "<b>⚡ 处理方式</b>\n" +
-		"• 入群后验证未通过时: <b>%s</b>\n" +
+		"• 验证未通过时: <b>%s</b>（审批模式下选「封禁」会拒绝并封禁，其余仅拒绝；出错或超时不封禁）\n" +
 		"• 拿不准时: <b>%s</b>\n" +
 		"• 检查出错或超时时: <b>%s</b>\n\n" +
 		"<i>%s</i>",
@@ -417,6 +418,7 @@ var catalogZhHans = map[Key]string{
 
 	KeyAuditActApproveJR:         "批准入群申请",
 	KeyAuditActDeclineJR:         "拒绝入群申请",
+	KeyAuditActDeclineBanJR:      "拒绝入群申请并封禁",
 	KeyAuditActUnrestrict:        "解除发言限制",
 	KeyAuditActKick:              "移出群组",
 	KeyAuditActBan:               "封禁成员",

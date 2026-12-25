@@ -32,6 +32,29 @@ func baseUserProfile(chatID int64, chatTitle string, user telego.User, joinReq *
 	return profile
 }
 
+func (s *Service) shouldBanOnJoinRequestReject(groupCfg domain.GroupConfig) bool {
+	return !groupCfg.IsChannel() && groupCfg.FailAction == domain.FailActionBan
+}
+
+func (s *Service) banJoinRequestUser(ctx context.Context, chatID, userID int64, reason string) bool {
+	if s.bot == nil {
+		return false
+	}
+	if err := s.bot.BanChatMember(ctx, &telego.BanChatMemberParams{
+		ChatID: telego.ChatID{ID: chatID},
+		UserID: userID,
+	}); err != nil {
+		s.logger.WarnContext(ctx, "banChatMember (join_request) failed",
+			"chat_id", chatID,
+			"user_id", userID,
+			"reason", reason,
+			"err", err,
+		)
+		return true
+	}
+	return false
+}
+
 func (s *Service) declineJoinRequestFast(ctx context.Context, chatID, userID int64, queryID string) {
 	if s.bot == nil {
 		return
@@ -268,6 +291,7 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 		if rlEnabled {
 			s.rateLimiter.RecordRejection(chatID, userID)
 		}
+		action := "decline"
 		actionFailed := false
 		if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 			ChatID: telego.ChatID{ID: chatID},
@@ -276,6 +300,12 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			actionFailed = true
 			s.logger.WarnContext(ctx, "declineChatJoinRequest failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
+		if s.shouldBanOnJoinRequestReject(groupCfg) {
+			action = "decline_ban"
+			if s.banJoinRequestUser(ctx, chatID, userID, "reject") {
+				actionFailed = true
+			}
+		}
 		s.recordAudit(ctx, groupCfg, store.AuditEntry{
 			EventType:     store.AuditEventVerification,
 			ChatID:        chatID,
@@ -283,7 +313,7 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			Username:      req.From.Username,
 			Mode:          domain.ModeJoinRequest,
 			Verdict:       string(domain.VerdictReject),
-			Action:        "decline",
+			Action:        action,
 			CompositeRisk: evalRes.CompositeRisk,
 			FromCache:     evalRes.FromCache,
 			Provider:      evalRes.ProviderName,
@@ -299,7 +329,7 @@ func (s *Service) handleChatJoinRequest(ctx *th.Context, req telego.ChatJoinRequ
 			"user_id", userID,
 			"username", req.From.Username,
 			"verdict", string(domain.VerdictReject),
-			"action", "decline",
+			"action", action,
 			"composite_risk", evalRes.CompositeRisk,
 			"from_cache", evalRes.FromCache,
 			"provider", evalRes.ProviderName,
@@ -339,6 +369,12 @@ func (s *Service) handleJoinRequestBorderline(ctx context.Context, groupCfg doma
 			s.logger.Warn("declineChatJoinRequest (borderline) failed", "chat_id", chatID, "user_id", userID, "err", err)
 		}
 		action = "decline"
+		if s.shouldBanOnJoinRequestReject(groupCfg) {
+			action = "decline_ban"
+			if s.banJoinRequestUser(ctx, chatID, userID, "borderline_reject") {
+				actionFailed = true
+			}
+		}
 	default:
 		// Keep pending and invoke pluggable FallbackHandler hook (e.g. Mini App CAPTCHA).
 		if err := s.recordPendingAndInvokeFallback(ctx, FallbackRequest{
@@ -604,6 +640,7 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 		verdict     string
 		action      string
 		approve     bool
+		banUser     bool
 		needsWebCap bool
 		reason      FallbackReason
 		riskScore   float64
@@ -653,6 +690,10 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 			}
 			approve = false
 			action = "guard_decline"
+			if s.shouldBanOnJoinRequestReject(groupCfg) {
+				banUser = true
+				action = "guard_decline_ban"
+			}
 		case domain.VerdictBorderline:
 			reason = FallbackReasonBorderline
 			switch groupCfg.BorderlineAction {
@@ -665,6 +706,10 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 				}
 				approve = false
 				action = "guard_decline"
+				if s.shouldBanOnJoinRequestReject(groupCfg) {
+					banUser = true
+					action = "guard_decline_ban"
+				}
 			default:
 				needsWebCap = true
 				action = "guard_web_captcha"
@@ -717,6 +762,11 @@ func (s *Service) handleGuardBotJoinRequest(ctx context.Context, groupCfg domain
 					}
 				}
 			} else {
+				actionFailed = true
+			}
+		}
+		if banUser {
+			if s.banJoinRequestUser(ctx, chatID, userID, action) {
 				actionFailed = true
 			}
 		}

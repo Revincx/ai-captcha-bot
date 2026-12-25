@@ -573,6 +573,7 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 
 	var action string
 	var status string
+	actionFailed := false
 	verdict := string(domain.VerdictReject)
 	if approve {
 		verdict = string(domain.VerdictApprove)
@@ -635,6 +636,9 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		status = store.PendingStatusRejected
 		switch pending.Mode {
 		case domain.ModeJoinRequest:
+			shouldBan := s.shouldBanOnJoinRequestReject(groupCfg) &&
+				pending.Reason != string(FallbackReasonAPIError) &&
+				pending.Reason != string(FallbackReasonTimeout)
 			if pending.QueryID != "" {
 				if err := s.bot.AnswerChatJoinRequestQuery(ctx, &telego.AnswerChatJoinRequestQueryParams{
 					ChatJoinRequestQueryID: pending.QueryID,
@@ -643,6 +647,10 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 					return s.classifyTelegramResolveError(ctx, pending, groupCfg, false, externalRef, err)
 				}
 				action = "guard_decline_pending"
+				if shouldBan {
+					action = "guard_decline_ban_pending"
+					actionFailed = s.banJoinRequestUser(ctx, chatID, userID, action)
+				}
 			} else {
 				if err := s.bot.DeclineChatJoinRequest(ctx, &telego.DeclineChatJoinRequestParams{
 					ChatID: telego.ChatID{ID: chatID},
@@ -651,6 +659,10 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 					return s.classifyTelegramResolveError(ctx, pending, groupCfg, false, externalRef, err)
 				}
 				action = "decline_pending"
+				if shouldBan {
+					action = "decline_ban_pending"
+					actionFailed = s.banJoinRequestUser(ctx, chatID, userID, action)
+				}
 			}
 		case domain.ModePostJoin:
 			if member, ok := s.getChatMemberBestEffort(ctx, chatID, userID); ok {
@@ -678,7 +690,7 @@ func (s *Service) ResolvePending(ctx context.Context, chatID, userID int64, appr
 		}
 	}
 
-	s.finalizePendingRecord(ctx, pending, groupCfg, store.PendingStatusActive, status, verdict, action, externalRef, !approve)
+	s.finalizePendingRecordWithAudit(ctx, pending, groupCfg, store.PendingStatusActive, status, verdict, action, externalRef, !approve, store.AuditEventPendingResolved, nil, "", "", actionFailed)
 	return nil
 }
 

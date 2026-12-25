@@ -60,10 +60,11 @@ var catalogEN = map[Key]string{
 	KeyPermFetchFailedChannel: "Unable to inspect bot permissions. Please confirm the bot is still in the channel.",
 	KeyPermNotAdmin:           "The bot is not a group administrator yet. Please promote it first.",
 	KeyPermNotAdminChannel:    "The bot is not a channel administrator yet. Please promote it first.",
-	KeyPermNeedInvite:         "join_request mode requires \"Invite Users\" permission to approve/decline join requests.",
-	KeyPermNeedInviteChannel:  "Approving channel join requests requires \"Invite Users\" permission.",
-	KeyPermNeedRestrict:       "post_join mode requires \"Restrict Members\" permission.",
-	KeyPermSuggestDelete:      "Enabling \"Delete Messages\" is recommended to clean up command prompts.",
+	KeyPermNeedInvite:          "join_request mode requires \"Invite Users\" permission to approve/decline join requests.",
+	KeyPermNeedInviteChannel:   "Approving channel join requests requires \"Invite Users\" permission.",
+	KeyPermNeedRestrict:        "post_join mode requires \"Restrict Members\" permission.",
+	KeyPermNeedRestrictJoinBan: "Banning rejected users in join_request mode requires \"Restrict Members\" permission.",
+	KeyPermSuggestDelete:       "Enabling \"Delete Messages\" is recommended to clean up command prompts.",
 
 	KeyChatTypeChannel:       "Channel",
 	KeyChatTypeGroup:         "Group",
@@ -185,7 +186,7 @@ var catalogEN = map[Key]string{
 	KeyReportStatusPend:           "Pending verifications: %d\n",
 	KeyReportStatusPendWebCaptcha: "Active Web Captcha verifications: %d\n",
 	KeyReportStatusPolicy:         "Borderline: %s | On error: %s\n",
-	KeyReportStatusFailA:  "post_join reject action: %s\n",
+	KeyReportStatusFailA:  "Reject action: %s\n",
 	KeyReportStatusThresh: "Thresholds: spam=%.2f | bot=%.2f | lang_mismatch=%.2f | composite=%.2f | borderline=%.2f\n",
 	KeyReportStatusRules:  "Custom rules: <i>%s</i>\n",
 	KeyReportStatus24h:    "\n<b>Last 24 Hours</b>\n",
@@ -252,7 +253,7 @@ var catalogEN = map[Key]string{
 	KeyMenuDimAuth:   "Authenticity",
 	KeyMenuDimAvatar: "Avatar Image Check",
 	KeyMenuActText: "<b>⚡ Enforcement Policies</b>\n" +
-		"• post_join reject action: <b>%s</b>\n" +
+		"• Reject action: <b>%s</b> (in join_request mode, Ban declines and bans; others decline only; never bans on error/timeout)\n" +
 		"• Borderline (uncertain): <b>%s</b>\n" +
 		"• Error / Timeout: <b>%s</b>\n\n" +
 		"<i>%s</i>",
@@ -325,7 +326,7 @@ var catalogEN = map[Key]string{
 	KeyToastDimLang:       "Toggled Language match",
 	KeyToastDimAuth:       "Toggled Authenticity check",
 	KeyToastDimAvatar:     "Toggled Avatar check",
-	KeyToastFailAction:    "post_join action: %s",
+	KeyToastFailAction:    "Reject action: %s",
 	KeyToastBorderline:    "Borderline: %s",
 	KeyToastErrorPolicy:   "On error: %s",
 	KeyToastLangAdded:     "Added language: %s",
@@ -417,6 +418,7 @@ var catalogEN = map[Key]string{
 
 	KeyAuditActApproveJR:         "Approved join request",
 	KeyAuditActDeclineJR:         "Declined join request",
+	KeyAuditActDeclineBanJR:      "Declined join request and banned",
 	KeyAuditActUnrestrict:        "Unrestricted member",
 	KeyAuditActKick:              "Kicked member",
 	KeyAuditActBan:               "Banned member",

@@ -69,6 +69,15 @@ func (s *Service) checkBotPermissions(ctx context.Context, chatID int64, mode do
 
 // checkBotPermissionsForChat inspects the bot's own administrator permissions against the target chat type and mode.
 func (s *Service) checkBotPermissionsForChat(ctx context.Context, chatID int64, isChannel bool, mode domain.VerificationMode, loc i18n.Locale) []string {
+	return s.checkBotPermissionsForChatWithFailAction(ctx, chatID, isChannel, mode, "", loc)
+}
+
+// checkBotPermissionsForConfig inspects the bot's own administrator permissions against the chat's active config.
+func (s *Service) checkBotPermissionsForConfig(ctx context.Context, cfg domain.GroupConfig, loc i18n.Locale) []string {
+	return s.checkBotPermissionsForChatWithFailAction(ctx, cfg.ChatID, cfg.IsChannel(), cfg.Mode, cfg.FailAction, loc)
+}
+
+func (s *Service) checkBotPermissionsForChatWithFailAction(ctx context.Context, chatID int64, isChannel bool, mode domain.VerificationMode, failAction domain.FailAction, loc i18n.Locale) []string {
 	if mode == domain.ModeOff || s.botID == 0 || s.bot == nil {
 		return nil
 	}
@@ -102,6 +111,9 @@ func (s *Service) checkBotPermissionsForChat(ctx context.Context, chatID int64, 
 			} else {
 				warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedInvite))
 			}
+		}
+		if !isChannel && failAction == domain.FailActionBan && !admin.CanRestrictMembers {
+			warnings = append(warnings, i18n.T(loc, i18n.KeyPermNeedRestrictJoinBan))
 		}
 	case domain.ModePostJoin:
 		if !isChannel && !admin.CanRestrictMembers {

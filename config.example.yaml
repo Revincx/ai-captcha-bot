@@ -155,7 +155,7 @@ defaults:
   language_mismatch_threshold: 0.85
   composite_reject_threshold: 0.70
   borderline_threshold: 0.45
-  # post_join rejection action: kick | ban | mute
+  # Reject action: kick | ban | mute (applies to post_join; in join_request mode, ban also bans after declining, never on error/timeout)
   fail_action: kick
   # borderline action: pending (Web Captcha when web_captcha.enabled is true; otherwise keep pending) | reject | approve
   borderline_action: pending

@@ -86,10 +86,11 @@ const (
 	KeyPermFetchFailedChannel Key = "perm.fetch_failed.channel"
 	KeyPermNotAdmin           Key = "perm.not_admin"
 	KeyPermNotAdminChannel    Key = "perm.not_admin.channel"
-	KeyPermNeedInvite         Key = "perm.need_invite"
-	KeyPermNeedInviteChannel  Key = "perm.need_invite.channel"
-	KeyPermNeedRestrict       Key = "perm.need_restrict"
-	KeyPermSuggestDelete      Key = "perm.suggest_delete"
+	KeyPermNeedInvite          Key = "perm.need_invite"
+	KeyPermNeedInviteChannel   Key = "perm.need_invite.channel"
+	KeyPermNeedRestrict        Key = "perm.need_restrict"
+	KeyPermNeedRestrictJoinBan Key = "perm.need_restrict.join_ban"
+	KeyPermSuggestDelete       Key = "perm.suggest_delete"
 
 	// Chat types & DM connections
 	KeyChatTypeChannel       Key = "chat_type.channel"
@@ -395,6 +396,7 @@ const (
 
 	KeyAuditActApproveJR         Key = "audit.act.approve_jr"
 	KeyAuditActDeclineJR         Key = "audit.act.decline_jr"
+	KeyAuditActDeclineBanJR      Key = "audit.act.decline_ban_jr"
 	KeyAuditActUnrestrict        Key = "audit.act.unrestrict"
 	KeyAuditActKick              Key = "audit.act.kick"
 	KeyAuditActBan               Key = "audit.act.ban"

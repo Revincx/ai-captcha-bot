@@ -60,10 +60,11 @@ var catalogZhHant = map[Key]string{
 	KeyPermFetchFailedChannel: "無法查看機器人權限，請確認機器人還在頻道裡。",
 	KeyPermNotAdmin:           "機器人還不是群組管理員，請先將它設為管理員。",
 	KeyPermNotAdminChannel:    "機器人還不是頻道管理員，請先將它設為管理員。",
-	KeyPermNeedInvite:         "使用「審批入群申請」模式時，請給機器人開啟「邀請使用者」權限。",
-	KeyPermNeedInviteChannel:  "審批頻道加入申請時，請給機器人開啟「邀請使用者」權限。",
-	KeyPermNeedRestrict:       "使用「入群後驗證」模式時，請給機器人開啟「封鎖/限制使用者」權限。",
-	KeyPermSuggestDelete:      "建議同時開啟「刪除訊息」權限，方便清理指令提示。",
+	KeyPermNeedInvite:          "使用「審批入群申請」模式時，請給機器人開啟「邀請使用者」權限。",
+	KeyPermNeedInviteChannel:   "審批頻道加入申請時，請給機器人開啟「邀請使用者」權限。",
+	KeyPermNeedRestrict:        "使用「入群後驗證」模式時，請給機器人開啟「封鎖/限制使用者」權限。",
+	KeyPermNeedRestrictJoinBan: "審批模式選擇「封鎖」時，請給機器人開啟「封鎖/限制使用者」權限。",
+	KeyPermSuggestDelete:       "建議同時開啟「刪除訊息」權限，方便清理指令提示。",
 
 	KeyChatTypeChannel:       "頻道",
 	KeyChatTypeGroup:         "群組",
@@ -252,7 +253,7 @@ var catalogZhHant = map[Key]string{
 	KeyMenuDimAuth:   "資料可信度",
 	KeyMenuDimAvatar: "頭像圖片檢查",
 	KeyMenuActText: "<b>⚡ 處理方式</b>\n" +
-		"• 入群後驗證未通過時: <b>%s</b>\n" +
+		"• 驗證未通過時: <b>%s</b>（審批模式下選「封鎖」會拒絕並封鎖，其餘僅拒絕；出錯或逾時不封鎖）\n" +
 		"• 拿不準時: <b>%s</b>\n" +
 		"• 檢查出錯或逾時時: <b>%s</b>\n\n" +
 		"<i>%s</i>",
@@ -417,6 +418,7 @@ var catalogZhHant = map[Key]string{
 
 	KeyAuditActApproveJR:         "批准入群申請",
 	KeyAuditActDeclineJR:         "拒絕入群申請",
+	KeyAuditActDeclineBanJR:      "拒絕入群申請並封鎖",
 	KeyAuditActUnrestrict:        "解除發言限制",
 	KeyAuditActKick:              "移出群組",
 	KeyAuditActBan:               "封鎖成員",

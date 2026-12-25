@@ -210,7 +210,7 @@ func (s *Service) handleModeCommand(ctx *th.Context, msg telego.Message) error {
 	}
 	_, _, args := tu.ParseCommand(msg.Text)
 	if len(args) == 0 {
-		warnings := s.checkBotPermissionsForChat(ctx, target.ChatID, cfg.IsChannel(), cfg.Mode, loc)
+		warnings := s.checkBotPermissionsForConfig(ctx, cfg, loc)
 		var sb strings.Builder
 		sb.WriteString(prefix)
 		if cfg.IsChannel() {
@@ -247,7 +247,7 @@ func (s *Service) handleModeCommand(ctx *th.Context, msg telego.Message) error {
 		s.replyHTML(ctx, msg, prefix+i18n.T(loc, i18n.KeyCmdModeSwitchFail))
 		return nil
 	}
-	warnings := s.checkBotPermissionsForChat(ctx, target.ChatID, cfg.IsChannel(), cfg.Mode, loc)
+	warnings := s.checkBotPermissionsForConfig(ctx, cfg, loc)
 	s.logger.InfoContext(ctx, "chat mode changed via command",
 		"chat_id", target.ChatID,
 		"chat_type", cfg.ChatType,
@@ -415,7 +415,7 @@ func (s *Service) handleStatusCommand(ctx *th.Context, msg telego.Message) error
 	}
 	pendingCount, _ := s.store.Pending.CountActiveByGroup(ctx, target.ChatID)
 	stats, _ := s.store.Audit.StatsSince(ctx, target.ChatID, time.Now().UTC().Add(-24*time.Hour))
-	warnings := s.checkBotPermissionsForChat(ctx, target.ChatID, cfg.IsChannel(), cfg.Mode, loc)
+	warnings := s.checkBotPermissionsForConfig(ctx, cfg, loc)
 
 	statusCfg := cfg
 	statusCfg.ChallengeTTLSec = s.effectiveChallengeTTLSec(cfg)

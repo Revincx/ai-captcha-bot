@@ -333,6 +333,8 @@ func formatAuditActionText(loc i18n.Locale, entry store.AuditEntry, meta auditEv
 		return i18n.T(loc, i18n.KeyAuditActApproveJR)
 	case "decline", "guard_decline", "decline_pending", "guard_decline_pending":
 		return i18n.T(loc, i18n.KeyAuditActDeclineJR)
+	case "decline_ban", "guard_decline_ban", "decline_ban_pending", "guard_decline_ban_pending":
+		return i18n.T(loc, i18n.KeyAuditActDeclineBanJR)
 	case "unrestrict", "unrestrict_pending":
 		return i18n.T(loc, i18n.KeyAuditActUnrestrict)
 	case "kick", "kick_pending":
@@ -451,7 +453,7 @@ func isAuditVerificationRejection(entry store.AuditEntry) bool {
 		return true
 	case string(domain.VerdictBorderline):
 		switch entry.Action {
-		case "decline", "guard_decline", "kick", "ban", "mute":
+		case "decline", "guard_decline", "decline_ban", "guard_decline_ban", "kick", "ban", "mute":
 			return true
 		}
 	case string(FallbackReasonTimeout), string(FallbackReasonAPIError):

@@ -7,7 +7,7 @@
 ## 特性
 
 - **三种 Provider 协议**：`gemini`、`openai`、`jev`，支持多个命名实例与自定义 `base_url`（如 OpenRouter）。Telegram 界面不会暴露 Provider / 模型信息。
-- **互斥验证模式**：`off` / `join_request`（审批入群申请）/ `post_join`（入群后先禁言，评估后解禁或 `kick` / `ban` / `mute`）。
+- **互斥验证模式**：`off` / `join_request`（审批入群申请；选择 `ban` 时拒绝并封禁，出错/超时除外）/ `post_join`（入群后先禁言，评估后解禁或 `kick` / `ban` / `mute`）。
 - **多维度评分**：Spam、爬虫机器人、语言匹配、账号真实度、头像风险，外加可选的群自定义规则，并给出综合风险档位。
 - **二级缓存**：内存 + SQLite（纯 Go，零 CGO），`singleflight` 去重并发请求；`user_group` 模式下查缓存前置，命中时跳过资料与头像采集。
 - **限流与临时封禁**：按 `(chat_id, user_id)` 保护 `join_request` 与 `post_join` 双模式，支持冷却、拒后退避、未命中缓存 AI 评估次数上限、并发去重锁，以及超限后调用 Telegram `banChatMember(until_date)` 临时封禁。
@@ -66,7 +66,7 @@ docker compose -f docker-compose.example.yaml --profile local-api up -d --build
 
 | 模式 | 必需权限 | 建议权限 |
 | :--- | :--- | :--- |
-| `join_request` | Invite Users | Delete Messages、Restrict Members（可选，用于触发限流后临时封禁） |
+| `join_request` | Invite Users（群组启用「封禁」时另需 Restrict Members） | Delete Messages、Restrict Members（可选，用于触发限流后临时封禁） |
 | `post_join` | Restrict Members | Delete Messages |
 
 切换模式时 Bot 会自动自检权限并提示缺失项。

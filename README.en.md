@@ -7,7 +7,7 @@ A Telegram join-verification bot built with Go, [Telego](https://telego.pixelbox
 ## Features
 
 - **Three provider protocols**: `gemini`, `openai`, `jev`, with multiple named instances and a custom `base_url` (e.g. OpenRouter). Provider and model names are never shown in Telegram.
-- **Mutually exclusive modes**: `off` / `join_request` (approve or decline join requests) / `post_join` (mute on join, then unmute or `kick` / `ban` / `mute` after evaluation).
+- **Mutually exclusive modes**: `off` / `join_request` (approve or decline join requests; when `fail_action` is `ban`, rejected requests are declined and banned except on errors/timeouts) / `post_join` (mute on join, then unmute or `kick` / `ban` / `mute` after evaluation).
 - **Multi-dimension scoring**: spam, crawling bot, language match, profile authenticity, avatar risk, plus optional per-group custom rules, combined into an overall risk level.
 - **Two-level cache**: in-memory + SQLite (pure Go, no CGO), with `singleflight` to deduplicate concurrent requests.
 - **Web Captcha fallback**: when the AI is unsure, errors, or times out, users get a Telegram Mini App + Cloudflare Turnstile challenge. AI can also be disabled to run Web Captcha only.
@@ -64,7 +64,7 @@ Define named instances under `ai.providers` and pick one with `ai.default_provid
 
 | Mode | Required | Recommended |
 | :--- | :--- | :--- |
-| `join_request` | Invite Users | Delete Messages |
+| `join_request` | Invite Users (plus Restrict Members when `fail_action: ban` is selected in groups) | Delete Messages, Restrict Members (optional, for rate-limit temporary bans) |
 | `post_join` | Restrict Members | Delete Messages |
 
 The bot self-checks permissions when you switch modes and reports anything missing.

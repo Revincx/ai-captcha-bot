@@ -371,7 +371,7 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 	switch page {
 	case "mode":
 		isChannel := cfg.IsChannel()
-		warnings := s.checkBotPermissionsForChat(ctx, id, isChannel, cfg.Mode, loc)
+		warnings := s.checkBotPermissionsForConfig(ctx, cfg, loc)
 		var sb strings.Builder
 		if isChannel {
 			fmt.Fprintf(&sb, i18n.T(loc, i18n.KeyMenuModeTextChannel), formatModeShort(loc, cfg.Mode))
@@ -477,6 +477,17 @@ func (s *Service) renderMenuPage(ctx context.Context, cfg domain.GroupConfig, pa
 				formatErrorPolicy(loc, cfg.ErrorPolicy, webCap),
 				i18n.T(loc, noteKey),
 			)
+			if cfg.Mode == domain.ModeJoinRequest && cfg.FailAction == domain.FailActionBan {
+				if warnings := s.checkBotPermissionsForConfig(ctx, cfg, loc); len(warnings) > 0 {
+					var sb strings.Builder
+					sb.WriteString(text)
+					fmt.Fprintf(&sb, "\n\n<b>%s</b>\n", i18n.T(loc, i18n.KeyPermHeader))
+					for _, w := range warnings {
+						fmt.Fprintf(&sb, "- %s\n", html.EscapeString(w))
+					}
+					text = sb.String()
+				}
+			}
 			rows = append(rows, tu.InlineKeyboardRow(
 				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionKick, i18n.T(loc, i18n.KeyMenuActFailKick))).WithCallbackData(encodeMenuCB(id, "act", "fk")),
 				tu.InlineKeyboardButton(radio(cfg.FailAction == domain.FailActionBan, i18n.T(loc, i18n.KeyMenuActFailBan))).WithCallbackData(encodeMenuCB(id, "act", "fb")),
