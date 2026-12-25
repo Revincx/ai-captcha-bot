@@ -74,4 +74,16 @@ pytest -v scripts/test_eval_benchmark.py   # 评测脚本
 
 ## 文档约定
 
-修改用户可见行为或配置项时，同步更新 `README.md`、`README.en.md`（保持内容一致）与 `config.example.yaml`。
+修改用户可见行为或配置项时，同步更新 `README.md`（默认中文）、`README.en.md`（内容与结构一致）与 `config.example.yaml`。
+
+### 文档风格
+
+适用于 README、AGENTS.md、`docs/` 与代码注释。
+
+- 只写「是什么 / 怎么用 / 约束」，不写背景、动机、过程叙述，不使用营销式形容词。
+- 一个事实只写一处；README 不重复 AGENTS.md 与 `docs/architecture.md` 的内容，细节用链接。
+- 不罗列实现细节（内部函数、常量、完整默认值表）；默认值以 `config.example.yaml` 为准。
+- 不写客套与填充句（如「值得注意的是」「为了确保」「需要说明的是」），不复述代码或命令本身已表达的信息。
+- 优先使用表格、短列表与最小示例；单条列表不超过两行，示例只保留最常用的几个。
+- 新增内容前先检查能否并入已有章节；删除过时内容，不追加变更日志式说明。
+- 中英文 README 同步修改，不得出现仅一方存在的内容。
